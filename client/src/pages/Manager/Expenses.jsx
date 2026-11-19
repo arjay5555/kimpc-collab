@@ -697,7 +697,6 @@ export default function Expenses() {
                         <text x="118" y="33" textAnchor="end" fill="var(--wz-text-main, #0f172a)" fontSize="9.5" fontWeight="800">
                           {formatPeso(currentHovered.income)}
                         </text>
-                        </text>
                         {/* Expense row */}
                         <circle cx="16" cy="44" r="3" fill="#ff3b5c" />
                         <text x="25" y="47" fill="var(--wz-text-muted, #64748b)" fontSize="9.5" fontWeight="500">
