@@ -6,6 +6,7 @@ const authenticate = require("../middleware/authenticate");
 router.use(authenticate);
 const geoService = require("../services/geoService");
 const { getSystemSetting } = require("../models/SystemSetting");
+const { requireAdmin, setSystemSetting } = require("./routeHelpers");
 
 /**
  * GET /api/geo/depot
@@ -13,16 +14,78 @@ const { getSystemSetting } = require("../models/SystemSetting");
  */
 router.get("/depot", async (req, res) => {
   try {
+    const depot = await geoService.getEffectiveDepot();
     const orsEnabled = Boolean(await getSystemSetting("orsEnabled", true));
     res.json({
       ok: true,
-      depot: geoService.KIMPC_DEPOT,
+      depot,
       orsEnabled,
       defaultProvinceCode: geoService.BUKIDNON_PROVINCE_CODE,
       defaultMunicipalityCode: geoService.KALILANGAN_MUNICIPALITY_CODE,
     });
   } catch {
     res.status(500).json({ ok: false, error: "Failed to load depot configuration." });
+  }
+});
+
+/**
+ * PUT /api/geo/depot
+ * Updates the KIMPC Office / Motor Pool Depot location.
+ * Body: { name, address, lat, lng }
+ */
+router.put("/depot", requireAdmin, async (req, res) => {
+  try {
+    const { name, address, lat, lng } = req.body || {};
+    const cleanLat = Number(lat);
+    const cleanLng = Number(lng);
+    if (!Number.isFinite(cleanLat) || !Number.isFinite(cleanLng) || Math.abs(cleanLat) > 90 || Math.abs(cleanLng) > 180) {
+      return res.status(400).json({ ok: false, error: "Valid latitude and longitude coordinates are required." });
+    }
+
+    const depotData = {
+      name: String(name || geoService.KIMPC_DEPOT.name).trim(),
+      address: String(address || geoService.KIMPC_DEPOT.address || "").trim(),
+      lat: Number(cleanLat.toFixed(6)),
+      lng: Number(cleanLng.toFixed(6)),
+    };
+
+    await setSystemSetting(
+      "kimpc_depot_location",
+      depotData,
+      "Coordinates and address of KIMPC central office and machinery dispatch depot",
+      req.admin?.email || "admin"
+    );
+
+    res.json({
+      ok: true,
+      depot: { ...depotData, isCustom: true },
+      message: "KIMPC Office / Motor Pool Depot location updated successfully.",
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || "Failed to update depot location." });
+  }
+});
+
+/**
+ * POST /api/geo/depot/reset
+ * Resets the KIMPC Office / Motor Pool Depot location to system default.
+ */
+router.post("/depot/reset", requireAdmin, async (req, res) => {
+  try {
+    await setSystemSetting(
+      "kimpc_depot_location",
+      null,
+      "Reset KIMPC depot location to system default",
+      req.admin?.email || "admin"
+    );
+
+    res.json({
+      ok: true,
+      depot: { ...geoService.KIMPC_DEPOT, isCustom: false },
+      message: "KIMPC Office / Motor Pool Depot reset to system default.",
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || "Failed to reset depot location." });
   }
 });
 

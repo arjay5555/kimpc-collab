@@ -5,9 +5,18 @@ import { api } from "../services/api";
 
 const DEFAULT_DEPOT = {
   name: "KIMPC Motor Pool / Depot (Poblacion, Kalilangan)",
+  address: "Poblacion, Kalilangan, Bukidnon",
   lat: 7.8211,
   lng: 124.7314,
 };
+
+const STREET_TILE_URL = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
+const STREET_ATTRIBUTION = "&copy; <a href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noreferrer\">OpenStreetMap</a> contributors";
+
+const SATELLITE_TILE_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
+const SATELLITE_ATTRIBUTION = "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics";
+
+const SATELLITE_LABELS_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}";
 
 function createPinIcon(color, label) {
   return L.divIcon({
@@ -55,8 +64,19 @@ export default function FarmLocationPicker({
   const depotMarkerRef = useRef(null);
   const farmMarkerRef = useRef(null);
   const routeLayerRef = useRef(null);
+  const streetLayerRef = useRef(null);
+  const satelliteLayerRef = useRef(null);
+  const satelliteLabelsLayerRef = useRef(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+
+  const [mapType, setMapType] = useState(() => {
+    try {
+      return localStorage.getItem("kimpc_map_type") || "normal";
+    } catch {
+      return "normal";
+    }
+  });
 
   const [depot, setDepot] = useState(DEFAULT_DEPOT);
   const [municipalities, setMunicipalities] = useState([]);
@@ -119,9 +139,9 @@ export default function FarmLocationPicker({
 
     if (Array.isArray(routeLatLngs) && routeLatLngs.length >= 2) {
       routeLayerRef.current = L.polyline(routeLatLngs, {
-        color: "#2563eb",
-        weight: 4,
-        opacity: 0.85,
+        color: mapType === "satellite" ? "#38bdf8" : "#2563eb",
+        weight: 5,
+        opacity: 0.9,
         dashArray: routeInfo.isRoadRoute ? undefined : "6, 6",
       }).addTo(map);
       try {
@@ -206,7 +226,14 @@ export default function FarmLocationPicker({
     let active = true;
     api("/geo/depot").then((res) => {
       if (active && res.ok && res.data?.depot) {
-        setDepot(res.data.depot);
+        const d = res.data.depot;
+        setDepot(d);
+        if (depotMarkerRef.current && isValidCoord(d)) {
+          depotMarkerRef.current.setLatLng([d.lat, d.lng]);
+          depotMarkerRef.current.bindPopup(
+            `<b>${d.name || "KIMPC Depot"}</b><br/><span style="font-size:11px;color:#64748b;">${d.address || "Poblacion, Kalilangan"}</span>`
+          );
+        }
       }
     });
 
@@ -231,13 +258,50 @@ export default function FarmLocationPicker({
     return () => { active = false; };
   }, [municipalityCode, readOnly]);
 
+  // Handle map type layer switching
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !streetLayerRef.current || !satelliteLayerRef.current) return;
+    try {
+      localStorage.setItem("kimpc_map_type", mapType);
+    } catch {}
+
+    if (mapType === "satellite") {
+      if (map.hasLayer(streetLayerRef.current)) {
+        map.removeLayer(streetLayerRef.current);
+      }
+      if (!map.hasLayer(satelliteLayerRef.current)) {
+        satelliteLayerRef.current.addTo(map);
+      }
+      if (satelliteLabelsLayerRef.current && !map.hasLayer(satelliteLabelsLayerRef.current)) {
+        satelliteLabelsLayerRef.current.addTo(map);
+      }
+    } else {
+      if (map.hasLayer(satelliteLayerRef.current)) {
+        map.removeLayer(satelliteLayerRef.current);
+      }
+      if (satelliteLabelsLayerRef.current && map.hasLayer(satelliteLabelsLayerRef.current)) {
+        map.removeLayer(satelliteLabelsLayerRef.current);
+      }
+      if (!map.hasLayer(streetLayerRef.current)) {
+        streetLayerRef.current.addTo(map);
+      }
+    }
+
+    if (routeLayerRef.current) {
+      routeLayerRef.current.setStyle({
+        color: mapType === "satellite" ? "#38bdf8" : "#2563eb",
+      });
+    }
+  }, [mapType]);
+
   // Initialize Leaflet map once
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
 
     const initialCenter = currentCoords
       ? [currentCoords.lat, currentCoords.lng]
-      : [DEFAULT_DEPOT.lat, DEFAULT_DEPOT.lng];
+      : [depot.lat, depot.lng];
 
     const map = L.map(mapContainerRef.current, {
       center: initialCenter,
@@ -245,16 +309,35 @@ export default function FarmLocationPicker({
       scrollWheelZoom: true,
     });
 
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: "&copy; OpenStreetMap contributors",
+    const streetLayer = L.tileLayer(STREET_TILE_URL, {
+      attribution: STREET_ATTRIBUTION,
       maxZoom: 19,
-    }).addTo(map);
+    });
+    streetLayerRef.current = streetLayer;
 
-    const depotMarker = L.marker([DEFAULT_DEPOT.lat, DEFAULT_DEPOT.lng], {
+    const satLayer = L.tileLayer(SATELLITE_TILE_URL, {
+      attribution: SATELLITE_ATTRIBUTION,
+      maxZoom: 19,
+    });
+    satelliteLayerRef.current = satLayer;
+
+    const satLabelsLayer = L.tileLayer(SATELLITE_LABELS_URL, {
+      maxZoom: 19,
+    });
+    satelliteLabelsLayerRef.current = satLabelsLayer;
+
+    if (mapType === "satellite") {
+      satLayer.addTo(map);
+      satLabelsLayer.addTo(map);
+    } else {
+      streetLayer.addTo(map);
+    }
+
+    const depotMarker = L.marker([depot.lat, depot.lng], {
       icon: createPinIcon("#1d4ed8", "KIMPC Depot"),
       draggable: false,
     }).addTo(map);
-    depotMarker.bindPopup(DEFAULT_DEPOT.name);
+    depotMarker.bindPopup(`<b>${depot.name || "KIMPC Depot"}</b><br/><span style="font-size:11px;color:#64748b;">${depot.address || "Poblacion, Kalilangan"}</span>`);
     depotMarkerRef.current = depotMarker;
 
     if (!readOnly) {
@@ -272,6 +355,9 @@ export default function FarmLocationPicker({
       clearTimeout(resizeTimer);
       map.remove();
       mapRef.current = null;
+      streetLayerRef.current = null;
+      satelliteLayerRef.current = null;
+      satelliteLabelsLayerRef.current = null;
       farmMarkerRef.current = null;
       routeLayerRef.current = null;
     };
@@ -466,16 +552,118 @@ export default function FarmLocationPicker({
       )}
 
       <div
-        ref={mapContainerRef}
         style={{
+          position: "relative",
           width: "100%",
-          height: typeof height === "number" ? `${height}px` : height,
           borderRadius: "10px",
-          border: "1px solid #cbd5e1",
           overflow: "hidden",
-          zIndex: 1,
+          border: "1px solid #cbd5e1",
+          background: "#f1f5f9",
         }}
-      />
+      >
+        <div
+          ref={mapContainerRef}
+          style={{
+            width: "100%",
+            height: typeof height === "number" ? `${height}px` : height,
+            zIndex: 1,
+          }}
+        />
+
+        {/* Floating Normal / Satellite Map Switcher */}
+        <div
+          style={{
+            position: "absolute",
+            top: "10px",
+            right: "10px",
+            zIndex: 1000,
+            display: "inline-flex",
+            alignItems: "center",
+            background: "rgba(255, 255, 255, 0.96)",
+            backdropFilter: "blur(6px)",
+            padding: "3px",
+            borderRadius: "8px",
+            boxShadow: "0 2px 8px rgba(0,0,0,0.22)",
+            border: "1px solid rgba(203, 213, 225, 0.9)",
+            gap: "2px",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setMapType("normal")}
+            title="Switch to standard street road map"
+            style={{
+              padding: "5px 10px",
+              fontSize: "0.74rem",
+              fontWeight: 700,
+              borderRadius: "6px",
+              border: "none",
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+              background: mapType === "normal" ? "#0f172a" : "transparent",
+              color: mapType === "normal" ? "#ffffff" : "#475569",
+              transition: "all 0.15s ease",
+            }}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+              <line x1="8" y1="2" x2="8" y2="18"></line>
+              <line x1="16" y1="6" x2="16" y2="22"></line>
+            </svg>
+            <span>Normal</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMapType("satellite")}
+            title="Switch to high-resolution satellite imagery with road overlays"
+            style={{
+              padding: "5px 10px",
+              fontSize: "0.74rem",
+              fontWeight: 700,
+              borderRadius: "6px",
+              border: "none",
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+              background: mapType === "satellite" ? "#15803d" : "transparent",
+              color: mapType === "satellite" ? "#ffffff" : "#475569",
+              transition: "all 0.15s ease",
+            }}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="2" y1="12" x2="22" y2="12"></line>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+            </svg>
+            <span>Satellite</span>
+          </button>
+        </div>
+
+        {/* Small badge for satellite mode */}
+        {mapType === "satellite" && (
+          <div
+            style={{
+              position: "absolute",
+              bottom: "6px",
+              left: "8px",
+              zIndex: 1000,
+              background: "rgba(15, 23, 42, 0.8)",
+              color: "#f8fafc",
+              fontSize: "0.68rem",
+              fontWeight: 700,
+              padding: "2px 8px",
+              borderRadius: "5px",
+              pointerEvents: "none",
+              letterSpacing: "0.2px",
+            }}
+          >
+            🛰️ High-Res Satellite + Road Overlays
+          </div>
+        )}
+      </div>
 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "0.8rem" }}>
         <div style={{ color: "#475569" }}>

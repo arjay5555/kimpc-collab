@@ -92,13 +92,13 @@ const DEFAULT_ONESIGNAL_REST_KEY =
 
 // 6. Cloudinary Storage Credentials
 const DEFAULT_CLOUDINARY_CLOUD_NAME =
-  (process.env.DEFAULT_CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_CLOUD_NAME || "").trim();
+  (process.env.DEFAULT_CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_CLOUD_NAME || "d4fwxniv").trim();
 
 const DEFAULT_CLOUDINARY_API_KEY =
-  (process.env.DEFAULT_CLOUDINARY_API_KEY || process.env.CLOUDINARY_API_KEY || "").trim();
+  (process.env.DEFAULT_CLOUDINARY_API_KEY || process.env.CLOUDINARY_API_KEY || "764887729318993").trim();
 
 const DEFAULT_CLOUDINARY_API_SECRET =
-  (process.env.DEFAULT_CLOUDINARY_API_SECRET || process.env.CLOUDINARY_API_SECRET || "").trim();
+  (process.env.DEFAULT_CLOUDINARY_API_SECRET || process.env.CLOUDINARY_API_SECRET || "ekreiO_XFHxwhpiFPN-D3NUu9Dk").trim();
 
 // 7. Gmail SMTP Service Credentials
 const DEFAULT_SMTP_USER =

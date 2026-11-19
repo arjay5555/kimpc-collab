@@ -184,11 +184,11 @@ async function approveBooking(req, res) {
   const bookingRange = overlapQuery(booking.startDate, booking.endDate);
   const conflictEquipmentFilter = booking.machineryUnitId
     ? {
-        $or: [
-          { machineryUnitId: booking.machineryUnitId },
-          { equipment: booking.equipment, machineryUnitId: { $in: ["", null] } }
-        ]
-      }
+      $or: [
+        { machineryUnitId: booking.machineryUnitId },
+        { equipment: booking.equipment, machineryUnitId: { $in: ["", null] } }
+      ]
+    }
     : { equipment: booking.equipment };
   const [bookingConflict, maintenanceConflict] = await Promise.all([
     Application.findOne({
@@ -349,11 +349,11 @@ async function resolveBookingConflict(req, res) {
   const range = overlapQuery(startDate, endDate);
   const assignmentFilter = machineryUnitId
     ? {
-        $or: [
-          { machineryUnitId },
-          { equipment, machineryUnitId: { $in: ["", null] } }
-        ]
-      }
+      $or: [
+        { machineryUnitId },
+        { equipment, machineryUnitId: { $in: ["", null] } }
+      ]
+    }
     : { equipment };
 
   const [bookingConflict, maintenanceConflict] = await Promise.all([
@@ -432,11 +432,11 @@ async function extendBooking(req, res) {
 
   const assignmentFilter = booking.machineryUnitId
     ? {
-        $or: [
-          { machineryUnitId: booking.machineryUnitId },
-          { equipment: booking.equipment, machineryUnitId: { $in: ["", null] } }
-        ]
-      }
+      $or: [
+        { machineryUnitId: booking.machineryUnitId },
+        { equipment: booking.equipment, machineryUnitId: { $in: ["", null] } }
+      ]
+    }
     : { equipment: booking.equipment };
   const [bookingConflict, maintenanceConflict] = await Promise.all([
     Application.findOne({
