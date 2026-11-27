@@ -106,7 +106,8 @@ export default function MemberDashboard() {
     if (approved.length > 0) {
       return approved.sort((a, b) => new Date(a.startDate) - new Date(b.startDate))[0];
     }
-    return applications[0] || null;
+    // M10: no fallback to pending/rejected bookings.
+    return null;
   }, [applications]);
 
   // Payment Breakdown for Active Booking
@@ -136,7 +137,7 @@ export default function MemberDashboard() {
     return {
       bookingId:
         target.displayId ||
-        (target._id ? `BK-${String(target._id).slice(-4).toUpperCase()}` : "BK-1042"),
+        (target._id ? `BK-${String(target._id).slice(-4).toUpperCase()}` : "—"),
       totalCharge,
       paid,
       balance,
@@ -213,32 +214,18 @@ export default function MemberDashboard() {
       });
     }
 
+    // M10: only describe real data; no invented approvals, deposits, IDs or times.
     const synthesized = [];
-    if (nextRental) {
+    if (pendingList.length > 0) {
+      const p = pendingList[0];
       synthesized.push({
-        title: `Your ${nextRental.machineryModel || nextRental.equipment} booking is approved`,
-        subtext: `Booking ${nextRental.displayId || "BK-1042"} • 1 hour ago`,
+        title: `Request submitted: ${p.machineryModel || p.equipment}`,
+        subtext: `${p.displayId ? `Booking ${p.displayId} • ` : ""}Awaiting approval`,
         type: "booking",
       });
     }
-    if (paymentTarget && paymentTarget.paid > 0) {
-      synthesized.push({
-        title: `Deposit recorded: ₱${Number(paymentTarget.paid).toLocaleString()}`,
-        subtext: `Booking ${paymentTarget.bookingId} • 2 hours ago`,
-        type: "payment",
-      });
-    } else if (pendingList.length > 0) {
-      synthesized.push({
-        title: `Request submitted: ${pendingList[0].machineryModel || pendingList[0].equipment}`,
-        subtext: `Booking ${pendingList[0].displayId || "BK-1045"} • Awaiting approval`,
-        type: "booking",
-      });
-    } else {
-      synthesized.push({
-        title: "Welcome to KIMPC Machinery Portal",
-        subtext: "System ready • Just now",
-        type: "booking",
-      });
+    if (synthesized.length === 0) {
+      synthesized.push({ title: "No notifications yet", subtext: "Updates about your bookings will appear here.", type: "booking" });
     }
     return synthesized;
   }, [notifications, nextRental, paymentTarget, pendingList]);
@@ -569,7 +556,7 @@ export default function MemberDashboard() {
                         Farm location
                       </span>
                       <span style={{ color: "#0f172a", fontWeight: 600 }}>
-                        {nextRental.farmLocation || "Ninoy Aquino, Kalilangan"}
+                        {nextRental.farmLocation || "Not provided"}
                       </span>
                     </div>
 
@@ -585,7 +572,7 @@ export default function MemberDashboard() {
                         Farm area
                       </span>
                       <span style={{ color: "#0f172a", fontWeight: 600 }}>
-                        {nextRental.hectares ? `${nextRental.hectares} hectare${nextRental.hectares > 1 ? "s" : ""}` : "1 hectare"}
+                        {nextRental.hectares ? `${nextRental.hectares} hectare${nextRental.hectares > 1 ? "s" : ""}` : "—"}
                       </span>
                     </div>
                   </div>
@@ -668,7 +655,7 @@ export default function MemberDashboard() {
             <div style={{ display: "flex", flexDirection: "column", marginBottom: "20px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", padding: "9px 0", borderBottom: "1px solid #f1f5f9", fontSize: "0.85rem" }}>
                 <span style={{ color: "#475569" }}>Booking</span>
-                <span style={{ fontWeight: 600, color: "#0f172a" }}>{paymentTarget?.bookingId || "BK-1042"}</span>
+                <span style={{ fontWeight: 600, color: "#0f172a" }}>{paymentTarget?.bookingId || "—"}</span>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", padding: "9px 0", borderBottom: "1px solid #f1f5f9", fontSize: "0.85rem" }}>
                 <span style={{ color: "#475569" }}>Total charge</span>
@@ -789,7 +776,7 @@ export default function MemberDashboard() {
                       {pendingList.slice(0, 4).map((item) => (
                         <tr key={item._id || item.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
                           <td style={{ padding: "10px 10px", fontWeight: 600, color: "#0f172a" }}>
-                            {item.displayId || (item._id ? `BK-${String(item._id).slice(-4).toUpperCase()}` : "BK-1045")}
+                            {item.displayId || (item._id ? `BK-${String(item._id).slice(-4).toUpperCase()}` : "—")}
                           </td>
                           <td style={{ padding: "10px 10px", color: "#0f172a" }}>
                             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
@@ -844,7 +831,7 @@ export default function MemberDashboard() {
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "3px" }}>
                           <span style={{ fontWeight: 800, fontFamily: "monospace", fontSize: "0.85rem", color: "#0f172a" }}>
-                            {item.displayId || (item._id ? `BK-${String(item._id).slice(-4).toUpperCase()}` : "BK-1045")}
+                            {item.displayId || (item._id ? `BK-${String(item._id).slice(-4).toUpperCase()}` : "—")}
                           </span>
                           <span style={{ fontSize: "0.85rem", fontWeight: 600, color: "#1e293b" }}>
                             {item.machineryModel || item.equipment}

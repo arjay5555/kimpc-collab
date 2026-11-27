@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { api } from "../services/api";
+import { api, replaceAuthToken } from "../services/api";
 import { getStoredTheme, applyTheme } from "../services/theme";
 import { validatePhone, sanitizePhoneInput, PHONE_MAX_LENGTH } from "../utils/phone";
 
@@ -201,6 +201,7 @@ export default function SettingsModal({
     if (!res.ok) {
       setPasswordFeedback({ message: res.data?.error || "Failed to update password.", isError: true });
     } else {
+      if (res.data?.token) replaceAuthToken(res.data.token);
       setPasswordData({ currentPassword: "", newPassword: "", confirmPassword: "" });
       setPasswordFeedback({ message: "Password updated successfully!", isError: false });
       setTimeout(() => setPasswordFeedback({ message: "", isError: false }), 4000);
