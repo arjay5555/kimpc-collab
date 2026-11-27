@@ -5,42 +5,20 @@ const Account = require("../models/Account");
 const SystemSetting = require("../models/SystemSetting");
 const authenticate = require("../middleware/authenticate");
 const { logAudit } = require("../services/auditLogger");
+const { withTransaction } = require("../utils/transaction");
 const {
   sendPasswordResetEmail,
   sendPasswordChangedNotificationEmail,
   sendAccountLockoutSecurityEmail,
 } = require("../services/mailer");
 const {
-  updateEnvFile,
-  DEFAULT_GOOGLE_CLIENT_ID,
-  DEFAULT_GOOGLE_CLIENT_SECRET,
-  DEFAULT_FACEBOOK_APP_ID,
-  DEFAULT_FACEBOOK_APP_SECRET,
-  DEFAULT_RECAPTCHA_SITE_KEY,
-  DEFAULT_RECAPTCHA_SECRET_KEY,
-  DEFAULT_WEATHER_API_KEY,
-  DEFAULT_ONESIGNAL_APP_ID,
-  DEFAULT_ONESIGNAL_REST_KEY,
-  DEFAULT_CLOUDINARY_CLOUD_NAME,
-  DEFAULT_CLOUDINARY_API_KEY,
-  DEFAULT_CLOUDINARY_API_SECRET,
-  DEFAULT_SMTP_USER,
-  DEFAULT_SMTP_PASS,
-  DEFAULT_SMTP_FROM,
-  DEFAULT_GOOGLE_CALENDAR_CLIENT_ID,
-  DEFAULT_GOOGLE_CALENDAR_CLIENT_SECRET,
-  DEFAULT_GOOGLE_CALENDAR_REDIRECT_URI,
-  DEFAULT_ORS_API_KEY,
-  DEFAULT_OCR_SPACE_API_KEY,
   getEffectiveGoogleKeys,
+  getAcceptedGoogleClientIds,
   getEffectiveFacebookKeys,
+  getAcceptedFacebookApps,
   getEffectiveRecaptchaKeys,
   getEffectiveOneSignalKeys,
-  getAdminApiKeysSummary,
 } = require("../services/apiKeyManager");
-const {
-  validateIntegrationCredentials,
-} = require("../services/integrationValidator");
 const {
   clean,
   cleanEmail,
@@ -53,25 +31,6 @@ const {
 } = require("./routeHelpers");
 
 const router = express.Router();
-
-async function rejectInvalidIntegration(res, req, provider, credentials, updatedBy) {
-  const errorMsg = await validateIntegrationCredentials(provider, credentials);
-  if (!errorMsg) return false;
-
-  await logAudit({
-    action: "SETTINGS_UPDATE_FAILED",
-    module: "Security Settings",
-    actorEmail: updatedBy,
-    actorRole: req.admin?.role || "admin",
-    affectedRecord: `Integration: ${provider}`,
-    details: `Rejected invalid custom ${provider} credentials: ${errorMsg}`,
-    status: "Failed",
-    req,
-  });
-
-  fail(res, 400, errorMsg);
-  return true;
-}
 
 // Helper to calculate sequential Cooperative ID
 async function nextCooperativeId() {
@@ -107,10 +66,37 @@ router.post("/register", async (req, res) => {
   const email = cleanEmail(req.body.email);
   const password = String(req.body.password ?? "");
   let coopId = clean(req.body.cooperativeId);
+  const username = clean(req.body.username).toLowerCase();
+  const phone = clean(req.body.phone);
+  const address = clean(req.body.address);
 
   if (!fullName || !email) return fail(res, 400, "Full name and email are required.");
-  if (password.length < 6) return fail(res, 400, "Password must be at least 6 characters.");
+  if (!username) return fail(res, 400, "Username is required.");
+  if (!/^[a-z0-9][a-z0-9._-]{3,29}$/.test(username)) {
+    return fail(res, 400, "Username must be 4-30 characters: letters, numbers, dot, dash or underscore, starting with a letter or number.");
+  }
+  const nameRe = /^\p{L}[\p{L}\s.'-]{1,39}$/u;
+  if (!nameRe.test(firstName) || !nameRe.test(lastName)) {
+    return fail(res, 400, "First and last name must be 2-40 letters (spaces, apostrophes, dots and dashes allowed).");
+  }
+  const phoneCompact = phone.replace(/[\s()-]/g, "");
+  if (!/^(09\d{9}|\+639\d{9})$/.test(phoneCompact)) {
+    return fail(res, 400, "Enter a valid PH mobile number, e.g. 09171234567.");
+  }
+  if (address.length < 10 || address.length > 150) {
+    return fail(res, 400, "Address must be 10-150 characters.");
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 120) {
+    return fail(res, 400, "Enter a valid email address.");
+  }
+  if (req.body.acceptTerms !== true) {
+    return fail(res, 400, "You must agree to the By-laws and Rental Policies.");
+  }
+  if (password.length < 8 || password.length > 72 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+    return fail(res, 400, "Password must be 8-72 characters with at least one letter and one number.");
+  }
   if (await Account.exists({ email })) return fail(res, 409, "An account already exists for this email address.");
+  if (await Account.exists({ username })) return fail(res, 409, "This username is already taken.");
 
   const coopIdFormat = /^M\d{2}\d{4}$/i;
   if (coopId) {
@@ -134,6 +120,10 @@ router.post("/register", async (req, res) => {
     lastName: lastName || "",
     fullName,
     email,
+    username,
+    phone: phoneCompact,
+    address,
+    termsAcceptedAt: new Date(),
     passwordHash: await bcrypt.hash(password, 10),
     role: "member",
     cooperativeId: coopId,
@@ -186,6 +176,8 @@ router.get(["/config", "/auth/settings", "/settings/public"], async (req, res) =
     facebookAppId,
     facebookLoginEnabled: Boolean(facebookLoginEnabled),
     weatherEnabled: Boolean(weatherEnabled),
+    supportEmail: (process.env.SUPPORT_EMAIL || "").trim(),
+    supportPhone: (process.env.SUPPORT_PHONE || "").trim(),
     oneSignalEnabled: Boolean(oneSignalEnabled),
     cloudinaryEnabled: Boolean(cloudinaryEnabled),
     emailResetEnabled: Boolean(emailResetEnabled),
@@ -242,25 +234,29 @@ router.put("/admin/settings", requireAdmin, async (req, res) => {
       "ocrSpaceEnabled",
     ];
 
-    for (const key of allowedKeys) {
-      if (req.body[key] !== undefined) {
-        const val = Boolean(req.body[key]);
-        await setSystemSetting(
-          key,
-          val,
-          `Administrator updated ${key}`,
-          updatedBy
-        );
-
-        await logAudit({
-          action: "SETTINGS_UPDATED",
-          actorEmail: updatedBy,
-          actorRole: req.admin?.role || "admin",
-          details: `Administrator toggled ${key} to ${val ? "enabled" : "disabled"}`,
-          status: "Success",
-          req,
-        });
+    // All toggles in one request commit together (snapshot transaction); audit entries are
+    // written only after the commit.
+    const changed = await withTransaction(async () => {
+      const applied = [];
+      for (const key of allowedKeys) {
+        if (req.body[key] !== undefined) {
+          const val = Boolean(req.body[key]);
+          await setSystemSetting(key, val, `Administrator updated ${key}`, updatedBy);
+          applied.push([key, val]);
+        }
       }
+      return applied;
+    });
+
+    for (const [key, val] of changed) {
+      await logAudit({
+        action: "SETTINGS_UPDATED",
+        actorEmail: updatedBy,
+        actorRole: req.admin?.role || "admin",
+        details: `Administrator toggled ${key} to ${val ? "enabled" : "disabled"}`,
+        status: "Success",
+        req,
+      });
     }
 
     const googleLoginEnabled = await getSystemSetting("googleLoginEnabled", true);
@@ -604,865 +600,7 @@ router.post("/admin/settings/google-calendar", requireAdmin, async (req, res) =>
   }
 });
 
-// ---------- Customizable API Keys & Credentials (Admin Only) ----------
-
-router.get(["/admin/api-keys", "/admin/integrations/keys"], requireAdmin, async (req, res) => {
-  try {
-    const summary = await getAdminApiKeysSummary();
-    res.json({
-      ok: true,
-      data: summary,
-      ...summary,
-    });
-  } catch (err) {
-    console.error("Error retrieving API keys summary:", err);
-    fail(res, 500, "Failed to load API keys summary.");
-  }
-});
-
-router.post(["/admin/api-keys/google", "/admin/integrations/keys/google", "/admin/integrations/keys/google/reset"], requireAdmin, async (req, res) => {
-  try {
-    const body = req.body || {};
-    const clientId = clean(body.clientId);
-    const clientSecret = clean(body.clientSecret);
-    const defaultClientId = (process.env.DEFAULT_GOOGLE_CLIENT_ID || DEFAULT_GOOGLE_CLIENT_ID || "").trim();
-    const defaultClientSecret = (process.env.DEFAULT_GOOGLE_CLIENT_SECRET || DEFAULT_GOOGLE_CLIENT_SECRET || "").trim();
-    const isMatchingDefault = clientId === defaultClientId && (!clientSecret || clientSecret === defaultClientSecret);
-    const isReset = req.path.endsWith("/reset") || Boolean(body.reset) || (!clientId && !clientSecret) || isMatchingDefault;
-    const updatedBy = req.admin?.email || "admin";
-
-    if (isReset) {
-      await SystemSetting.findOneAndDelete({ key: "customGoogleClientId" });
-      await SystemSetting.findOneAndDelete({ key: "customGoogleClientSecret" });
-      updateEnvFile({
-        CUSTOM_GOOGLE_CLIENT_ID: "",
-        CUSTOM_GOOGLE_CLIENT_SECRET: "",
-      });
-      process.env.GOOGLE_CLIENT_ID = defaultClientId;
-      process.env.GOOGLE_CLIENT_SECRET = defaultClientSecret;
-      await logAudit({
-        action: "SETTINGS_UPDATED",
-        actorEmail: updatedBy,
-        actorRole: req.admin?.role || "admin",
-        details: "Administrator reset Google OAuth credentials to default code keys",
-        status: "Success",
-        req,
-      });
-      return res.json({
-        ok: true,
-        isCustom: false,
-        defaultKeys: {
-          clientId: defaultClientId,
-          clientSecret: defaultClientSecret,
-        },
-        message: "Google OAuth credentials reset to default code keys.",
-      });
-    }
-
-    if (await rejectInvalidIntegration(res, req, "google", { clientId, clientSecret }, updatedBy)) return;
-
-    if (clientId) {
-      await setSystemSetting(
-        "customGoogleClientId",
-        clientId,
-        "Custom Google OAuth Client ID",
-        updatedBy
-      );
-    }
-    if (clientSecret) {
-      await setSystemSetting(
-        "customGoogleClientSecret",
-        clientSecret,
-        "Custom Google OAuth Client Secret",
-        updatedBy
-      );
-    }
-
-    updateEnvFile({
-      CUSTOM_GOOGLE_CLIENT_ID: clientId || "",
-      CUSTOM_GOOGLE_CLIENT_SECRET: clientSecret || "",
-    });
-    process.env.GOOGLE_CLIENT_ID = clientId || defaultClientId;
-    process.env.GOOGLE_CLIENT_SECRET = clientSecret || defaultClientSecret;
-
-    await logAudit({
-      action: "SETTINGS_UPDATED",
-      actorEmail: updatedBy,
-      actorRole: req.admin?.role || "admin",
-      details: "Administrator updated custom Google OAuth credentials",
-      status: "Success",
-      req,
-    });
-
-    res.json({
-      ok: true,
-      isCustom: true,
-      message: "Custom Google OAuth credentials saved successfully.",
-    });
-  } catch (err) {
-    console.error("Error saving custom Google credentials:", err);
-    fail(res, 500, "Failed to save Google credentials.");
-  }
-});
-
-router.post(["/admin/api-keys/facebook", "/admin/integrations/keys/facebook", "/admin/integrations/keys/facebook/reset"], requireAdmin, async (req, res) => {
-  try {
-    const body = req.body || {};
-    const appId = clean(body.appId);
-    const appSecret = clean(body.appSecret);
-    const defaultAppId = (process.env.DEFAULT_FACEBOOK_APP_ID || DEFAULT_FACEBOOK_APP_ID || "").trim();
-    const defaultAppSecret = (process.env.DEFAULT_FACEBOOK_APP_SECRET || DEFAULT_FACEBOOK_APP_SECRET || "").trim();
-    const isMatchingDefault = appId === defaultAppId && (!appSecret || appSecret === defaultAppSecret);
-    const isReset = req.path.endsWith("/reset") || Boolean(body.reset) || (!appId && !appSecret) || isMatchingDefault;
-    const updatedBy = req.admin?.email || "admin";
-
-    if (isReset) {
-      await SystemSetting.findOneAndDelete({ key: "customFacebookAppId" });
-      await SystemSetting.findOneAndDelete({ key: "customFacebookAppSecret" });
-      updateEnvFile({
-        CUSTOM_FACEBOOK_APP_ID: "",
-        CUSTOM_FACEBOOK_APP_SECRET: "",
-      });
-      process.env.FACEBOOK_APP_ID = defaultAppId;
-      process.env.FACEBOOK_APP_SECRET = defaultAppSecret;
-      await logAudit({
-        action: "SETTINGS_UPDATED",
-        actorEmail: updatedBy,
-        actorRole: req.admin?.role || "admin",
-        details: "Administrator reset Facebook OAuth credentials to default code keys",
-        status: "Success",
-        req,
-      });
-      return res.json({
-        ok: true,
-        isCustom: false,
-        defaultKeys: {
-          appId: defaultAppId,
-          appSecret: defaultAppSecret,
-        },
-        message: "Facebook OAuth credentials reset to default code keys.",
-      });
-    }
-
-    if (await rejectInvalidIntegration(res, req, "facebook", { appId, appSecret }, updatedBy)) return;
-
-    if (appId) {
-      await setSystemSetting(
-        "customFacebookAppId",
-        appId,
-        "Custom Facebook App ID",
-        updatedBy
-      );
-    }
-    if (appSecret) {
-      await setSystemSetting(
-        "customFacebookAppSecret",
-        appSecret,
-        "Custom Facebook App Secret",
-        updatedBy
-      );
-    }
-
-    updateEnvFile({
-      CUSTOM_FACEBOOK_APP_ID: appId || "",
-      CUSTOM_FACEBOOK_APP_SECRET: appSecret || "",
-    });
-    process.env.FACEBOOK_APP_ID = appId || defaultAppId;
-    process.env.FACEBOOK_APP_SECRET = appSecret || defaultAppSecret;
-
-    await logAudit({
-      action: "SETTINGS_UPDATED",
-      actorEmail: updatedBy,
-      actorRole: req.admin?.role || "admin",
-      details: "Administrator updated custom Facebook OAuth credentials",
-      status: "Success",
-      req,
-    });
-
-    res.json({
-      ok: true,
-      isCustom: true,
-      message: "Custom Facebook OAuth credentials saved successfully.",
-    });
-  } catch (err) {
-    console.error("Error saving custom Facebook credentials:", err);
-    fail(res, 500, "Failed to save Facebook credentials.");
-  }
-});
-
-router.post(["/admin/api-keys/recaptcha", "/admin/integrations/keys/recaptcha", "/admin/integrations/keys/recaptcha/reset"], requireAdmin, async (req, res) => {
-  try {
-    const body = req.body || {};
-    const siteKey = clean(body.siteKey);
-    const secretKey = clean(body.secretKey);
-    const defaultSiteKey = (process.env.DEFAULT_RECAPTCHA_SITE_KEY || DEFAULT_RECAPTCHA_SITE_KEY || "").trim();
-    const defaultSecretKey = (process.env.DEFAULT_RECAPTCHA_SECRET_KEY || DEFAULT_RECAPTCHA_SECRET_KEY || "").trim();
-    const isMatchingDefault = siteKey === defaultSiteKey && (!secretKey || secretKey === defaultSecretKey);
-    const isReset = req.path.endsWith("/reset") || Boolean(body.reset) || (!siteKey && !secretKey) || isMatchingDefault;
-    const updatedBy = req.admin?.email || "admin";
-
-    if (isReset) {
-      await SystemSetting.findOneAndDelete({ key: "customRecaptchaSiteKey" });
-      await SystemSetting.findOneAndDelete({ key: "customRecaptchaSecretKey" });
-      updateEnvFile({
-        CUSTOM_RECAPTCHA_SITE_KEY: "",
-        CUSTOM_RECAPTCHA_SECRET_KEY: "",
-      });
-      process.env.RECAPTCHA_SITE_KEY = defaultSiteKey;
-      process.env.RECAPTCHA_SECRET_KEY = defaultSecretKey;
-      await logAudit({
-        action: "SETTINGS_UPDATED",
-        actorEmail: updatedBy,
-        actorRole: req.admin?.role || "admin",
-        details: "Administrator reset Google reCAPTCHA credentials to default code keys",
-        status: "Success",
-        req,
-      });
-      return res.json({
-        ok: true,
-        isCustom: false,
-        defaultKeys: {
-          siteKey: defaultSiteKey,
-          secretKey: defaultSecretKey,
-        },
-        message: "Google reCAPTCHA credentials reset to default code keys.",
-      });
-    }
-
-    if (await rejectInvalidIntegration(res, req, "recaptcha", { siteKey, secretKey }, updatedBy)) return;
-
-    if (siteKey) {
-      await setSystemSetting(
-        "customRecaptchaSiteKey",
-        siteKey,
-        "Custom Google reCAPTCHA Site Key",
-        updatedBy
-      );
-    }
-    if (secretKey) {
-      await setSystemSetting(
-        "customRecaptchaSecretKey",
-        secretKey,
-        "Custom Google reCAPTCHA Secret Key",
-        updatedBy
-      );
-    }
-
-    updateEnvFile({
-      CUSTOM_RECAPTCHA_SITE_KEY: siteKey || "",
-      CUSTOM_RECAPTCHA_SECRET_KEY: secretKey || "",
-    });
-    process.env.RECAPTCHA_SITE_KEY = siteKey || defaultSiteKey;
-    process.env.RECAPTCHA_SECRET_KEY = secretKey || defaultSecretKey;
-
-    await logAudit({
-      action: "SETTINGS_UPDATED",
-      actorEmail: updatedBy,
-      actorRole: req.admin?.role || "admin",
-      details: "Administrator updated custom Google reCAPTCHA credentials",
-      status: "Success",
-      req,
-    });
-
-    res.json({
-      ok: true,
-      isCustom: true,
-      message: "Custom Google reCAPTCHA credentials saved successfully.",
-    });
-  } catch (err) {
-    console.error("Error saving custom reCAPTCHA credentials:", err);
-    fail(res, 500, "Failed to save reCAPTCHA credentials.");
-  }
-});
-
-router.post(["/admin/api-keys/weather", "/admin/integrations/keys/weather", "/admin/integrations/keys/weather/reset"], requireAdmin, async (req, res) => {
-  try {
-    const body = req.body || {};
-    const key = clean(body.apiKey);
-    const defaultKey = (process.env.DEFAULT_WEATHER_API_KEY || DEFAULT_WEATHER_API_KEY || "").trim();
-    const isMatchingDefault = key === defaultKey;
-    const isReset = req.path.endsWith("/reset") || Boolean(body.reset) || !key || isMatchingDefault;
-    const updatedBy = req.admin?.email || "admin";
-
-    if (isReset) {
-      await SystemSetting.findOneAndDelete({ key: "customWeatherApiKey" });
-      updateEnvFile({
-        CUSTOM_WEATHER_API_KEY: "",
-      });
-      process.env.WEATHER_API_KEY = defaultKey;
-      await logAudit({
-        action: "SETTINGS_UPDATED",
-        actorEmail: updatedBy,
-        actorRole: req.admin?.role || "admin",
-        details: "Administrator reset Kalilangan WeatherAPI key to default code key",
-        status: "Success",
-        req,
-      });
-      return res.json({
-        ok: true,
-        isCustom: false,
-        defaultKeys: {
-          apiKey: defaultKey,
-        },
-        message: "Weather API key reset to default code key.",
-      });
-    }
-
-    if (await rejectInvalidIntegration(res, req, "weather", { apiKey: key }, updatedBy)) return;
-
-    await setSystemSetting(
-      "customWeatherApiKey",
-      key,
-      "Custom WeatherAPI.com API Key",
-      updatedBy
-    );
-
-    updateEnvFile({
-      CUSTOM_WEATHER_API_KEY: key,
-    });
-    process.env.WEATHER_API_KEY = key;
-
-    await logAudit({
-      action: "SETTINGS_UPDATED",
-      actorEmail: updatedBy,
-      actorRole: req.admin?.role || "admin",
-      details: "Administrator saved custom WeatherAPI key",
-      status: "Success",
-      req,
-    });
-
-    res.json({
-      ok: true,
-      isCustom: true,
-      message: "Custom Weather API key saved successfully.",
-    });
-  } catch (err) {
-    console.error("Error saving custom weather API key:", err);
-    fail(res, 500, "Failed to save Weather API key.");
-  }
-});
-
-router.post(["/admin/api-keys/ors", "/admin/integrations/keys/ors", "/admin/integrations/keys/ors/reset"], requireAdmin, async (req, res) => {
-  try {
-    const body = req.body || {};
-    const key = clean(body.apiKey);
-    const defaultKey = (process.env.DEFAULT_ORS_API_KEY || DEFAULT_ORS_API_KEY || "").trim();
-    const isMatchingDefault = key === defaultKey;
-    const isReset = req.path.endsWith("/reset") || Boolean(body.reset) || !key || isMatchingDefault;
-    const updatedBy = req.admin?.email || "admin";
-
-    if (isReset) {
-      await SystemSetting.findOneAndDelete({ key: "customOrsApiKey" });
-      updateEnvFile({
-        CUSTOM_ORS_API_KEY: "",
-      });
-      process.env.ORS_API_KEY = defaultKey;
-      await logAudit({
-        action: "SETTINGS_UPDATED",
-        actorEmail: updatedBy,
-        actorRole: req.admin?.role || "admin",
-        details: "Administrator reset OpenRouteService API key to default code key",
-        status: "Success",
-        req,
-      });
-      return res.json({
-        ok: true,
-        isCustom: false,
-        defaultKeys: {
-          apiKey: defaultKey,
-        },
-        message: "OpenRouteService API key reset to default code key.",
-      });
-    }
-
-    if (await rejectInvalidIntegration(res, req, "ors", { apiKey: key }, updatedBy)) return;
-
-    await setSystemSetting(
-      "customOrsApiKey",
-      key,
-      "Custom OpenRouteService (HeiGIT) API Key",
-      updatedBy
-    );
-
-    updateEnvFile({
-      CUSTOM_ORS_API_KEY: key,
-    });
-    process.env.ORS_API_KEY = key;
-
-    await logAudit({
-      action: "SETTINGS_UPDATED",
-      actorEmail: updatedBy,
-      actorRole: req.admin?.role || "admin",
-      details: "Administrator saved custom OpenRouteService API key",
-      status: "Success",
-      req,
-    });
-
-    res.json({
-      ok: true,
-      isCustom: true,
-      message: "Custom OpenRouteService API key saved successfully.",
-    });
-  } catch (err) {
-    console.error("Error saving custom ORS API key:", err);
-    fail(res, 500, "Failed to save OpenRouteService API key.");
-  }
-});
-
-router.post(["/admin/api-keys/ocr-space", "/admin/integrations/keys/ocr-space", "/admin/integrations/keys/ocr-space/reset"], requireAdmin, async (req, res) => {
-  try {
-    const body = req.body || {};
-    const key = clean(body.apiKey);
-    const defaultKey = (process.env.DEFAULT_OCR_SPACE_API_KEY || DEFAULT_OCR_SPACE_API_KEY || "").trim();
-    const isMatchingDefault = key === defaultKey;
-    const isReset = req.path.endsWith("/reset") || Boolean(body.reset) || !key || isMatchingDefault;
-    const updatedBy = req.admin?.email || "admin";
-
-    if (isReset) {
-      await SystemSetting.findOneAndDelete({ key: "customOcrSpaceApiKey" });
-      updateEnvFile({
-        CUSTOM_OCR_SPACE_API_KEY: "",
-      });
-      process.env.OCR_SPACE_API_KEY = defaultKey;
-      await logAudit({
-        action: "SETTINGS_UPDATED",
-        actorEmail: updatedBy,
-        actorRole: req.admin?.role || "admin",
-        details: "Administrator reset OCR.space API key to default code key",
-        status: "Success",
-        req,
-      });
-      return res.json({
-        ok: true,
-        isCustom: false,
-        defaultKeys: {
-          apiKey: defaultKey,
-        },
-        message: "OCR.space API key reset to default code key.",
-      });
-    }
-
-    if (await rejectInvalidIntegration(res, req, "ocrSpace", { apiKey: key }, updatedBy)) return;
-
-    await setSystemSetting(
-      "customOcrSpaceApiKey",
-      key,
-      "Custom OCR.space API Key",
-      updatedBy
-    );
-
-    updateEnvFile({
-      CUSTOM_OCR_SPACE_API_KEY: key,
-    });
-    process.env.OCR_SPACE_API_KEY = key;
-
-    await logAudit({
-      action: "SETTINGS_UPDATED",
-      actorEmail: updatedBy,
-      actorRole: req.admin?.role || "admin",
-      details: "Administrator saved custom OCR.space API key",
-      status: "Success",
-      req,
-    });
-
-    res.json({
-      ok: true,
-      isCustom: true,
-      message: "Custom OCR.space API key saved successfully.",
-    });
-  } catch (err) {
-    console.error("Error saving custom OCR.space API key:", err);
-    fail(res, 500, "Failed to save OCR.space API key.");
-  }
-});
-
-router.post(["/admin/api-keys/onesignal", "/admin/integrations/keys/onesignal", "/admin/integrations/keys/onesignal/reset"], requireAdmin, async (req, res) => {
-  try {
-    const body = req.body || {};
-    const appId = clean(body.appId);
-    const restApiKey = clean(body.restApiKey);
-    const defaultAppId = (process.env.DEFAULT_ONESIGNAL_APP_ID || DEFAULT_ONESIGNAL_APP_ID || "").trim();
-    const defaultRestKey = (process.env.DEFAULT_ONESIGNAL_REST_KEY || process.env.DEFAULT_ONESIGNAL_REST_API_KEY || DEFAULT_ONESIGNAL_REST_KEY || "").trim();
-    const isMatchingDefault = appId === defaultAppId && (!restApiKey || restApiKey === defaultRestKey);
-    const isReset = req.path.endsWith("/reset") || Boolean(body.reset) || (!appId && !restApiKey) || isMatchingDefault;
-    const updatedBy = req.admin?.email || "admin";
-
-    if (isReset) {
-      await SystemSetting.findOneAndDelete({ key: "customOneSignalAppId" });
-      await SystemSetting.findOneAndDelete({ key: "customOneSignalRestApiKey" });
-      updateEnvFile({
-        CUSTOM_ONESIGNAL_APP_ID: "",
-        CUSTOM_ONESIGNAL_REST_KEY: "",
-      });
-      process.env.ONESIGNAL_APP_ID = defaultAppId;
-      process.env.ONESIGNAL_REST_API_KEY = defaultRestKey;
-      await logAudit({
-        action: "SETTINGS_UPDATED",
-        actorEmail: updatedBy,
-        actorRole: req.admin?.role || "admin",
-        details: "Administrator reset OneSignal credentials to default code keys",
-        status: "Success",
-        req,
-      });
-      return res.json({
-        ok: true,
-        isCustom: false,
-        defaultKeys: {
-          appId: defaultAppId,
-          restApiKey: defaultRestKey,
-        },
-        message: "OneSignal credentials reset to default code keys.",
-      });
-    }
-
-    if (await rejectInvalidIntegration(res, req, "oneSignal", { appId, restApiKey }, updatedBy)) return;
-
-    if (appId) {
-      await setSystemSetting(
-        "customOneSignalAppId",
-        appId,
-        "Custom OneSignal App ID",
-        updatedBy
-      );
-    }
-    if (restApiKey) {
-      await setSystemSetting(
-        "customOneSignalRestApiKey",
-        restApiKey,
-        "Custom OneSignal REST API Key",
-        updatedBy
-      );
-    }
-
-    updateEnvFile({
-      CUSTOM_ONESIGNAL_APP_ID: appId || "",
-      CUSTOM_ONESIGNAL_REST_KEY: restApiKey || "",
-    });
-    process.env.ONESIGNAL_APP_ID = appId || defaultAppId;
-    process.env.ONESIGNAL_REST_API_KEY = restApiKey || defaultRestKey;
-
-    await logAudit({
-      action: "SETTINGS_UPDATED",
-      actorEmail: updatedBy,
-      actorRole: req.admin?.role || "admin",
-      details: "Administrator saved custom OneSignal credentials",
-      status: "Success",
-      req,
-    });
-
-    res.json({
-      ok: true,
-      isCustom: true,
-      message: "Custom OneSignal credentials saved successfully.",
-    });
-  } catch (err) {
-    console.error("Error saving custom OneSignal credentials:", err);
-    fail(res, 500, "Failed to save OneSignal credentials.");
-  }
-});
-
-router.post(["/admin/api-keys/cloudinary", "/admin/integrations/keys/cloudinary", "/admin/integrations/keys/cloudinary/reset"], requireAdmin, async (req, res) => {
-  try {
-    const body = req.body || {};
-    const cloudName = clean(body.cloudName);
-    const apiKey = clean(body.apiKey);
-    const apiSecret = clean(body.apiSecret);
-    const defaultCloudName = (process.env.DEFAULT_CLOUDINARY_CLOUD_NAME || DEFAULT_CLOUDINARY_CLOUD_NAME || "").trim();
-    const defaultApiKey = (process.env.DEFAULT_CLOUDINARY_API_KEY || DEFAULT_CLOUDINARY_API_KEY || "").trim();
-    const defaultApiSecret = (process.env.DEFAULT_CLOUDINARY_API_SECRET || DEFAULT_CLOUDINARY_API_SECRET || "").trim();
-    const isMatchingDefault = cloudName === defaultCloudName && (!apiKey || apiKey === defaultApiKey) && (!apiSecret || apiSecret === defaultApiSecret);
-    const isReset = req.path.endsWith("/reset") || Boolean(body.reset) || (!cloudName && !apiKey && !apiSecret) || isMatchingDefault;
-    const updatedBy = req.admin?.email || "admin";
-
-    if (isReset) {
-      await SystemSetting.findOneAndDelete({ key: "customCloudinaryCloudName" });
-      await SystemSetting.findOneAndDelete({ key: "customCloudinaryApiKey" });
-      await SystemSetting.findOneAndDelete({ key: "customCloudinaryApiSecret" });
-      updateEnvFile({
-        CUSTOM_CLOUDINARY_CLOUD_NAME: "",
-        CUSTOM_CLOUDINARY_API_KEY: "",
-        CUSTOM_CLOUDINARY_API_SECRET: "",
-      });
-      process.env.CLOUDINARY_CLOUD_NAME = defaultCloudName;
-      process.env.CLOUDINARY_API_KEY = defaultApiKey;
-      process.env.CLOUDINARY_API_SECRET = defaultApiSecret;
-      await logAudit({
-        action: "SETTINGS_UPDATED",
-        actorEmail: updatedBy,
-        actorRole: req.admin?.role || "admin",
-        details: "Administrator reset Cloudinary credentials to default code keys",
-        status: "Success",
-        req,
-      });
-      return res.json({
-        ok: true,
-        isCustom: false,
-        defaultKeys: {
-          cloudName: defaultCloudName,
-          apiKey: defaultApiKey,
-          apiSecret: defaultApiSecret,
-        },
-        message: "Cloudinary credentials reset to default code keys.",
-      });
-    }
-
-    if (await rejectInvalidIntegration(res, req, "cloudinary", { cloudName, apiKey, apiSecret }, updatedBy)) return;
-
-    if (cloudName) {
-      await setSystemSetting(
-        "customCloudinaryCloudName",
-        cloudName,
-        "Custom Cloudinary Cloud Name",
-        updatedBy
-      );
-    }
-    if (apiKey) {
-      await setSystemSetting(
-        "customCloudinaryApiKey",
-        apiKey,
-        "Custom Cloudinary API Key",
-        updatedBy
-      );
-    }
-    if (apiSecret) {
-      await setSystemSetting(
-        "customCloudinaryApiSecret",
-        apiSecret,
-        "Custom Cloudinary API Secret",
-        updatedBy
-      );
-    }
-
-    updateEnvFile({
-      CUSTOM_CLOUDINARY_CLOUD_NAME: cloudName || "",
-      CUSTOM_CLOUDINARY_API_KEY: apiKey || "",
-      CUSTOM_CLOUDINARY_API_SECRET: apiSecret || "",
-    });
-    process.env.CLOUDINARY_CLOUD_NAME = cloudName || defaultCloudName;
-    process.env.CLOUDINARY_API_KEY = apiKey || defaultApiKey;
-    process.env.CLOUDINARY_API_SECRET = apiSecret || defaultApiSecret;
-
-    await logAudit({
-      action: "SETTINGS_UPDATED",
-      actorEmail: updatedBy,
-      actorRole: req.admin?.role || "admin",
-      details: "Administrator saved custom Cloudinary credentials",
-      status: "Success",
-      req,
-    });
-
-    res.json({
-      ok: true,
-      isCustom: true,
-      message: "Custom Cloudinary credentials saved successfully.",
-    });
-  } catch (err) {
-    console.error("Error saving custom Cloudinary credentials:", err);
-    fail(res, 500, "Failed to save Cloudinary credentials.");
-  }
-});
-
-router.post(["/admin/api-keys/email", "/admin/integrations/keys/email", "/admin/integrations/keys/email/reset"], requireAdmin, async (req, res) => {
-  try {
-    const body = req.body || {};
-    const user = clean(body.user || body.smtpUser);
-    const pass = clean(body.pass || body.smtpPass);
-    const from = clean(body.from || body.smtpFrom);
-    const defaultUser = (process.env.DEFAULT_SMTP_USER || DEFAULT_SMTP_USER || "").trim();
-    const defaultPass = (process.env.DEFAULT_SMTP_PASS || DEFAULT_SMTP_PASS || "").trim();
-    const defaultFrom = (process.env.DEFAULT_SMTP_FROM || DEFAULT_SMTP_FROM || "").trim();
-    const isMatchingDefault = user === defaultUser && (!pass || pass === defaultPass) && (!from || from === defaultFrom);
-    const isReset = req.path.endsWith("/reset") || Boolean(body.reset) || (!user && !pass && !from) || isMatchingDefault;
-    const updatedBy = req.admin?.email || "admin";
-
-    if (isReset) {
-      await SystemSetting.findOneAndDelete({ key: "customSmtpUser" });
-      await SystemSetting.findOneAndDelete({ key: "customSmtpPass" });
-      await SystemSetting.findOneAndDelete({ key: "customSmtpFrom" });
-      updateEnvFile({
-        CUSTOM_SMTP_USER: "",
-        CUSTOM_SMTP_PASS: "",
-        CUSTOM_SMTP_FROM: "",
-      });
-      process.env.SMTP_USER = defaultUser;
-      process.env.SMTP_PASS = defaultPass;
-      process.env.SMTP_FROM = defaultFrom;
-      await logAudit({
-        action: "SETTINGS_UPDATED",
-        actorEmail: updatedBy,
-        actorRole: req.admin?.role || "admin",
-        details: "Administrator reset Gmail SMTP credentials to default code keys",
-        status: "Success",
-        req,
-      });
-      return res.json({
-        ok: true,
-        isCustom: false,
-        defaultKeys: {
-          user: defaultUser,
-          pass: defaultPass,
-          from: defaultFrom,
-        },
-        message: "Gmail SMTP credentials reset to default code keys.",
-      });
-    }
-
-    if (await rejectInvalidIntegration(res, req, "email", { user, pass, from }, updatedBy)) return;
-
-    if (user) {
-      await setSystemSetting(
-        "customSmtpUser",
-        user,
-        "Custom Gmail SMTP Username / Email",
-        updatedBy
-      );
-    }
-    if (pass) {
-      await setSystemSetting(
-        "customSmtpPass",
-        pass,
-        "Custom Gmail SMTP App Password",
-        updatedBy
-      );
-    }
-    if (from) {
-      await setSystemSetting(
-        "customSmtpFrom",
-        from,
-        "Custom SMTP Sender From Address",
-        updatedBy
-      );
-    }
-
-    updateEnvFile({
-      CUSTOM_SMTP_USER: user || "",
-      CUSTOM_SMTP_PASS: pass || "",
-      CUSTOM_SMTP_FROM: from || "",
-    });
-    process.env.SMTP_USER = user || defaultUser;
-    process.env.SMTP_PASS = pass || defaultPass;
-    process.env.SMTP_FROM = from || defaultFrom;
-
-    await logAudit({
-      action: "SETTINGS_UPDATED",
-      actorEmail: updatedBy,
-      actorRole: req.admin?.role || "admin",
-      details: "Administrator saved custom Gmail SMTP credentials",
-      status: "Success",
-      req,
-    });
-
-    res.json({
-      ok: true,
-      isCustom: true,
-      message: "Custom Gmail SMTP credentials saved successfully.",
-    });
-  } catch (err) {
-    console.error("Error saving custom Gmail SMTP credentials:", err);
-    fail(res, 500, "Failed to save Gmail SMTP credentials.");
-  }
-});
-
-router.post(["/admin/api-keys/calendar", "/admin/integrations/keys/calendar", "/admin/integrations/keys/calendar/reset"], requireAdmin, async (req, res) => {
-  try {
-    const body = req.body || {};
-    const clientId = clean(body.clientId);
-    const clientSecret = clean(body.clientSecret);
-    const redirectUri = clean(body.redirectUri);
-    const defaultClientId = (process.env.DEFAULT_GOOGLE_CALENDAR_CLIENT_ID || DEFAULT_GOOGLE_CALENDAR_CLIENT_ID || "").trim();
-    const defaultClientSecret = (process.env.DEFAULT_GOOGLE_CALENDAR_CLIENT_SECRET || DEFAULT_GOOGLE_CALENDAR_CLIENT_SECRET || "").trim();
-    const defaultRedirectUri = (process.env.DEFAULT_GOOGLE_CALENDAR_REDIRECT_URI || DEFAULT_GOOGLE_CALENDAR_REDIRECT_URI || "").trim();
-    const isMatchingDefault = clientId === defaultClientId && (!clientSecret || clientSecret === defaultClientSecret) && (!redirectUri || redirectUri === defaultRedirectUri);
-    const isReset = req.path.endsWith("/reset") || Boolean(body.reset) || (!clientId && !clientSecret && !redirectUri) || isMatchingDefault;
-    const updatedBy = req.admin?.email || "admin";
-
-    if (isReset) {
-      await SystemSetting.findOneAndDelete({ key: "customCalendarClientId" });
-      await SystemSetting.findOneAndDelete({ key: "customCalendarClientSecret" });
-      await SystemSetting.findOneAndDelete({ key: "customCalendarRedirectUri" });
-      updateEnvFile({
-        CUSTOM_GOOGLE_CALENDAR_CLIENT_ID: "",
-        CUSTOM_GOOGLE_CALENDAR_CLIENT_SECRET: "",
-        CUSTOM_GOOGLE_CALENDAR_REDIRECT_URI: "",
-      });
-      process.env.GOOGLE_CALENDAR_CLIENT_ID = defaultClientId;
-      process.env.GOOGLE_CALENDAR_CLIENT_SECRET = defaultClientSecret;
-      process.env.GOOGLE_CALENDAR_REDIRECT_URI = defaultRedirectUri;
-      await logAudit({
-        action: "SETTINGS_UPDATED",
-        actorEmail: updatedBy,
-        actorRole: req.admin?.role || "admin",
-        details: "Administrator reset Google Calendar credentials to default code keys",
-        status: "Success",
-        req,
-      });
-      return res.json({
-        ok: true,
-        isCustom: false,
-        defaultKeys: {
-          clientId: defaultClientId,
-          clientSecret: defaultClientSecret,
-          redirectUri: defaultRedirectUri,
-        },
-        message: "Google Calendar credentials reset to default code keys.",
-      });
-    }
-
-    if (await rejectInvalidIntegration(res, req, "calendar", { clientId, clientSecret, redirectUri }, updatedBy)) return;
-
-    if (clientId) {
-      await setSystemSetting(
-        "customCalendarClientId",
-        clientId,
-        "Custom Google Calendar OAuth Client ID",
-        updatedBy
-      );
-    }
-    if (clientSecret) {
-      await setSystemSetting(
-        "customCalendarClientSecret",
-        clientSecret,
-        "Custom Google Calendar OAuth Client Secret",
-        updatedBy
-      );
-    }
-    if (redirectUri) {
-      await setSystemSetting(
-        "customCalendarRedirectUri",
-        redirectUri,
-        "Custom Google Calendar OAuth Redirect URI",
-        updatedBy
-      );
-    }
-
-    updateEnvFile({
-      CUSTOM_GOOGLE_CALENDAR_CLIENT_ID: clientId || "",
-      CUSTOM_GOOGLE_CALENDAR_CLIENT_SECRET: clientSecret || "",
-      CUSTOM_GOOGLE_CALENDAR_REDIRECT_URI: redirectUri || "",
-    });
-    process.env.GOOGLE_CALENDAR_CLIENT_ID = clientId || defaultClientId;
-    process.env.GOOGLE_CALENDAR_CLIENT_SECRET = clientSecret || defaultClientSecret;
-    process.env.GOOGLE_CALENDAR_REDIRECT_URI = redirectUri || defaultRedirectUri;
-
-    await logAudit({
-      action: "SETTINGS_UPDATED",
-      actorEmail: updatedBy,
-      actorRole: req.admin?.role || "admin",
-      details: "Administrator saved custom Google Calendar credentials",
-      status: "Success",
-      req,
-    });
-
-    res.json({
-      ok: true,
-      isCustom: true,
-      message: "Custom Google Calendar credentials saved successfully.",
-    });
-  } catch (err) {
-    console.error("Error saving custom Google Calendar credentials:", err);
-    fail(res, 500, "Failed to save Google Calendar credentials.");
-  }
-});
+// Custom integration credentials are managed by routes/integrationRoutes.js (Test & Save).
 
 // ---------- Core Login & Password Recovery ----------
 
@@ -1475,6 +613,7 @@ router.post("/login", async (req, res) => {
   const account = await Account.findOne({
     $or: [
       { email: cleanEmail(identifier) },
+      { username: identifier.toLowerCase() },
       { cooperativeId: identifier },
       { cooperativeId: identifier.toUpperCase() },
       { cooperativeId: { $regex: new RegExp(`^${identifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") } },
@@ -1721,6 +860,7 @@ router.post(
     const account = await Account.findOne({
       $or: [
         { email: emailCandidate },
+        { username: rawIdentifier.toLowerCase() },
         { cooperativeId: rawIdentifier },
         { cooperativeId: coopUpper },
         { cooperativeId: { $regex: new RegExp(`^${rawIdentifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") } },
@@ -1943,13 +1083,14 @@ router.post(["/auth/reset-password", "/reset-password"], async (req, res) => {
 // ---------- Social Authentication (Google & Facebook) ----------
 
 async function verifyGoogleIdentity({ credential, accessToken }) {
-  const { clientId } = await getEffectiveGoogleKeys();
-  if (!clientId) return null;
+  // Active client ID, plus the previous one briefly after a switch so in-flight sign-ins finish.
+  const acceptedClientIds = await getAcceptedGoogleClientIds();
+  if (!acceptedClientIds.length) return null;
 
   if (typeof credential === "string" && credential) {
     try {
       const { google } = require("googleapis");
-      const ticket = await new google.auth.OAuth2(clientId).verifyIdToken({ idToken: credential, audience: clientId });
+      const ticket = await new google.auth.OAuth2(acceptedClientIds[0]).verifyIdToken({ idToken: credential, audience: acceptedClientIds });
       const p = ticket.getPayload() || {};
       if (!p.email || p.email_verified === false) return null;
       return { email: cleanEmail(p.email), fullName: clean(p.name || p.given_name || "Google Member") };
@@ -1965,7 +1106,7 @@ async function verifyGoogleIdentity({ credential, accessToken }) {
       if (!infoRes.ok) return null;
       const info = await infoRes.json();
       // The token must have been issued to OUR client, for a verified email.
-      if (info.aud !== clientId && info.azp !== clientId) return null;
+      if (!acceptedClientIds.includes(info.aud) && !acceptedClientIds.includes(info.azp)) return null;
       if (!info.email || String(info.email_verified) !== "true") return null;
       let fullName = "Google Member";
       try {
@@ -2131,12 +1272,19 @@ router.post("/auth/facebook", async (req, res) => {
     let fullName = "";
     let fbId = "";
     try {
-      const { appId, appSecret } = await getEffectiveFacebookKeys();
       // 1. Confirm the token is valid and was issued to OUR app (prevents token substitution).
-      const debugUrl = `https://graph.facebook.com/debug_token?input_token=${encodeURIComponent(accessToken)}&access_token=${encodeURIComponent(`${appId}|${appSecret}`)}`;
-      const debugRes = await fetch(debugUrl);
-      const debugData = debugRes.ok ? (await debugRes.json()).data : null;
-      if (!debugData || !debugData.is_valid || String(debugData.app_id) !== String(appId)) {
+      //    The previous app is accepted briefly after a switch so in-flight sign-ins finish.
+      let debugData = null;
+      for (const { appId, appSecret } of await getAcceptedFacebookApps()) {
+        const debugUrl = `https://graph.facebook.com/debug_token?input_token=${encodeURIComponent(accessToken)}&access_token=${encodeURIComponent(`${appId}|${appSecret}`)}`;
+        const debugRes = await fetch(debugUrl);
+        const data = debugRes.ok ? (await debugRes.json()).data : null;
+        if (data?.is_valid && String(data.app_id) === String(appId)) {
+          debugData = data;
+          break;
+        }
+      }
+      if (!debugData) {
         return fail(res, 401, "Could not verify your Facebook sign-in. Please try again.");
       }
       // 2. Identity comes only from the Graph API.
@@ -2352,4 +1500,3 @@ router.patch("/auth/profile", authenticate, async (req, res) => {
 });
 
 module.exports = router;
-

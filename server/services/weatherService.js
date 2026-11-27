@@ -14,7 +14,7 @@ const KALILANGAN_COORDS = "7.8211,124.7314";
  * Strips secret API key from log messages or URLs
  */
 function sanitizeKey(str) {
-  const key = process.env.WEATHER_API_KEY;
+  const key = require("./integrationConfig").getActiveConfigSync("weather").values.apiKey;
   if (!key || typeof str !== "string") return str;
   return str.split(key).join("[REDACTED_API_KEY]");
 }

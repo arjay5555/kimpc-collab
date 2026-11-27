@@ -14,6 +14,8 @@ const {
 const weatherService = require("../services/weatherService");
 const { getSystemSetting } = require("../models/SystemSetting");
 const { logAudit } = require("../services/auditLogger");
+const { getActiveConfig } = require("../services/integrationConfig");
+const { handleOAuthTestCallback } = require("./integrationRoutes");
 
 const router = express.Router();
 const JWT_SECRET = require("../config/jwtSecret");
@@ -25,6 +27,14 @@ const authManager = require("../middleware/authManager");
 const resolveManager = authManager;
 
 const STATE_TTL_MS = 15 * 60 * 1000;
+
+// Each connect attempt remembers the Google Calendar configuration it started with, so an admin
+// switching Default/Custom mid-flight cannot make the code exchange use a different client.
+const attemptConfigs = new Map(); // nonce -> { config, expiresAt }
+setInterval(() => {
+  const now = Date.now();
+  for (const [nonce, a] of attemptConfigs) if (a.expiresAt <= now) attemptConfigs.delete(nonce);
+}, 60 * 1000).unref();
 
 // OAuth state is HMAC-signed so the callback can trust managerId / returnBaseUrl.
 function signState(payload) {
@@ -85,25 +95,21 @@ router.get("/connect", authManager, async (req, res) => {
     const returnBaseUrl = safeReturnBase(req.query.returnUrl || req.get("origin") || "", req);
 
     // Signed state: manager ID, timestamp, nonce and validated return origin
+    const nonce = crypto.randomBytes(12).toString("hex");
     const statePayload = signState({
       managerId,
       ts: Date.now(),
-      nonce: crypto.randomBytes(12).toString("hex"),
+      nonce,
       returnBaseUrl,
     });
 
-    // Dynamic redirect URI fallback (honors GOOGLE_CALENDAR_REDIRECT_URI from .env if defined)
-    const host = req.get("host") || "localhost:3000";
-    const protocol = req.protocol || "http";
-    const redirectUri =
-      process.env.CUSTOM_GOOGLE_CALENDAR_REDIRECT_URI ||
-      process.env.DEFAULT_GOOGLE_CALENDAR_REDIRECT_URI ||
-      process.env.GOOGLE_CALENDAR_REDIRECT_URI ||
-      process.env.GOOGLE_REDIRECT_URI ||
-      `${protocol}://${host}/api/calendar/callback`;
+    // Snapshot the active configuration (Default or tested Custom) for this attempt.
+    const { values: config } = await getActiveConfig("calendar");
+    attemptConfigs.set(nonce, { config, expiresAt: Date.now() + STATE_TTL_MS });
+    const redirectUri = config.redirectUri;
 
     // Passing loginHint tells Google to directly pick the manager's registered account
-    const authUrl = generateAuthUrl({ state: statePayload, redirectUri, loginHint: managerEmail });
+    const authUrl = generateAuthUrl({ state: statePayload, redirectUri, loginHint: managerEmail, config });
 
     if (req.query.json === "true" || req.headers.accept?.includes("application/json")) {
       return res.json({ url: authUrl });
@@ -122,6 +128,14 @@ router.get("/connect", authManager, async (req, res) => {
  * and redirects back to the Manager Dashboard.
  */
 router.get("/callback", async (req, res) => {
+  // Admin "Test & Save" runs for Google Calendar use this same registered callback URL.
+  try {
+    if (await handleOAuthTestCallback(req, res)) return;
+  } catch (err) {
+    console.error("[GoogleCalendar /callback] Integration test callback error:", err.message);
+    return res.status(500).send("The integration test could not be completed. Nothing was changed.");
+  }
+
   const { code, state, error: oauthError } = req.query;
 
   let returnBaseUrl = "";
@@ -157,16 +171,13 @@ router.get("/callback", async (req, res) => {
       return res.status(403).send("This account is not allowed to link Google Calendar.");
     }
 
-    const host = req.get("host") || "localhost:3000";
-    const protocol = req.protocol || "http";
-    const redirectUri =
-      process.env.CUSTOM_GOOGLE_CALENDAR_REDIRECT_URI ||
-      process.env.DEFAULT_GOOGLE_CALENDAR_REDIRECT_URI ||
-      process.env.GOOGLE_CALENDAR_REDIRECT_URI ||
-      process.env.GOOGLE_REDIRECT_URI ||
-      `${protocol}://${host}/api/calendar/callback`;
+    // Use the configuration this attempt started with (falls back to the active one after a restart).
+    const nonce = String(decodedState.nonce || "");
+    const attempt = attemptConfigs.get(nonce);
+    attemptConfigs.delete(nonce);
+    const config = attempt?.config || (await getActiveConfig("calendar")).values;
 
-    const updatedManager = await exchangeCodeAndSave(String(code), managerId, redirectUri);
+    const updatedManager = await exchangeCodeAndSave(String(code), managerId, config.redirectUri, config);
 
     // Initial sync of all currently approved bookings & maintenance records
     Promise.resolve().then(async () => {

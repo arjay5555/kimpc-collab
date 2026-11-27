@@ -3,14 +3,18 @@ const path = require("path");
 const nodemailer = require("nodemailer");
 const { Resend } = require("resend");
 const SystemSetting = require("../models/SystemSetting");
+const { getActiveConfigSync } = require("./integrationConfig");
+
+// Active SMTP settings (Default or tested Custom) from Admin > Integrations.
+const smtpConfig = () => getActiveConfigSync("email").values;
 
 /**
  * Configure SMTP email transporter.
  * Supports standard SMTP (e.g., Gmail, Outlook, Brevo, SendGrid, Mailtrap).
  */
 function createSmtpTransporter() {
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
+  const { user } = smtpConfig();
+  const { pass } = smtpConfig();
 
   if (!user || !pass) {
     return null; // SMTP not configured; fallback
@@ -39,7 +43,7 @@ async function dispatchEmail({ to, subject, html, text, replyTo, attachments, he
   const resendApiKey = (process.env.RESEND_API_KEY || "").trim();
   const defaultFrom =
     process.env.EMAIL_FROM ||
-    process.env.SMTP_FROM ||
+    smtpConfig().from ||
     `"KIMPC Security" <onboarding@resend.dev>`;
   const preferredProvider = (process.env.EMAIL_PROVIDER || "").toLowerCase().trim();
 
@@ -48,7 +52,7 @@ async function dispatchEmail({ to, subject, html, text, replyTo, attachments, he
     const smtpTransporter = createSmtpTransporter();
     if (!smtpTransporter) return null;
     try {
-      const fromAddress = process.env.SMTP_FROM || `"KIMPC Security" <${process.env.SMTP_USER}>`;
+      const fromAddress = smtpConfig().from || `"KIMPC Security" <${smtpConfig().user}>`;
       const mailOptions = {
         from: fromAddress,
         to,
@@ -432,7 +436,7 @@ async function sendDeleteOtpEmail({ toEmail, otpCode, targetName, targetRole, ta
  * Send member support inquiry email.
  */
 async function sendMemberSupportEmail({ toEmail, fromEmail, fullName, subject, message }) {
-  const supportEmail = process.env.SUPPORT_EMAIL || process.env.SMTP_USER;
+  const supportEmail = process.env.SUPPORT_EMAIL || smtpConfig().user;
   return dispatchEmail({
     to: toEmail || supportEmail,
     subject: `[KIMPC Member Support] ${subject}`,

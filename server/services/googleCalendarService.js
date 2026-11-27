@@ -4,41 +4,19 @@ const Account = require("../models/Account");
 const Application = require("../models/Application");
 const MachineryMaintenance = require("../models/MachineryMaintenance");
 const SystemSetting = require("../models/SystemSetting");
+const { getActiveConfigSync } = require("./integrationConfig");
 
 const SCOPES = ["https://www.googleapis.com/auth/calendar.events"];
 
 /**
- * Creates an OAuth2 client configured with environment credentials.
- * @param {string} [redirectUri] - Optional custom redirect URI.
+ * Creates an OAuth2 client for the active Google Calendar configuration (Default or tested Custom).
+ * @param {string} [redirectUri] - Optional redirect URI override.
+ * @param {object} [config] - Explicit { clientId, clientSecret, redirectUri } snapshot; an OAuth
+ *   attempt passes the configuration it started with so a mid-flight switch cannot break it.
  */
-function createOAuth2Client(redirectUri) {
-  const clientId = (
-    process.env.CUSTOM_GOOGLE_CALENDAR_CLIENT_ID ||
-    process.env.DEFAULT_GOOGLE_CALENDAR_CLIENT_ID ||
-    process.env.GOOGLE_CALENDAR_CLIENT_ID ||
-    process.env.CUSTOM_GOOGLE_CLIENT_ID ||
-    process.env.DEFAULT_GOOGLE_CLIENT_ID ||
-    process.env.GOOGLE_CLIENT_ID ||
-    ""
-  ).trim();
-  const clientSecret = (
-    process.env.CUSTOM_GOOGLE_CALENDAR_CLIENT_SECRET ||
-    process.env.DEFAULT_GOOGLE_CALENDAR_CLIENT_SECRET ||
-    process.env.GOOGLE_CALENDAR_CLIENT_SECRET ||
-    process.env.CUSTOM_GOOGLE_CLIENT_SECRET ||
-    process.env.DEFAULT_GOOGLE_CLIENT_SECRET ||
-    process.env.GOOGLE_CLIENT_SECRET ||
-    ""
-  ).trim();
-  const callbackUrl =
-    redirectUri ||
-    process.env.CUSTOM_GOOGLE_CALENDAR_REDIRECT_URI ||
-    process.env.DEFAULT_GOOGLE_CALENDAR_REDIRECT_URI ||
-    process.env.GOOGLE_CALENDAR_REDIRECT_URI ||
-    process.env.GOOGLE_REDIRECT_URI ||
-    "http://localhost:3000/api/calendar/callback";
-
-  return new google.auth.OAuth2(clientId, clientSecret, callbackUrl);
+function createOAuth2Client(redirectUri, config) {
+  const values = config || getActiveConfigSync("calendar").values;
+  return new google.auth.OAuth2(values.clientId, values.clientSecret, redirectUri || values.redirectUri);
 }
 
 /**
@@ -47,10 +25,11 @@ function createOAuth2Client(redirectUri) {
  * @param {object} [options]
  * @param {string} [options.state] - State to pass through OAuth handshake (e.g. manager ID).
  * @param {string} [options.redirectUri]
+ * @param {object} [options.config] - Configuration snapshot for this attempt.
  * @returns {string} The consent URL
  */
-function generateAuthUrl({ state = "", redirectUri, loginHint = "" } = {}) {
-  const oauth2Client = createOAuth2Client(redirectUri);
+function generateAuthUrl({ state = "", redirectUri, loginHint = "", config } = {}) {
+  const oauth2Client = createOAuth2Client(redirectUri, config);
   const options = {
     access_type: "offline",
     prompt: "consent", // Force consent prompt to guarantee refresh token delivery
@@ -240,8 +219,8 @@ async function watchManagerCalendar(manager, callbackBaseUrl) {
  * @param {string} managerId - ID of the manager connecting
  * @param {string} [redirectUri]
  */
-async function exchangeCodeAndSave(code, managerId, redirectUri) {
-  const oauth2Client = createOAuth2Client(redirectUri);
+async function exchangeCodeAndSave(code, managerId, redirectUri, config) {
+  const oauth2Client = createOAuth2Client(redirectUri, config);
   const { tokens } = await oauth2Client.getToken(code);
 
   if (!tokens.refresh_token && !tokens.access_token) {

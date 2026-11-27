@@ -12,6 +12,9 @@ const accountSchema = new mongoose.Schema(
     passwordHash: { type: String, required: true },
     role: { type: String, enum: ["member", "manager", "admin"], default: "member" },
     cooperativeId: { type: String, unique: true, sparse: true },
+    // Chosen at sign-up; can be used instead of email / Cooperative ID to log in.
+    username: { type: String, unique: true, sparse: true, lowercase: true, trim: true },
+    termsAcceptedAt: { type: Date, default: null },
     emailVerified: { type: Boolean, default: false },
     verificationStatus: { type: String, enum: ["pending", "verified", "declined"], default: "pending" },
     verifiedAt: Date,

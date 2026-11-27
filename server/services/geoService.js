@@ -24,6 +24,17 @@ async function getEffectiveDepot() {
         };
       }
     }
+    const envLat = Number(process.env.CUSTOM_DEPOT_LAT);
+    const envLng = Number(process.env.CUSTOM_DEPOT_LNG);
+    if (Number.isFinite(envLat) && Number.isFinite(envLng) && Math.abs(envLat) <= 90 && Math.abs(envLng) <= 180) {
+      return {
+        name: String(process.env.CUSTOM_DEPOT_NAME || KIMPC_DEPOT.name).trim(),
+        address: String(process.env.CUSTOM_DEPOT_ADDRESS || KIMPC_DEPOT.address || "").trim(),
+        lat: Number(envLat.toFixed(6)),
+        lng: Number(envLng.toFixed(6)),
+        isCustom: true,
+      };
+    }
   } catch (e) {
     console.warn("Could not read custom depot location setting:", e?.message);
   }

@@ -1,5 +1,6 @@
 const express = require("express");
 const mongoose = require("mongoose");
+const { withTransaction } = require("../utils/transaction");
 const path = require("path");
 const fs = require("fs");
 const jwt = require("jsonwebtoken");
@@ -606,6 +607,54 @@ function findPrefixConflictOwner(prefix, category, typePrefixes, allUnits) {
 }
 
 /**
+ * GET /api/public/fleet-summary
+ * Unauthenticated, aggregate-only fleet snapshot for the login page: counts per
+ * machinery type. Exposes no unit ids, serials, costs, notes or locations.
+ */
+router.get("/public/fleet-summary", async (req, res) => {
+  try {
+    const units = await MachineryUnit.find({ isArchived: { $ne: true } }).select("category operatingCondition status");
+    const byCategory = new Map();
+    let operational = 0;
+    let maintenance = 0;
+
+    units.forEach((u) => {
+      let cond = u.operatingCondition;
+      if (!cond || cond === "Operational") {
+        if (u.status === "Maintenance" || u.status === "Repair") cond = "Under Maintenance";
+        else if (["Dispose", "Unavailable", "Retired"].includes(u.status)) cond = "Retired";
+        else cond = "Operational";
+      }
+      if (cond === "Retired") return;
+
+      const key = clean(u.category) || "Other";
+      const row = byCategory.get(key) || { category: key, total: 0, operational: 0 };
+      row.total += 1;
+      if (cond === "Operational") {
+        row.operational += 1;
+        operational += 1;
+      } else {
+        maintenance += 1;
+      }
+      byCategory.set(key, row);
+    });
+
+    const categories = [...byCategory.values()].sort((a, b) => b.total - a.total);
+    res.json({
+      ok: true,
+      total: operational + maintenance,
+      operational,
+      underMaintenance: maintenance,
+      categories,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error("Error fetching public fleet summary:", err);
+    res.status(500).json({ ok: false, error: "Failed to load fleet summary." });
+  }
+});
+
+/**
  * GET /api/machinery-units
  * Returns machinery units with summary counts, search, filtering, and role-based data scrubbing.
  */
@@ -1026,7 +1075,7 @@ router.post("/machinery-units", authManager, async (req, res) => {
       body.imageUrl
     );
 
-    const newUnit = await MachineryUnit.create({
+    const newUnitData = {
       unitId,
       name,
       category,
@@ -1072,25 +1121,34 @@ router.post("/machinery-units", authManager, async (req, res) => {
       notes: clean(body.notes),
       assignedDriver: clean(body.assignedDriver) || "Unassigned",
       driverPhone: clean(body.driverPhone) || "",
-    });
+    };
 
     const managerEmail = req.user?.email || "manager";
 
-    if (effectivePrefix) {
-      const existingKeyForCategory = Object.keys(typePrefixes).find(
-        (k) => k.toLowerCase() === category.toLowerCase()
-      );
-      const targetKey = existingKeyForCategory || category;
-      if (typePrefixes[targetKey] !== effectivePrefix) {
-        typePrefixes[targetKey] = effectivePrefix;
-        await SystemSetting.setSystemSetting(
-          TYPE_PREFIXES_SETTING_KEY,
-          typePrefixes,
-          "Unique uppercase Unit ID prefixes per machinery type",
-          managerEmail
+    // Unit + type-prefix map commit together in one snapshot transaction. The prefix map is
+    // re-read inside the transaction so a concurrent create cannot overwrite another prefix.
+    const newUnit = await withTransaction(async () => {
+      const [created] = await MachineryUnit.create([newUnitData]);
+      if (effectivePrefix) {
+        const saved = await SystemSetting.getSystemSetting(TYPE_PREFIXES_SETTING_KEY, {});
+        const latest = saved && typeof saved === "object" && !Array.isArray(saved) ? { ...saved } : {};
+        const existingKeyForCategory = Object.keys(latest).find(
+          (k) => k.toLowerCase() === category.toLowerCase()
         );
+        const targetKey = existingKeyForCategory || category;
+        if (latest[targetKey] !== effectivePrefix) {
+          latest[targetKey] = effectivePrefix;
+          await SystemSetting.setSystemSetting(
+            TYPE_PREFIXES_SETTING_KEY,
+            latest,
+            "Unique uppercase Unit ID prefixes per machinery type",
+            managerEmail
+          );
+        }
+        Object.assign(typePrefixes, latest); // response shows the committed map
       }
-    }
+      return created;
+    });
 
     const modelLabel = [name, [brand, model].filter(Boolean).join(" ")].filter(Boolean).join(" - ");
     await logAudit({
@@ -1689,7 +1747,7 @@ router.post("/manager/machinery-maintenance", authManager, async (req, res) => {
 
     // Maintenance record and unit condition must change together.
     let record;
-    await mongoose.connection.transaction(async (session) => {
+    await withTransaction(async (session) => {
       [record] = await MachineryMaintenance.create([{
         equipmentUnitId,
         equipmentName,
@@ -1751,7 +1809,7 @@ router.delete("/manager/machinery-maintenance/:id", authManager, async (req, res
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return fail(res, 400, "Invalid maintenance record id.");
     // Record removal and unit back-in-service flip must change together.
-    const record = await mongoose.connection.transaction(async (session) => {
+    const record = await withTransaction(async (session) => {
       const deleted = await MachineryMaintenance.findByIdAndDelete(req.params.id, { session });
       if (!deleted) return null;
 

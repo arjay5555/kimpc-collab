@@ -13,7 +13,7 @@ const machineryUsageSchema = new mongoose.Schema(
     notes: { type: String, default: "", trim: true },
     loggedBy: { type: String, required: true, lowercase: true, trim: true }
   },
-  { timestamps: true }
+  { timestamps: true, versionKey: "version", optimisticConcurrency: true }
 );
 
 machineryUsageSchema.index({ unitId: 1, startAt: -1 });

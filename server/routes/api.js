@@ -11,6 +11,7 @@
 const express = require("express");
 const router = express.Router();
 
+const integrationRoutes = require("./integrationRoutes");
 const authRoutes = require("./authRoutes");
 const accountRoutes = require("./accountRoutes");
 const applicationRoutes = require("./applicationRoutes");
@@ -21,6 +22,7 @@ const adminManagementRoutes = require("./adminManagementRoutes");
 const geocodeRoutes = require("./geocodeRoutes");
 const driverRoutes = require("./driverRoutes");
 
+router.use(integrationRoutes);
 router.use(authRoutes);
 router.use(accountRoutes);
 router.use(adminManagementRoutes);

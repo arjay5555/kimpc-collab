@@ -5,6 +5,8 @@ const SupportMessage = require("../models/SupportMessage");
 const Notification = require("../models/Notification");
 const { clean, fail } = require("./routeHelpers");
 const { logAudit } = require("../services/auditLogger");
+const { withTransaction } = require("../utils/transaction");
+const { saveVersioned, rethrowConcurrency } = require("../utils/concurrency");
 const reportService = require("../services/reportService");
 
 const {
@@ -112,14 +114,16 @@ router.patch("/messages/:id/reply", async (req, res) => {
     msg.repliedBy = req.user?.fullName || req.user?.email || "Cooperative Manager";
     msg.repliedAt = new Date();
     msg.status = "replied";
-    await msg.save();
-
-    // Send in-app notification to the member
-    await Notification.create({
-      memberEmail: msg.memberEmail,
-      title: `Manager Reply: ${msg.subject}`,
-      message: reply,
-      type: "system",
+    // Reply + member notification commit together; a concurrent reply to the same message
+    // fails with 409 VERSION_CONFLICT instead of silently overwriting it.
+    await withTransaction(async () => {
+      await saveVersioned(msg);
+      await Notification.create([{
+        memberEmail: msg.memberEmail,
+        title: `Manager Reply: ${msg.subject}`,
+        message: reply,
+        type: "system",
+      }]);
     });
 
     // Log audit event
@@ -137,6 +141,7 @@ router.patch("/messages/:id/reply", async (req, res) => {
 
     res.json({ ok: true, message: "Reply sent to member successfully.", data: msg });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error replying to message:", err);
     res.status(500).json({ error: "Failed to send reply." });
   }

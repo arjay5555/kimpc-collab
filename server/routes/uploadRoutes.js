@@ -4,6 +4,7 @@ const cloudinaryService = require("../services/cloudinaryService");
 const authenticate = require("../middleware/authenticate");
 const authorizeRoles = require("../middleware/authorizeRoles");
 const { logAudit } = require("../services/auditLogger");
+const { getActiveConfigSync } = require("../services/integrationConfig");
 
 /**
  * GET /api/upload/status
@@ -13,8 +14,8 @@ router.get("/status", authenticate, (req, res) => {
   return res.json({
     ok: true,
     configured: cloudinaryService.isConfigured(),
-    cloudName: process.env.CUSTOM_CLOUDINARY_CLOUD_NAME || process.env.DEFAULT_CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_CLOUD_NAME || "kimpc",
-    apiKeyConfigured: Boolean(process.env.CUSTOM_CLOUDINARY_API_KEY || process.env.DEFAULT_CLOUDINARY_API_KEY || process.env.CLOUDINARY_API_KEY),
+    cloudName: getActiveConfigSync("cloudinary").values.cloudName || "kimpc",
+    apiKeyConfigured: Boolean(getActiveConfigSync("cloudinary").values.apiKey),
   });
 });
 

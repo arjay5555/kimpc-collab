@@ -13,6 +13,8 @@ const supportMessageSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    versionKey: "version",
+    optimisticConcurrency: true,
     toJSON: {
       transform(doc, ret) {
         ret.id = String(ret._id);

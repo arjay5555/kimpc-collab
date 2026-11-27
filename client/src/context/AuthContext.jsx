@@ -155,10 +155,10 @@ export function AuthProvider({ children }) {
     return res;
   };
 
-  const register = async ({ fullName, cooperativeId, email, password }) => {
+  const register = async (payload) => {
     const res = await api("/register", {
       method: "POST",
-      body: { fullName, cooperativeId, email, password },
+      body: payload,
     });
     return res;
   };

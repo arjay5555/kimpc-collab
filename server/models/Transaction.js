@@ -21,7 +21,7 @@ const transactionSchema = new mongoose.Schema(
     status: { type: String, default: "Completed" },
     notes: { type: String, default: "" }
   },
-  { timestamps: true }
+  { timestamps: true, versionKey: "version", optimisticConcurrency: true }
 );
 
 transactionSchema.index({ createdAt: 1, status: 1, type: 1 });

@@ -1,5 +1,6 @@
 const express = require("express");
 const mongoose = require("mongoose");
+const { withTransaction } = require("../utils/transaction");
 const router = express.Router();
 
 const Application = require("../models/Application");
@@ -117,7 +118,7 @@ const handlePosBooking = async (req, res) => {
     // Create walk-in application (unpaid/Pending unless explicitly marked paid by manager)
     // Walk-in booking and its cash ledger entry must be recorded together.
     let app;
-    await mongoose.connection.transaction(async (session) => {
+    await withTransaction(async (session) => {
       [app] = await Application.create([{
         memberEmail: `walkin.${Date.now()}@coop.local`,
         memberName: `${farmerName} (${coopId})`,
@@ -220,7 +221,7 @@ router.post("/manager/pos-settlement", authManager, async (req, res) => {
     const isRefund = netRefundOrDue >= 0;
 
     // Ledger deductions and the booking status flip must land together.
-    await mongoose.connection.transaction(async (session) => {
+    await withTransaction(async (session) => {
       // Record ledger transactions for deductions
       if (totalLateFee > 0) {
         await Transaction.create([{

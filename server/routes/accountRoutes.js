@@ -2,6 +2,7 @@ const express = require("express");
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const mongoose = require("mongoose");
+const { withTransaction } = require("../utils/transaction");
 const router = express.Router();
 
 const Account = require("../models/Account");
@@ -248,7 +249,7 @@ router.patch("/accounts/:email", ...adminOnly, async (req, res) => {
       }
     }
 
-    await mongoose.connection.transaction(async (session) => {
+    await withTransaction(async (session) => {
       await saveVersioned(account, { session });
 
       // If email or fullName changed, keep existing equipment applications synced
@@ -619,12 +620,14 @@ async function saveDevAuthRecord(record) {
   if (record.token) {
     developerTokenIndex.set(record.token, record.requestId);
   }
-  await Promise.all([
-    setSystemSetting(`dev_auth_req:${record.requestId}`, record, "Developer dual-control auth request", record.adminEmail),
-    record.token
-      ? setSystemSetting(`dev_auth_tok:${record.token}`, record.requestId, "Developer dual-control auth token index", record.adminEmail)
-      : Promise.resolve(),
-  ]);
+  // Request record + token index commit together. Operations inside one transaction must run
+  // sequentially (a session does not allow parallel operations).
+  await withTransaction(async () => {
+    await setSystemSetting(`dev_auth_req:${record.requestId}`, record, "Developer dual-control auth request", record.adminEmail);
+    if (record.token) {
+      await setSystemSetting(`dev_auth_tok:${record.token}`, record.requestId, "Developer dual-control auth token index", record.adminEmail);
+    }
+  });
 }
 
 async function getDevAuthRecordByRequestId(requestId) {
@@ -1170,7 +1173,7 @@ router.delete("/accounts/:email", ...adminOnly, async (req, res) => {
     const role = account.role;
 
     // Account and its bookings go together or not at all.
-    await mongoose.connection.transaction(async (session) => {
+    await withTransaction(async (session) => {
       await Account.deleteOne({ email: targetEmail }, { session });
       await Application.deleteMany({ memberEmail: targetEmail }, { session });
     });
@@ -1254,7 +1257,7 @@ router.post("/accounts/:email/profile-confirm", authenticate, selfOrRoles("admin
     });
     if (cleanEmail(pending.email) !== ownerEmail) account.emailVerified = false;
     account.pendingUpdate = null;
-    await mongoose.connection.transaction(async (session) => {
+    await withTransaction(async (session) => {
       await saveVersioned(account, { session });
       await Application.updateMany(
         { memberEmail: ownerEmail },

@@ -13,11 +13,11 @@ const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 const mongoose = require("mongoose");
-const { Account, Application, MachineryUnit, Driver } = require("../models");
+const { Account, Application, MachineryUnit, Driver, Transaction, MachineryMaintenance, MachineryUsage, SupportMessage } = require("../models");
 
 async function backfillVersions() {
   const results = {};
-  for (const Model of [Account, Application, MachineryUnit, Driver]) {
+  for (const Model of [Account, Application, MachineryUnit, Driver, Transaction, MachineryMaintenance, MachineryUsage, SupportMessage]) {
     const res = await Model.collection.updateMany({ version: { $exists: false } }, [
       { $set: { version: { $ifNull: ["$__v", 0] } } },
       { $unset: "__v" },

@@ -56,6 +56,14 @@ router.put("/depot", requireAdmin, async (req, res) => {
       req.admin?.email || "admin"
     );
 
+    const { updateEnvFile } = require("../services/apiKeyManager");
+    updateEnvFile({
+      CUSTOM_DEPOT_NAME: depotData.name.replace(/[\r\n"\\]/g, ""),
+      CUSTOM_DEPOT_ADDRESS: depotData.address.replace(/[\r\n"\\]/g, ""),
+      CUSTOM_DEPOT_LAT: String(depotData.lat),
+      CUSTOM_DEPOT_LNG: String(depotData.lng),
+    });
+
     res.json({
       ok: true,
       depot: { ...depotData, isCustom: true },
@@ -78,6 +86,14 @@ router.post("/depot/reset", requireAdmin, async (req, res) => {
       "Reset KIMPC depot location to system default",
       req.admin?.email || "admin"
     );
+
+    const { updateEnvFile } = require("../services/apiKeyManager");
+    updateEnvFile({
+      CUSTOM_DEPOT_NAME: "",
+      CUSTOM_DEPOT_ADDRESS: "",
+      CUSTOM_DEPOT_LAT: "",
+      CUSTOM_DEPOT_LNG: "",
+    });
 
     res.json({
       ok: true,

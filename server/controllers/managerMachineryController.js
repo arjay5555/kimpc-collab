@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { withTransaction } = require("../utils/transaction");
 const Application = require("../models/Application");
 const MachineryMaintenance = require("../models/MachineryMaintenance");
 const MachineryUnit = require("../models/MachineryUnit");
@@ -304,7 +305,7 @@ async function createUsageLog(req, res) {
 
   // Usage record + operating hours must land together; saveVersioned rejects a concurrent hours update.
   let usage;
-  await mongoose.connection.transaction(async (session) => {
+  await withTransaction(async (session) => {
     [usage] = await MachineryUsage.create([{
       unitId: unit.unitId,
       equipmentName: unit.name,

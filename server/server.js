@@ -20,6 +20,9 @@ async function startServer() {
   // 1. Connect to MongoDB
   await connectDB();
 
+  // 1b. Load active integration settings (migrates legacy custom keys, syncs process.env)
+  await require("./services/integrationConfig").loadAll();
+
   // 2. Start scheduled background cron workers
   startAuditArchiveWorker({ runImmediately: false });
   startBookingReminderWorker();
