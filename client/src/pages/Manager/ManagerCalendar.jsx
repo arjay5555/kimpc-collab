@@ -181,18 +181,27 @@ export default function ManagerCalendar() {
 
     // Check URL parameters for return from Google OAuth
     const params = new URLSearchParams(window.location.search);
-    if (params.get("google") === "connected") {
+    const googleParam = params.get("google");
+    if (googleParam === "connected") {
       setCalendarNotice("Google Calendar connected successfully! Approved rentals will sync automatically.");
-    } else if (params.get("google") === "denied") {
+    } else if (googleParam === "denied") {
       setCalendarNotice("Google Calendar authorization was cancelled or denied.");
-    } else if (params.get("google") === "error") {
+    } else if (googleParam === "error") {
       setCalendarNotice(`Google Calendar connection error: ${params.get("msg") || "Unknown error"}`);
     }
+    if (googleParam) {
+      // Drop the one-shot OAuth result params so a refresh doesn't replay the banner
+      ["google", "msg", "error"].forEach((k) => params.delete(k));
+      const qs = params.toString();
+      window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`);
+    }
 
-    // Fetch live Google sync status
-    api("/calendar/status").then((res) => {
-      if (res.ok && res.data) {
-        setGoogleCalendarStatus(res.data);
+    // Fetch live Google sync status straight from the server (never the SWR cache, which
+    // would still hold the pre-OAuth "not connected" response).
+    fetchGoogleCalendarStatus().then((status) => {
+      // Token exchange + initial save can land a moment after the redirect; retry once.
+      if (googleParam === "connected" && status && !status.connected && !status.disabled) {
+        setTimeout(() => fetchGoogleCalendarStatus(), 1500);
       }
     });
 
@@ -247,12 +256,26 @@ export default function ManagerCalendar() {
     }
   };
 
+  async function fetchGoogleCalendarStatus() {
+    try {
+      const res = await api("/calendar/status", { skipCache: true });
+      if (res.ok && res.data) {
+        setGoogleCalendarStatus(res.data);
+        return res.data;
+      }
+    } catch {
+      // keep previous status
+    }
+    return null;
+  }
+
   const handleDisconnectCalendar = async () => {
     if (!window.confirm("Disconnect your Google Calendar from KIMPC? Automatic sync will stop.")) return;
     try {
       const res = await api("/calendar/disconnect", { method: "POST" });
       if (res.ok) {
         setGoogleCalendarStatus({ connected: false });
+        fetchGoogleCalendarStatus();
         setCalendarNotice("Google Calendar disconnected successfully.");
       } else {
         setCalendarNotice(res.data?.error || "Could not disconnect Google Calendar.");
@@ -757,10 +780,15 @@ export default function ManagerCalendar() {
                     fontWeight: 700,
                     border: "1px solid #bbf7d0",
                   }}
-                  title={`Google Calendar synced (${googleCalendarStatus.email || "Active"})`}
+                  title={`Google Calendar connected${googleCalendarStatus.googleEmail || googleCalendarStatus.email ? ` (${googleCalendarStatus.googleEmail || googleCalendarStatus.email})` : ""}`}
                 >
                   <span style={{ width: "7px", height: "7px", borderRadius: "50%", background: "#16a34a", display: "inline-block" }} />
-                  Google Synced
+                  <span>Google Calendar Connected</span>
+                  {(googleCalendarStatus.googleEmail || googleCalendarStatus.email) && (
+                    <span style={{ fontWeight: 500, color: "#166534", maxWidth: "180px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      · {googleCalendarStatus.googleEmail || googleCalendarStatus.email}
+                    </span>
+                  )}
                 </span>
                 <button
                   type="button"

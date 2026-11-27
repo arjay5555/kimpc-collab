@@ -48,6 +48,18 @@ const applicationSchema = new mongoose.Schema(
       scannedAt: { type: Date, default: null },
       source: { type: String, default: "" },
     },
+    // Manager override recorded when approving despite failed GCash receipt verification (BUG-031)
+    paymentVerificationOverride: {
+      overridden: { type: Boolean, default: false },
+      reason: { type: String, default: "" },
+      flags: { type: [String], default: undefined },
+      referenceNumber: { type: String, default: "" },
+      detectedAmount: { type: Number, default: null },
+      expectedAmount: { type: Number, default: null },
+      overriddenBy: { type: String, default: "" },
+      overriddenByEmail: { type: String, default: "" },
+      overriddenAt: { type: Date, default: null },
+    },
     receiptNo: { type: String, default: "" },
     paymentReference: { type: String, default: "" },
     paymentDateTime: { type: String, default: "" },

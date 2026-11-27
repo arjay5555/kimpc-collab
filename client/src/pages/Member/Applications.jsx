@@ -4,6 +4,7 @@ import { useAuth } from "../../context/AuthContext";
 import { api, getCachedApiData, onReloadLatest } from "../../services/api";
 import { getApplicationsUrl, unwrapListResponse } from "../../services/memberPortal";
 import MemberTopbar from "../../components/MemberTopbar";
+import { validateBookingDates } from "../../utils/bookingDateRules";
 
 const filters = [
   { key: "all", label: "All" },
@@ -605,6 +606,11 @@ export default function Applications() {
     if (editForm.endDate < editForm.startDate) {
       return "End date must be on or after start date.";
     }
+    // BUG-017: same booking date rules as new bookings (no past start, max duration, max lead time).
+    const ruleError = validateBookingDates(editForm.startDate, editForm.endDate, {
+      allowPastStart: editForm.startDate === String(selected.startDate || "").slice(0, 10),
+    });
+    if (ruleError) return ruleError;
 
     const otherBookings = applications
       .filter((other) => {

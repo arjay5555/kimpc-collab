@@ -5,6 +5,7 @@ import { useAuth } from "../context/AuthContext";
 import { api } from "../services/api";
 import ProfileDropdown from "./ProfileDropdown";
 import SettingsModal from "./SettingsModal";
+import { SidebarToggleButton } from "./SidebarDrawer";
 
 export default function ManagerTopbar({
   title = "Dashboard",
@@ -37,6 +38,7 @@ export default function ManagerTopbar({
       title: "Machinery Status",
       desc: "Fleet units availability refreshed for upcoming harvest schedule.",
       time: "Just now",
+      link: "/manager/units",
       read: false,
     },
     {
@@ -45,6 +47,7 @@ export default function ManagerTopbar({
       title: "Cooperative Bookings",
       desc: "Member rental applications synced successfully.",
       time: "15 mins ago",
+      link: "/booking-approvals",
       read: false,
     },
   ]);
@@ -70,7 +73,7 @@ export default function ManagerTopbar({
                 title: "New equipment booking request",
                 desc: `${application.memberName || "A member"} requested ${application.equipment || "equipment"}.`,
                 time: "Action required",
-                link: "/manager",
+                link: `/booking-approvals?status=Pending&booking=${encodeURIComponent(applicationId)}`,
                 read: false,
               });
             }
@@ -93,7 +96,10 @@ export default function ManagerTopbar({
               title: `${cancelReqs.length} Cancellation Request${cancelReqs.length > 1 ? "s" : ""}`,
               desc: "Members requested cancellation on approved bookings.",
               time: "Action required",
-              link: "/booking-approvals",
+              link:
+                cancelReqs.length === 1 && (cancelReqs[0]._id || cancelReqs[0].id)
+                  ? `/booking-approvals?booking=${encodeURIComponent(cancelReqs[0]._id || cancelReqs[0].id)}`
+                  : "/booking-approvals",
               read: false,
             });
           }
@@ -135,6 +141,13 @@ export default function ManagerTopbar({
     setSettingsModalOpen(true);
   };
 
+  const handleNotificationClick = (item) => {
+    const next = notifications.map((n) => (n.id === item.id ? { ...n, read: true } : n));
+    setNotifications(next);
+    setHasUnreadNotifs(next.some((n) => !n.read));
+    setNotifOpen(false);
+  };
+
   const handleMarkAllRead = () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
     setHasUnreadNotifs(false);
@@ -144,23 +157,26 @@ export default function ManagerTopbar({
     <>
       <header className="wz-topbar">
         {/* Title */}
-        <div>
-          <h1 className="wz-topbar-title">
-            {title}
-            {isViewOnly && (
-              <span
-                title="An administrator gave you view-only access to this page. Changes will be refused."
-                style={{ marginLeft: "8px", padding: "2px 8px", borderRadius: "10px", fontSize: "0.7rem", fontWeight: 700, background: "#fef3c7", color: "#92400e", verticalAlign: "middle" }}
-              >
-                View only
-              </span>
+        <div className="wz-topbar-lead">
+          <SidebarToggleButton />
+          <div>
+            <h1 className="wz-topbar-title">
+              {title}
+              {isViewOnly && (
+                <span
+                  title="An administrator gave you view-only access to this page. Changes will be refused."
+                  style={{ marginLeft: "8px", padding: "2px 8px", borderRadius: "10px", fontSize: "0.7rem", fontWeight: 700, background: "#fef3c7", color: "#92400e", verticalAlign: "middle" }}
+                >
+                  View only
+                </span>
+              )}
+            </h1>
+            {subtitle && (
+              <p style={{ margin: "2px 0 0", fontSize: "0.8rem", color: "var(--wz-text-muted, #64748b)" }}>
+                {subtitle}
+              </p>
             )}
-          </h1>
-          {subtitle && (
-            <p style={{ margin: "2px 0 0", fontSize: "0.8rem", color: "var(--wz-text-muted, #64748b)" }}>
-              {subtitle}
-            </p>
-          )}
+          </div>
         </div>
 
         {/* Topbar Actions */}
@@ -255,9 +271,11 @@ export default function ManagerTopbar({
 
                 <div className="wz-topbar-popover-body">
                   {notifications.map((item) => (
-                    <div
+                    <Link
                       key={item.id}
+                      to={item.link || "/booking-approvals"}
                       className={`wz-notif-item ${!item.read ? "unread" : ""}`}
+                      onClick={() => handleNotificationClick(item)}
                     >
                       <div className={`wz-notif-icon-wrap ${item.type}`}>
                         {item.type === "alert" ? (
@@ -277,7 +295,7 @@ export default function ManagerTopbar({
                         <div className="wz-notif-desc">{item.desc}</div>
                         <div className="wz-notif-time">{item.time}</div>
                       </div>
-                    </div>
+                    </Link>
                   ))}
                 </div>
 

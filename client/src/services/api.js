@@ -362,7 +362,19 @@ export async function api(path, { method = "GET", body, skipCache = false, ttl =
         body: body ? JSON.stringify(body) : undefined,
       });
 
-      const data = await response.json().catch(() => ({}));
+      let data = await response.json().catch(() => null);
+      if (data === null || typeof data !== "object") {
+        // Non-JSON body (e.g. dev proxy error page while the API server is down/restarting,
+        // or an HTML gateway error). Surface a meaningful message instead of an empty object.
+        data = response.ok
+          ? {}
+          : {
+              error:
+                response.status >= 500
+                  ? `The server is unavailable or encountered an error (HTTP ${response.status}). Please try again in a moment.`
+                  : `Request failed (HTTP ${response.status}).`,
+            };
+      }
       notifyIfAuthRejected(path, response.status, token, data);
       const isConflict = notifyIfVersionConflict(path, response.status, data);
       const result = isConflict
@@ -397,7 +409,7 @@ export async function api(path, { method = "GET", body, skipCache = false, ttl =
       return {
         ok: false,
         status: 0,
-        data: { error: "Cannot reach the server. Is it running? (npm start)" },
+        data: { error: "Cannot reach the server. Please check your connection and try again." },
       };
     } finally {
       pendingRequests.delete(cacheKey);

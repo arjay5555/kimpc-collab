@@ -43,14 +43,18 @@ export default function ForgotPassword() {
         setFeedback({
           message:
             res.data?.message ||
-            "If an eligible account exists for this Cooperative No. ID or email, we’ve sent a password reset link to the registered email address.",
+            "If an account exists for that Cooperative No. ID or email, password reset instructions have been sent to its registered email address.",
           isError: false,
           isSuccess: true,
         });
         setIdentifier("");
       } else {
         setFeedback({
-          message: res.data?.error || "Could not process request. Please try again.",
+          message:
+            res.data?.error ||
+            (res.status >= 500
+              ? "We couldn't process your request because of a server problem. Please try again in a few minutes."
+              : "We couldn't process your request. Please check what you entered and try again."),
           isError: true,
           isSuccess: false,
         });

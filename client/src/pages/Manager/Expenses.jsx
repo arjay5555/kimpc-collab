@@ -1,95 +1,48 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../../services/api";
+import { computePaymentSummary, listCashMovements, toValidDate } from "../../utils/paymentSummary";
 import ManagerSidebar from "../../components/ManagerSidebar";
 import ManagerSearchBar from "../../components/ManagerSearchBar";
 import ManagerTopbar from "../../components/ManagerTopbar";
 import "../../styles/admin-kimpc.css";
 
-const INITIAL_TRANSACTIONS = [];
-
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+// Stable palette for expense categories (unknown categories fall back to neutral shades)
 const CATEGORY_COLORS = {
   "Machinery Maintenance": "#ff3b5c",
+  "Vehicle Maintenance": "#f97316",
   "Staff Salaries": "#182538",
-  Fuel: "#38bdf8",
-  Insurance: "#93c5fd",
+  "Fuel": "#38bdf8",
+  "Insurance": "#93c5fd",
   "Office Supplies": "#94a3b8",
-  Marketing: "#cbd5e1",
+  "Marketing": "#cbd5e1",
 };
-const OTHER_COLOR = "#e2e8f0";
-const DONUT_CIRCUMFERENCE = 2 * Math.PI * 38;
+const FALLBACK_CATEGORY_COLORS = ["#64748b", "#a855f7", "#14b8a6", "#eab308", "#475569"];
 
-// Parse "YYYY-MM-DD" as a local date (not UTC) and anything else via Date.
-function parseWhen(value) {
-  if (!value) return null;
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
-  const m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d;
+const DONUT_RADIUS = 38;
+const DONUT_CIRCUMFERENCE = 2 * Math.PI * DONUT_RADIUS;
+
+function monthKeyOf(value) {
+  const d = toValidDate(value);
+  return d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}` : "";
 }
 
-function formatPeso(amount) {
-  const n = Math.round(Number(amount) || 0);
-  return `${n < 0 ? "-" : ""}₱${Math.abs(n).toLocaleString()}`;
-}
-
-function formatAxis(val) {
-  if (val === 0) return "₱0";
-  if (val >= 1000) return `₱${Number((val / 1000).toFixed(1))}K`;
-  return `₱${val}`;
-}
-
-// Round a chart maximum up to a "nice" number so the axis labels are readable.
-function niceCeil(value) {
-  if (value <= 0) return 1000;
-  const pow = Math.pow(10, Math.floor(Math.log10(value)));
-  const steps = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
-  const unit = steps.find((s) => s * pow >= value) || 10;
-  return unit * pow;
-}
-
-// Income = real booking payments recorded by managers (voided payments excluded), minus refunds.
-function buildIncomeEvents(apps) {
-  const events = [];
-  for (const a of Array.isArray(apps) ? apps : []) {
-    const history = Array.isArray(a.paymentHistory) ? a.paymentHistory : [];
-    if (history.length > 0) {
-      for (const p of history) {
-        if (p?.isVoided) continue;
-        const amount = Number(p?.amount) || 0;
-        const when = parseWhen(p?.dateTime) || parseWhen(p?.recordedAt);
-        if (amount > 0 && when) events.push({ date: when, amount });
-      }
-    } else {
-      // Older bookings settled before itemised payment history existed
-      const legacyPaid = Number(a.financialSummary?.grossPaid) || 0;
-      const when = parseWhen(a.updatedAt) || parseWhen(a.createdAt);
-      if (legacyPaid > 0 && when) events.push({ date: when, amount: legacyPaid });
-    }
-    for (const r of Array.isArray(a.refunds) ? a.refunds : []) {
-      const amount = Number(r?.amount) || 0;
-      const when = parseWhen(r?.refundDate) || parseWhen(r?.recordedAt);
-      if (amount > 0 && when) events.push({ date: when, amount: -amount });
-    }
+function niceChartMax(value) {
+  if (!Number.isFinite(value) || value <= 0) return 1000;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(value)));
+  const steps = [1, 2, 2.5, 5, 10];
+  for (const step of steps) {
+    if (value <= step * magnitude) return step * magnitude;
   }
-  return events;
+  return 10 * magnitude;
 }
 
-// Month-over-month change for a KPI card. "upIsGood" flips colors for expenses.
-function monthTrend(current, previous, upIsGood = true) {
-  if (!previous) {
-    if (!current) return { label: "0%", color: "#94a3b8" };
-    return { label: "↑ New", color: upIsGood ? "#16a34a" : "#dc2626" };
-  }
-  const pct = ((current - previous) / Math.abs(previous)) * 100;
-  if (Math.abs(pct) < 0.005) return { label: "0%", color: "#94a3b8" };
-  const up = pct > 0;
-  return {
-    label: `${up ? "↑ +" : "↓ "}${pct.toFixed(2)}%`,
-    color: up === upIsGood ? "#16a34a" : "#dc2626",
-  };
+function formatPesoShort(val) {
+  if (val >= 1000000) return `₱${Math.round((val / 1000000) * 10) / 10}M`;
+  if (val >= 1000) return `₱${Math.round((val / 1000) * 10) / 10}K`;
+  return `₱${Math.round(val)}`;
 }
 
 export default function Expenses() {
@@ -114,118 +67,47 @@ export default function Expenses() {
     } catch (e) {}
   }, [transactions]);
 
-  // Income events from real booking payments in the database
-  const [incomeEvents, setIncomeEvents] = useState([]);
+  // Live booking payment data (same canonical definitions as Financials > Payments)
+  const [liveApplications, setLiveApplications] = useState([]);
 
   useEffect(() => {
     let isMounted = true;
-    const fetchIncome = async () => {
+    const fetchFinancials = async () => {
       try {
-        const appsRes = await api("/applications");
-        if (isMounted && appsRes.ok && Array.isArray(appsRes.data)) {
-          setIncomeEvents(buildIncomeEvents(appsRes.data));
-        }
+        const appsRes = await api("/applications").catch(() => ({ ok: false }));
+        const apps = Array.isArray(appsRes?.data)
+          ? appsRes.data
+          : Array.isArray(appsRes?.data?.data)
+          ? appsRes.data.data
+          : [];
+        if (isMounted && appsRes?.ok) setLiveApplications(apps);
       } catch (err) {
         console.error("Error loading income metrics:", err);
       }
     };
 
-    fetchIncome();
+    fetchFinancials();
     return () => {
       isMounted = false;
     };
   }, []);
 
+  const liveIncome = useMemo(
+    () =>
+      Math.round(
+        liveApplications.reduce((sum, app) => sum + computePaymentSummary(app).netCollected, 0) * 100
+      ) / 100,
+    [liveApplications]
+  );
+
   const totalExpenseSum = useMemo(() => {
     return transactions.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
   }, [transactions]);
 
-  // Expense events from the expenses entered on this page
-  const expenseEvents = useMemo(
-    () =>
-      transactions
-        .map((t) => ({ date: parseWhen(t.date), amount: Number(t.amount) || 0, category: t.category || "Other" }))
-        .filter((e) => e.date),
-    [transactions]
-  );
-
-  const displayIncome = useMemo(() => incomeEvents.reduce((sum, e) => sum + e.amount, 0), [incomeEvents]);
+  // Real values only - no demo fallbacks. Balance may legitimately be negative.
+  const displayIncome = liveIncome;
   const displayExpense = totalExpenseSum;
-  const displayBalance = displayIncome - displayExpense;
-
-  // KPI trends: this calendar month vs last calendar month
-  const kpiTrends = useMemo(() => {
-    const now = new Date();
-    const thisKey = now.getFullYear() * 12 + now.getMonth();
-    const sumFor = (events, key) =>
-      events.reduce((s, e) => (e.date.getFullYear() * 12 + e.date.getMonth() === key ? s + e.amount : s), 0);
-    const incNow = sumFor(incomeEvents, thisKey);
-    const incPrev = sumFor(incomeEvents, thisKey - 1);
-    const expNow = sumFor(expenseEvents, thisKey);
-    const expPrev = sumFor(expenseEvents, thisKey - 1);
-    return {
-      balance: monthTrend(incNow - expNow, incPrev - expPrev, true),
-      income: monthTrend(incNow, incPrev, true),
-      expense: monthTrend(expNow, expPrev, false),
-    };
-  }, [incomeEvents, expenseEvents]);
-
-  // Cashflow chart: per-month totals for the selected year
-  const [chartYearMode, setChartYearMode] = useState("This Year");
-  const chartYear = new Date().getFullYear() - (chartYearMode === "Last Year" ? 1 : 0);
-  const monthlyData = useMemo(() => {
-    const rows = MONTH_LABELS.map((month) => ({ month, income: 0, expense: 0 }));
-    incomeEvents.forEach((e) => {
-      if (e.date.getFullYear() === chartYear) rows[e.date.getMonth()].income += e.amount;
-    });
-    expenseEvents.forEach((e) => {
-      if (e.date.getFullYear() === chartYear) rows[e.date.getMonth()].expense += e.amount;
-    });
-    return rows.map((r) => ({ ...r, income: Math.max(0, Math.round(r.income)), expense: Math.round(r.expense) }));
-  }, [incomeEvents, expenseEvents, chartYear]);
-  const chartMax = niceCeil(Math.max(0, ...monthlyData.map((d) => Math.max(d.income, d.expense))));
-  const yTicks = [1, 0.75, 0.5, 0.25, 0].map((f) => Math.round(chartMax * f));
-
-  // Expense breakdown donut: totals per category for the selected range
-  const [breakdownRange, setBreakdownRange] = useState("This Month");
-  const breakdown = useMemo(() => {
-    const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const inRange = (d) => {
-      if (breakdownRange === "This Week") {
-        const weekStart = new Date(startOfToday);
-        weekStart.setDate(weekStart.getDate() - ((weekStart.getDay() + 6) % 7)); // Monday
-        return d >= weekStart;
-      }
-      if (breakdownRange === "This Month") return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
-      return d.getFullYear() === now.getFullYear();
-    };
-    const totals = new Map();
-    expenseEvents.forEach((e) => {
-      if (inRange(e.date)) totals.set(e.category, (totals.get(e.category) || 0) + e.amount);
-    });
-    const total = [...totals.values()].reduce((s, v) => s + v, 0);
-    const rows = [...totals.entries()]
-      .filter(([, amount]) => amount > 0)
-      .sort((a, b) => b[1] - a[1])
-      .reduce((acc, [category, amount]) => {
-        const len = total > 0 ? (amount / total) * DONUT_CIRCUMFERENCE : 0;
-        const prev = acc[acc.length - 1];
-        const offset = prev ? prev.offset + prev.len : 0;
-        return [
-          ...acc,
-          {
-            category,
-            amount,
-            pct: total > 0 ? Math.round((amount / total) * 100) : 0,
-            color: CATEGORY_COLORS[category] || OTHER_COLOR,
-            len,
-            offset,
-          },
-        ];
-      }, []);
-    return { total, rows };
-  }, [expenseEvents, breakdownRange]);
+  const displayBalance = Math.round((displayIncome - displayExpense) * 100) / 100;
 
   const [selectedIds, setSelectedIds] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
@@ -238,7 +120,8 @@ export default function Expenses() {
   });
   const [currentPage, setCurrentPage] = useState(1);
 
-  // Chart hover month
+  // Cashflow chart: selected year & hovered month (defaults to current month)
+  const [cashflowYearMode, setCashflowYearMode] = useState("This Year");
   const [hoveredMonthIndex, setHoveredMonthIndex] = useState(() => new Date().getMonth());
 
   // Add / Edit Modal
@@ -272,7 +155,19 @@ export default function Expenses() {
       const matchesStatus =
         statusFilter === "All" || t.status.toLowerCase() === statusFilter.toLowerCase();
 
-      return matchesSearch && matchesStatus;
+      let matchesPeriod = true;
+      if (dateRangeFilter === "This Month" || dateRangeFilter === "Last Month") {
+        const now = new Date();
+        const ref =
+          dateRangeFilter === "This Month" ? now : new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        const wantKey = `${ref.getFullYear()}-${String(ref.getMonth() + 1).padStart(2, "0")}`;
+        matchesPeriod = monthKeyOf(t.date) === wantKey;
+      } else if (dateRangeFilter === "This Year") {
+        const d = toValidDate(t.date);
+        matchesPeriod = Boolean(d) && d.getFullYear() === new Date().getFullYear();
+      }
+
+      return matchesSearch && matchesStatus && matchesPeriod;
     });
 
     result.sort((a, b) => {
@@ -285,7 +180,7 @@ export default function Expenses() {
     });
 
     return result;
-  }, [transactions, searchQuery, statusFilter, sortBy]);
+  }, [transactions, searchQuery, statusFilter, dateRangeFilter, sortBy]);
 
   const totalPages = Math.ceil(filteredTransactions.length / pageSize) || 1;
   const paginatedTransactions = useMemo(() => {
@@ -294,7 +189,7 @@ export default function Expenses() {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, statusFilter, sortBy]);
+  }, [searchQuery, statusFilter, dateRangeFilter, sortBy]);
 
   // Select all checkbox
   const handleSelectAll = (e) => {
@@ -347,15 +242,7 @@ export default function Expenses() {
 
   const handleSaveModal = (e) => {
     e.preventDefault();
-    const colorMap = {
-      "Machinery Maintenance": "#ff3b5c",
-      "Vehicle Maintenance": "#ff3b5c",
-      "Staff Salaries": "#182538",
-      "Fuel": "#38bdf8",
-      "Insurance": "#93c5fd",
-      "Office Supplies": "#94a3b8",
-      "Marketing": "#cbd5e1",
-    };
+    const colorMap = CATEGORY_COLORS;
 
     if (editingExpense) {
       setTransactions((prev) =>
@@ -390,33 +277,83 @@ export default function Expenses() {
     setIsModalOpen(false);
   };
 
+  // Expense breakdown donut: computed from the records matching the active filters/period
+  const expenseBreakdown = useMemo(() => {
+    const totals = new Map();
+    filteredTransactions.forEach((t) => {
+      const category = String(t.category || "Uncategorized").trim() || "Uncategorized";
+      totals.set(category, (totals.get(category) || 0) + (Number(t.amount) || 0));
+    });
+    const total = Math.round([...totals.values()].reduce((sum, v) => sum + v, 0) * 100) / 100;
+    let fallbackIdx = 0;
+    let offset = 0;
+    const segments = [...totals.entries()]
+      .filter(([, amount]) => amount > 0)
+      .sort((a, b) => b[1] - a[1])
+      .map(([category, amount]) => {
+        const color =
+          CATEGORY_COLORS[category] || FALLBACK_CATEGORY_COLORS[fallbackIdx++ % FALLBACK_CATEGORY_COLORS.length];
+        const fraction = total > 0 ? amount / total : 0;
+        const length = fraction * DONUT_CIRCUMFERENCE;
+        const seg = {
+          category,
+          amount: Math.round(amount * 100) / 100,
+          color,
+          pct: Math.round(fraction * 1000) / 10,
+          dashArray: `${length} ${DONUT_CIRCUMFERENCE - length}`,
+          dashOffset: -offset,
+        };
+        offset += length;
+        return seg;
+      });
+    return { total, segments };
+  }, [filteredTransactions]);
+
+  // Monthly cashflow for the selected year from real payments/refunds and expense records
+  const cashflowYear = new Date().getFullYear() - (cashflowYearMode === "Last Year" ? 1 : 0);
+  const MONTHS_DATA = useMemo(() => {
+    const rows = MONTH_LABELS.map((month) => ({ month, income: 0, expense: 0 }));
+    listCashMovements(liveApplications).forEach((m) => {
+      const d = toValidDate(m.date);
+      if (!d || d.getFullYear() !== cashflowYear) return;
+      rows[d.getMonth()].income += m.amount;
+    });
+    transactions.forEach((t) => {
+      const d = toValidDate(t.date);
+      if (!d || d.getFullYear() !== cashflowYear) return;
+      rows[d.getMonth()].expense += Number(t.amount) || 0;
+    });
+    return rows.map((r) => ({
+      ...r,
+      income: Math.max(0, Math.round(r.income * 100) / 100),
+      expense: Math.round(r.expense * 100) / 100,
+    }));
+  }, [liveApplications, transactions, cashflowYear]);
+
   // Tooltip details for hover point
-  const currentHovered = monthlyData[hoveredMonthIndex] || monthlyData[0];
+  const currentHovered = MONTHS_DATA[hoveredMonthIndex] || MONTHS_DATA[0];
 
   // SVG dimensions for cashflow chart
   const svgWidth = 650;
   const svgHeight = 155;
-  const maxVal = chartMax;
+  const maxVal = niceChartMax(Math.max(...MONTHS_DATA.map((d) => Math.max(d.income, d.expense)), 0));
+  const yTicks = [1, 0.75, 0.5, 0.25, 0].map((f) => Math.round(maxVal * f));
 
-  const pointsIncome = monthlyData.map((d, i) => {
-    const x = 50 + i * ((svgWidth - 70) / (monthlyData.length - 1));
+  const pointsIncome = MONTHS_DATA.map((d, i) => {
+    const x = 50 + i * ((svgWidth - 70) / (MONTHS_DATA.length - 1));
     const y = svgHeight - 26 - (d.income / maxVal) * (svgHeight - 48);
     return { x, y, ...d };
   });
 
-  const pointsExpense = monthlyData.map((d, i) => {
-    const x = 50 + i * ((svgWidth - 70) / (monthlyData.length - 1));
+  const pointsExpense = MONTHS_DATA.map((d, i) => {
+    const x = 50 + i * ((svgWidth - 70) / (MONTHS_DATA.length - 1));
     const y = svgHeight - 26 - (d.expense / maxVal) * (svgHeight - 48);
     return { x, y, ...d };
   });
 
   // Build SVG path
-  // Smooth curve that never overshoots: each segment's control points are clamped between
-  // that segment's two data points, so flat ₱0 months stay on the baseline (no dip below ₱0)
-  // and peaks never bulge above their real value.
   const buildSmoothPath = (pts) => {
     if (pts.length === 0) return "";
-    const clamp = (v, a, b) => Math.min(Math.max(v, Math.min(a, b)), Math.max(a, b));
     let path = `M ${pts[0].x} ${pts[0].y}`;
     for (let i = 0; i < pts.length - 1; i++) {
       const p0 = pts[i === 0 ? 0 : i - 1];
@@ -424,9 +361,9 @@ export default function Expenses() {
       const p2 = pts[i + 1];
       const p3 = pts[i + 2] || p2;
       const cp1x = p1.x + (p2.x - p0.x) / 6;
-      const cp1y = clamp(p1.y + (p2.y - p0.y) / 6, p1.y, p2.y);
+      const cp1y = p1.y + (p2.y - p0.y) / 6;
       const cp2x = p2.x - (p3.x - p1.x) / 6;
-      const cp2y = clamp(p2.y - (p3.y - p1.y) / 6, p1.y, p2.y);
+      const cp2y = p2.y - (p3.y - p1.y) / 6;
       path += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
     }
     return path;
@@ -468,14 +405,13 @@ export default function Expenses() {
                     </div>
                     <div className="wz-kpi-meta">
                       <span className="wz-kpi-label">Balance</span>
-                      <span className="wz-kpi-value">{formatPeso(displayBalance)}</span>
+                      <span className="wz-kpi-value">
+                        {displayBalance < 0 ? "-" : ""}₱{Math.abs(displayBalance).toLocaleString()}
+                      </span>
                     </div>
                   </div>
                   <div className="wz-kpi-right">
-                    <span className="wz-kpi-trend-plain" style={{ color: kpiTrends.balance.color }}>
-                      {kpiTrends.balance.label}
-                    </span>
-                    <span className="wz-kpi-subtext">vs last month</span>
+                    <span className="wz-kpi-subtext">Income − expenses</span>
                   </div>
                 </div>
 
@@ -490,14 +426,11 @@ export default function Expenses() {
                     </div>
                     <div className="wz-kpi-meta">
                       <span className="wz-kpi-label">Income</span>
-                      <span className="wz-kpi-value">{formatPeso(displayIncome)}</span>
+                      <span className="wz-kpi-value">₱{displayIncome.toLocaleString()}</span>
                     </div>
                   </div>
                   <div className="wz-kpi-right">
-                    <span className="wz-kpi-trend-plain" style={{ color: kpiTrends.income.color }}>
-                      {kpiTrends.income.label}
-                    </span>
-                    <span className="wz-kpi-subtext">vs last month</span>
+                    <span className="wz-kpi-subtext">Net collected payments</span>
                   </div>
                 </div>
 
@@ -512,14 +445,13 @@ export default function Expenses() {
                     </div>
                     <div className="wz-kpi-meta">
                       <span className="wz-kpi-label">Expenses</span>
-                      <span className="wz-kpi-value">{formatPeso(displayExpense)}</span>
+                      <span className="wz-kpi-value">₱{displayExpense.toLocaleString()}</span>
                     </div>
                   </div>
                   <div className="wz-kpi-right">
-                    <span className="wz-kpi-trend-plain" style={{ color: kpiTrends.expense.color }}>
-                      {kpiTrends.expense.label}
+                    <span className="wz-kpi-subtext">
+                      {transactions.length} record{transactions.length === 1 ? "" : "s"}
                     </span>
-                    <span className="wz-kpi-subtext">vs last month</span>
                   </div>
                 </div>
               </div>
@@ -536,9 +468,9 @@ export default function Expenses() {
                   </div>
 
                   <select
+                    value={cashflowYearMode}
+                    onChange={(e) => setCashflowYearMode(e.target.value)}
                     aria-label="Cashflow year"
-                    value={chartYearMode}
-                    onChange={(e) => setChartYearMode(e.target.value)}
                     style={{
                       background: "#f8fafc",
                       border: "1px solid #e2e8f0",
@@ -546,7 +478,7 @@ export default function Expenses() {
                       padding: "6px 12px",
                       fontSize: "0.8rem",
                       fontWeight: "600",
-                      color: "var(--wz-text-muted, #475569)",
+                      color: "#475569",
                       outline: "none",
                       cursor: "pointer",
                     }}
@@ -591,15 +523,15 @@ export default function Expenses() {
                             fontSize="9"
                             fontWeight="500"
                           >
-                            {formatAxis(val)}
+                            {val === 0 ? "₱0" : formatPesoShort(val)}
                           </text>
                         </g>
                       );
                     })}
 
                     {/* X-axis Month Labels */}
-                    {monthlyData.map((d, i) => {
-                      const x = 50 + i * ((svgWidth - 70) / (monthlyData.length - 1));
+                    {MONTHS_DATA.map((d, i) => {
+                      const x = 50 + i * ((svgWidth - 70) / (MONTHS_DATA.length - 1));
                       return (
                         <text
                           key={d.month}
@@ -669,7 +601,7 @@ export default function Expenses() {
                       </g>
                     ))}
 
-                    {/* Hovered month tooltip */}
+                    {/* Hovered month callout tooltip */}
                     {activeIncomePt && (
                       <g
                         transform={`translate(${Math.min(
@@ -686,24 +618,24 @@ export default function Expenses() {
                           strokeWidth="1"
                           filter="drop-shadow(0 4px 6px rgba(0,0,0,0.06))"
                         />
-                        <text x="12" y="18" fill="var(--wz-text-muted, #64748b)" fontSize="10" fontWeight="700">
-                          {currentHovered.month} {chartYear}
+                        <text x="12" y="18" fill="#64748b" fontSize="10" fontWeight="700">
+                          {currentHovered.month} {cashflowYear}
                         </text>
                         {/* Income row */}
                         <circle cx="16" cy="30" r="3" fill="#182538" />
-                        <text x="25" y="33" fill="var(--wz-text-muted, #64748b)" fontSize="9.5" fontWeight="500">
+                        <text x="25" y="33" fill="#64748b" fontSize="9.5" fontWeight="500">
                           Income:
                         </text>
-                        <text x="118" y="33" textAnchor="end" fill="var(--wz-text-main, #0f172a)" fontSize="9.5" fontWeight="800">
-                          {formatPeso(currentHovered.income)}
+                        <text x="118" y="33" textAnchor="end" fill="#0f172a" fontSize="9.5" fontWeight="800">
+                          ₱{currentHovered.income.toLocaleString()}
                         </text>
                         {/* Expense row */}
                         <circle cx="16" cy="44" r="3" fill="#ff3b5c" />
-                        <text x="25" y="47" fill="var(--wz-text-muted, #64748b)" fontSize="9.5" fontWeight="500">
+                        <text x="25" y="47" fill="#64748b" fontSize="9.5" fontWeight="500">
                           Expense:
                         </text>
                         <text x="118" y="47" textAnchor="end" fill="#ff3b5c" fontSize="9.5" fontWeight="800">
-                          {formatPeso(currentHovered.expense)}
+                          ₱{currentHovered.expense.toLocaleString()}
                         </text>
                       </g>
                     )}
@@ -715,19 +647,20 @@ export default function Expenses() {
             {/* Right Column: Expense Breakdown Card */}
             <div className="wz-expense-breakdown-card">
               <div className="wz-breakdown-header">
-                <span style={{ fontSize: "0.95rem", fontWeight: "800", color: "var(--wz-text-main, #0f172a)" }}>
+                <span style={{ fontSize: "0.95rem", fontWeight: "800", color: "#0f172a" }}>
                   Expense Breakdown
                 </span>
-                <button style={{ background: "transparent", border: "none", color: "var(--wz-text-muted, #94a3b8)", cursor: "pointer", fontSize: "1rem" }}>
+                <button style={{ background: "transparent", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: "1rem" }}>
                   •••
                 </button>
               </div>
 
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                {/* Period shares the table's Date Range filter so donut & list always agree */}
                 <select
-                  aria-label="Expense breakdown range"
-                  value={breakdownRange}
-                  onChange={(e) => setBreakdownRange(e.target.value)}
+                  value={dateRangeFilter}
+                  onChange={(e) => setDateRangeFilter(e.target.value)}
+                  aria-label="Expense breakdown period"
                   style={{
                     background: "#f8fafc",
                     border: "1px solid #e2e8f0",
@@ -735,66 +668,67 @@ export default function Expenses() {
                     padding: "4px 10px",
                     fontSize: "0.76rem",
                     fontWeight: "600",
-                    color: "var(--wz-text-muted, #475569)",
+                    color: "#475569",
                     outline: "none",
                     cursor: "pointer",
                   }}
                 >
-                  <option value="This Week">This Week</option>
+                  <option value="All Time">All Time</option>
                   <option value="This Month">This Month</option>
+                  <option value="Last Month">Last Month</option>
                   <option value="This Year">This Year</option>
                 </select>
               </div>
 
-              {/* SVG Donut Chart */}
+              {/* SVG Donut Chart (computed from real expense records) */}
               <div className="wz-donut-container">
                 <svg viewBox="0 0 100 100" style={{ width: "100%", height: "100%", transform: "rotate(-90deg)" }}>
-                  {breakdown.rows.length === 0 ? (
-                    <circle cx="50" cy="50" r="38" fill="none" stroke="#e2e8f0" strokeWidth="15" />
-                  ) : (
-                    breakdown.rows.map((row) => (
-                      <circle
-                        key={row.category}
-                        cx="50"
-                        cy="50"
-                        r="38"
-                        fill="none"
-                        stroke={row.color}
-                        strokeWidth="15"
-                        strokeDasharray={`${row.len} ${DONUT_CIRCUMFERENCE - row.len}`}
-                        strokeDashoffset={-row.offset}
-                      >
-                        <title>{`${row.category}: ${formatPeso(row.amount)} (${row.pct}%)`}</title>
-                      </circle>
-                    ))
-                  )}
+                  <circle cx="50" cy="50" r={DONUT_RADIUS} fill="none" stroke="#e2e8f0" strokeWidth="15" />
+                  {expenseBreakdown.segments.map((seg) => (
+                    <circle
+                      key={seg.category}
+                      cx="50"
+                      cy="50"
+                      r={DONUT_RADIUS}
+                      fill="none"
+                      stroke={seg.color}
+                      strokeWidth="15"
+                      strokeDasharray={seg.dashArray}
+                      strokeDashoffset={seg.dashOffset}
+                    >
+                      <title>{`${seg.category}: ₱${seg.amount.toLocaleString()} (${seg.pct}%)`}</title>
+                    </circle>
+                  ))}
                 </svg>
 
                 <div className="wz-donut-center-text">
                   <div className="wz-donut-center-sub">Total Expenses</div>
-                  <div className="wz-donut-center-amount">{formatPeso(breakdown.total)}</div>
+                  <div className="wz-donut-center-amount">₱{expenseBreakdown.total.toLocaleString()}</div>
                 </div>
               </div>
 
               {/* Category Breakdown List */}
               <div className="wz-breakdown-list">
-                {breakdown.rows.length === 0 ? (
-                  <div style={{ fontSize: "0.8rem", color: "#94a3b8", textAlign: "center", padding: "8px 0" }}>
-                    No expenses recorded {breakdownRange.toLowerCase()}.
+                {expenseBreakdown.segments.length === 0 ? (
+                  <div style={{ textAlign: "center", color: "#94a3b8", fontSize: "0.82rem", padding: "12px 0" }}>
+                    No expense records for the selected filters.
                   </div>
                 ) : (
-                  breakdown.rows.map((row) => (
-                    <div key={row.category} className="wz-breakdown-row">
+                  expenseBreakdown.segments.map((seg) => (
+                    <div className="wz-breakdown-row" key={seg.category}>
                       <div className="wz-breakdown-row-left">
                         <span
                           className="wz-breakdown-pct-pill"
-                          style={{ background: row.color, color: row.color === "#cbd5e1" || row.color === OTHER_COLOR ? "#334155" : undefined }}
+                          style={{
+                            background: seg.color,
+                            color: ["#cbd5e1", "#93c5fd"].includes(seg.color) ? "#334155" : undefined,
+                          }}
                         >
-                          {row.pct}%
+                          {seg.pct}%
                         </span>
-                        <span>{row.category}</span>
+                        <span>{seg.category}</span>
                       </div>
-                      <span className="wz-breakdown-amount">{formatPeso(row.amount)}</span>
+                      <span className="wz-breakdown-amount">₱{seg.amount.toLocaleString()}</span>
                     </div>
                   ))
                 )}
@@ -805,7 +739,7 @@ export default function Expenses() {
           {/* Bottom Full-Width Section: Recent Transactions Card */}
           <section className="wz-recent-transactions-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
-              <span style={{ fontSize: "1.05rem", fontWeight: "800", color: "var(--wz-text-main, #0f172a)" }}>
+              <span style={{ fontSize: "1.05rem", fontWeight: "800", color: "#0f172a" }}>
                 Recent Transactions
               </span>
             </div>
@@ -840,6 +774,7 @@ export default function Expenses() {
                         { value: "All Time", label: "All Time" },
                         { value: "This Month", label: "This Month" },
                         { value: "Last Month", label: "Last Month" },
+                        { value: "This Year", label: "This Year" },
                       ],
                     },
                   ]}
@@ -908,7 +843,7 @@ export default function Expenses() {
                 <tbody>
                   {filteredTransactions.length === 0 ? (
                     <tr>
-                      <td colSpan="8" style={{ textAlign: "center", padding: "40px", color: "var(--wz-text-muted, #94a3b8)" }}>
+                      <td colSpan="8" style={{ textAlign: "center", padding: "40px", color: "#94a3b8" }}>
                         No transactions found matching your search.
                       </td>
                     </tr>
@@ -930,7 +865,7 @@ export default function Expenses() {
                               style={{ cursor: "pointer" }}
                             />
                           </td>
-                          <td style={{ fontWeight: "700", color: "var(--wz-text-main, #0f172a)" }}>
+                          <td style={{ fontWeight: "700", color: "#0f172a" }}>
                             {item.title}
                           </td>
                           <td>
@@ -939,16 +874,16 @@ export default function Expenses() {
                                 className="wz-cat-dot"
                                 style={{ backgroundColor: item.categoryColor || "#ff3b5c" }}
                               />
-                              <span style={{ color: "var(--wz-text-main, #334155)" }}>{item.category}</span>
+                              <span style={{ color: "#334155" }}>{item.category}</span>
                             </span>
                           </td>
-                          <td style={{ textAlign: "center", fontWeight: "600", color: "var(--wz-text-muted, #475569)" }}>
+                          <td style={{ textAlign: "center", fontWeight: "600", color: "#475569" }}>
                             {item.quantity}
                           </td>
-                          <td style={{ fontWeight: "800", color: "var(--wz-text-main, #0f172a)" }}>
+                          <td style={{ fontWeight: "800", color: "#0f172a" }}>
                             ₱{item.amount.toLocaleString()}
                           </td>
-                          <td style={{ color: "var(--wz-text-muted, #64748b)" }}>{item.date}</td>
+                          <td style={{ color: "#64748b" }}>{item.date}</td>
                           <td>
                             {item.status === "Completed" ? (
                               <span className="wz-badge-trans-completed">Completed</span>
@@ -982,7 +917,7 @@ export default function Expenses() {
 
             {/* Pagination Controls */}
             <div className="wz-table-footer" style={{ padding: "14px 20px", borderTop: "1px solid var(--wz-border)", background: "#ffffff" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "var(--wz-text-muted, #64748b)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "#64748b" }}>
                 <span>Results per page:</span>
                 <select
                   className="wz-dropdown-select"
@@ -1072,7 +1007,7 @@ export default function Expenses() {
                 justifyContent: "space-between",
               }}
             >
-              <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: "800", color: "var(--wz-text-main, #0f172a)" }}>
+              <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: "800", color: "#0f172a" }}>
                 {editingExpense ? "Edit Expense Entry" : "Add New Expense"}
               </h3>
               <button
@@ -1082,7 +1017,7 @@ export default function Expenses() {
                   border: "none",
                   fontSize: "1.2rem",
                   cursor: "pointer",
-                  color: "var(--wz-text-muted, #94a3b8)",
+                  color: "#94a3b8",
                 }}
               >
                 ✕
@@ -1091,7 +1026,7 @@ export default function Expenses() {
 
             <form onSubmit={handleSaveModal} style={{ padding: "24px", display: "flex", flexDirection: "column", gap: "16px" }}>
               <div>
-                <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "var(--wz-text-muted, #475569)", marginBottom: "6px" }}>
+                <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "#475569", marginBottom: "6px" }}>
                   Expense Description *
                 </label>
                 <input
@@ -1112,7 +1047,7 @@ export default function Expenses() {
               </div>
 
               <div>
-                <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "var(--wz-text-muted, #475569)", marginBottom: "6px" }}>
+                <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "#475569", marginBottom: "6px" }}>
                   Category *
                 </label>
                 <select
@@ -1138,7 +1073,7 @@ export default function Expenses() {
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px" }}>
                 <div>
-                  <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "var(--wz-text-muted, #475569)", marginBottom: "6px" }}>
+                  <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "#475569", marginBottom: "6px" }}>
                     Quantity *
                   </label>
                   <input
@@ -1159,7 +1094,7 @@ export default function Expenses() {
                 </div>
 
                 <div>
-                  <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "var(--wz-text-muted, #475569)", marginBottom: "6px" }}>
+                  <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "#475569", marginBottom: "6px" }}>
                     Amount (₱) *
                   </label>
                   <input
@@ -1182,7 +1117,7 @@ export default function Expenses() {
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px" }}>
                 <div>
-                  <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "var(--wz-text-muted, #475569)", marginBottom: "6px" }}>
+                  <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "#475569", marginBottom: "6px" }}>
                     Date *
                   </label>
                   <input
@@ -1202,7 +1137,7 @@ export default function Expenses() {
                 </div>
 
                 <div>
-                  <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "var(--wz-text-muted, #475569)", marginBottom: "6px" }}>
+                  <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "#475569", marginBottom: "6px" }}>
                     Status *
                   </label>
                   <select
@@ -1232,7 +1167,7 @@ export default function Expenses() {
                     borderRadius: "8px",
                     border: "1px solid #e2e8f0",
                     background: "transparent",
-                    color: "var(--wz-text-muted, #64748b)",
+                    color: "#64748b",
                     fontWeight: "600",
                     fontSize: "0.85rem",
                     cursor: "pointer",

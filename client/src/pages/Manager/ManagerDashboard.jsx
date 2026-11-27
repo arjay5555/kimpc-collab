@@ -1,87 +1,76 @@
-import React, { useState, useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { useAuth } from "../../context/AuthContext";
-import { api } from "../../services/api";
+import React, { useState, useEffect, useMemo } from "react";
+import { api, getCachedApiData } from "../../services/api";
+import { computePaymentSummary, listCashMovements, toValidDate } from "../../utils/paymentSummary";
 import ManagerSidebar from "../../components/ManagerSidebar";
 import ManagerTopbar from "../../components/ManagerTopbar";
 import "../../styles/admin-kimpc.css";
 
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const DAY_MS = 86400000;
 
-function getMonthlySeries(entries, startDate, monthCount, valueKey) {
-  const valuesByMonth = new Map(
-    (entries || []).map((entry) => [`${entry.year}-${entry.month}`, Number(entry[valueKey]) || 0])
-  );
-  return Array.from({ length: monthCount }, (_, index) => {
-    const date = new Date(Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth() + index, 1));
-    const year = date.getUTCFullYear();
-    const month = date.getUTCMonth() + 1;
-    return {
-      year,
-      month,
-      label: MONTH_LABELS[month - 1],
-      value: valuesByMonth.get(`${year}-${month}`) || 0,
-    };
-  });
+function unwrapList(res) {
+  if (Array.isArray(res?.data?.data)) return res.data.data;
+  if (Array.isArray(res?.data)) return res.data;
+  return [];
 }
 
-function formatCompactNumber(value) {
-  if (value >= 1000000) return `${(value / 1000000).toFixed(1)}M`;
-  if (value >= 1000) return `${(value / 1000).toFixed(1)}K`;
-  return Math.round(value).toLocaleString();
+function bookingCreatedAt(app) {
+  return toValidDate(app?.createdAt || app?.submittedAt || app?.startDate);
 }
 
-function getTrendBadge(currentValue = 0, previousValue = 0) {
-  const current = Number(currentValue) || 0;
-  const previous = Number(previousValue) || 0;
-  if (previous === 0) {
-    return current > 0
-      ? { label: "↑ New", className: "wz-trend-positive" }
-      : { label: "0%", className: "wz-trend-neutral" };
+function formatPeso(value) {
+  const n = Math.round((Number(value) || 0) * 100) / 100;
+  return `₱${n.toLocaleString()}`;
+}
+
+function formatPesoShort(val) {
+  if (val >= 1000000) return `₱${Math.round((val / 1000000) * 10) / 10}M`;
+  if (val >= 1000) return `₱${Math.round((val / 1000) * 10) / 10}K`;
+  return `₱${Math.round(val)}`;
+}
+
+function niceMax(value, minimum = 1) {
+  if (!Number.isFinite(value) || value <= 0) return minimum;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(value)));
+  for (const step of [1, 2, 2.5, 5, 10]) {
+    if (value <= step * magnitude) return Math.max(minimum, step * magnitude);
   }
-
-  const change = Math.round(((current - previous) / Math.abs(previous)) * 100);
-  if (change === 0) return { label: "0%", className: "wz-trend-neutral" };
-  return change > 0
-    ? { label: `↑ +${change}%`, className: "wz-trend-positive" }
-    : { label: `↓ ${change}%`, className: "wz-trend-negative" };
+  return Math.max(minimum, 10 * magnitude);
 }
 
-function getApplicationId(application) {
-  return String(application?.id || application?._id || "");
+function bookingStatusBucket(app) {
+  const status = String(app?.status || "").toLowerCase();
+  if (app?.isVoidedBooking || status === "cancelled" || status === "rejected") return "cancelled";
+  if (status === "pending") return "pending";
+  if (["approved", "checked-out", "returned", "completed"].includes(status)) return "active";
+  return "other";
 }
 
-function formatRequestDateTime(value) {
-  if (!value) return "Not available";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "Not available" : date.toLocaleString();
-}
-
-function formatEquipmentQuantity(request) {
-  const parsedQuantity = Number(request.quantity ?? request.equipmentQuantity ?? 1);
-  const quantity = Number.isFinite(parsedQuantity) && parsedQuantity > 0 ? parsedQuantity : 1;
-  return `${quantity} ${quantity === 1 ? "unit" : "units"}`;
+function trendBadge(current, previous) {
+  if (!previous) return null;
+  const pct = Math.round(((current - previous) / previous) * 1000) / 10;
+  if (pct === 0) return { text: "0%", cls: "wz-trend-neutral" };
+  return pct > 0
+    ? { text: `↑ +${pct}%`, cls: "wz-trend-positive" }
+    : { text: `↓ ${pct}%`, cls: "wz-trend-negative" };
 }
 
 export default function ManagerDashboard() {
-  const { user, logout } = useAuth();
-  const navigate = useNavigate();
+  const [liveUnits, setLiveUnits] = useState(() => unwrapList({ data: getCachedApiData("/machinery-units") }));
+  const [liveApps, setLiveApps] = useState(() => unwrapList({ data: getCachedApiData("/applications") }));
+  const [loadingStats, setLoadingStats] = useState(() => !getCachedApiData("/applications"));
+  const [loadError, setLoadError] = useState("");
 
-  // Dashboard metrics refresh automatically while the page is open.
-  const [stats, setStats] = useState({
-    totalRevenue: "—",
-    newBookings: "—",
-    rentedMachinery: "—",
-    availableMachinery: "—",
-  });
-  const [loadingStats, setLoadingStats] = useState(true);
-  const [dashboardMetrics, setDashboardMetrics] = useState(null);
-  const [dashboardError, setDashboardError] = useState("");
-  const [earningsRange, setEarningsRange] = useState("8");
-  const [rentStatusRange, setRentStatusRange] = useState("week");
-  const [bookingsYear, setBookingsYear] = useState(() => new Date().getUTCFullYear());
-  const [lastUpdated, setLastUpdated] = useState("");
-  const [dashboardNow, setDashboardNow] = useState(() => new Date());
+  // Chart period selectors
+  const [earningsMonths, setEarningsMonths] = useState("8");
+  const [rentStatusPeriod, setRentStatusPeriod] = useState("week");
+  const [bookingsYearMode, setBookingsYearMode] = useState("year");
+
+  // Machinery availability checker state (defaults to today's date)
+  const [selectedMachineryType, setSelectedMachineryType] = useState("");
+  const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [selectedTime, setSelectedTime] = useState("10:00 AM");
+  const [availResult, setAvailResult] = useState(null);
 
   // Reminders list (persisted in localStorage, no hardcoded future dates)
   const [reminders, setReminders] = useState(() => {
@@ -89,137 +78,218 @@ export default function ManagerDashboard() {
       const stored = localStorage.getItem("kimpc_manager_reminders");
       if (stored) return JSON.parse(stored);
     } catch (e) {}
-    return [
-      { id: 1, title: "Review pending machinery booking applications.", date: new Date().toISOString().split("T")[0] },
-      { id: 2, title: "Check fleet maintenance schedules and operational logs.", date: new Date().toISOString().split("T")[0] },
-    ];
+    return [];
   });
   const [newReminderText, setNewReminderText] = useState("");
   const [showAddReminder, setShowAddReminder] = useState(false);
 
-  // Active machinery category selection in right sidebar
-  const [activeCategory, setActiveCategory] = useState("Harvester");
-  const [financialsOpen, setFinancialsOpen] = useState(false);
-  const [equipmentRequests, setEquipmentRequests] = useState([]);
-  const [equipmentRequestsLoading, setEquipmentRequestsLoading] = useState(true);
-  const [equipmentRequestsError, setEquipmentRequestsError] = useState("");
-  const [processingRequestId, setProcessingRequestId] = useState("");
-  const [approvalConfirmationRequest, setApprovalConfirmationRequest] = useState(null);
+  const [activeCategory, setActiveCategory] = useState("");
 
   useEffect(() => {
     let isMounted = true;
-    let isFetching = false;
 
-    const loadMetrics = async () => {
-      if (isFetching) return;
-      isFetching = true;
-      const response = await api("/manager/dashboard/metrics");
-      isFetching = false;
-      if (!isMounted) return;
-      if (!response.ok) {
-        setDashboardError(response.data?.error || "Could not load dashboard metrics.");
-        setLoadingStats(false);
-        return;
-      }
-
-      const data = response.data;
-      if (
-        !data?.revenue ||
-        !Array.isArray(data.revenue.byMonth) ||
-        !data.revenue.sevenDayComparison ||
-        !data?.bookings ||
-        !Array.isArray(data.bookings.byMonth) ||
-        !data.bookings.statusByStartDate ||
-        !data?.fleetStatus
-      ) {
-        setDashboardError("Dashboard metrics response is incomplete.");
-        setLoadingStats(false);
-        return;
-      }
-
-      setDashboardMetrics(data);
-      setStats({
-        totalRevenue: `₱${Number(data.revenue.allTime || 0).toLocaleString()}`,
-        newBookings: `${data.bookings.thisMonth || 0}`,
-        rentedMachinery: `${data.fleetStatus.rented || 0}`,
-        availableMachinery: `${data.fleetStatus.available || 0}`,
-      });
-      const updatedAt = data.asOf || new Date().toISOString();
-      setLastUpdated(updatedAt);
-      setDashboardNow(new Date(updatedAt));
-      setDashboardError("");
-      setLoadingStats(false);
-    };
-
-    loadMetrics();
-    const refreshTimer = window.setInterval(loadMetrics, 30000);
-
-    return () => {
-      isMounted = false;
-      window.clearInterval(refreshTimer);
-    };
-  }, []);
-
-  useEffect(() => {
-    let isMounted = true;
-    let isFetching = false;
-
-    const loadEquipmentRequests = async () => {
-      if (isFetching) return;
-      isFetching = true;
-      try {
-        const response = await api("/applications", { skipCache: true });
+    Promise.all([api("/machinery-units"), api("/applications")])
+      .then(([unitsRes, appsRes]) => {
         if (!isMounted) return;
-        if (!response.ok) {
-          setEquipmentRequestsError(response.data?.error || "Could not load equipment requests.");
-          return;
+        if (unitsRes?.ok) setLiveUnits(unwrapList(unitsRes));
+        if (appsRes?.ok) setLiveApps(unwrapList(appsRes));
+        if (!unitsRes?.ok || !appsRes?.ok) setLoadError("Some dashboard data could not be loaded.");
+        setLoadingStats(false);
+      })
+      .catch((err) => {
+        console.warn("Could not load dashboard metrics:", err);
+        if (isMounted) {
+          setLoadError("Dashboard data could not be loaded.");
+          setLoadingStats(false);
         }
-
-        const applications = Array.isArray(response.data)
-          ? response.data
-          : Array.isArray(response.data?.applications)
-            ? response.data.applications
-            : null;
-        if (!applications) {
-          setEquipmentRequestsError("Equipment request data is unavailable.");
-          return;
-        }
-
-        setEquipmentRequests(
-          applications.filter((application) => (application.status || "").toLowerCase() === "pending")
-        );
-        setEquipmentRequestsError("");
-      } catch (error) {
-        console.error("Could not load equipment requests:", error);
-        if (isMounted) setEquipmentRequestsError("Could not load equipment requests. Please try again.");
-      } finally {
-        isFetching = false;
-        if (isMounted) setEquipmentRequestsLoading(false);
-      }
-    };
-
-    loadEquipmentRequests();
-    const refreshTimer = window.setInterval(loadEquipmentRequests, 15000);
+      });
 
     return () => {
       isMounted = false;
-      window.clearInterval(refreshTimer);
     };
   }, []);
+
+  // ---------- KPI metrics (same canonical definitions as Financials > Payments) ----------
+  const stats = useMemo(() => {
+    const now = Date.now();
+    const weekStart = now - 7 * DAY_MS;
+    const prevWeekStart = now - 14 * DAY_MS;
+
+    const totalRevenue = liveApps.reduce((sum, app) => sum + computePaymentSummary(app).netCollected, 0);
+
+    let revenueThisWeek = 0;
+    let revenuePrevWeek = 0;
+    listCashMovements(liveApps).forEach((m) => {
+      const d = toValidDate(m.date);
+      if (!d) return;
+      const t = d.getTime();
+      if (t >= weekStart && t <= now) revenueThisWeek += m.amount;
+      else if (t >= prevWeekStart && t < weekStart) revenuePrevWeek += m.amount;
+    });
+
+    let bookingsThisWeek = 0;
+    let bookingsPrevWeek = 0;
+    let pendingCount = 0;
+    liveApps.forEach((app) => {
+      if (String(app.status || "").toLowerCase() === "pending") pendingCount += 1;
+      const d = bookingCreatedAt(app);
+      if (!d) return;
+      const t = d.getTime();
+      if (t >= weekStart && t <= now) bookingsThisWeek += 1;
+      else if (t >= prevWeekStart && t < weekStart) bookingsPrevWeek += 1;
+    });
+
+    // Units currently out on rental = checked-out bookings
+    const checkedOut = liveApps.filter((a) => String(a.status || "").toLowerCase() === "checked-out");
+    const rentedUnitKeys = new Set(
+      checkedOut.map((a) => String(a.machineryUnitId || "").trim()).filter(Boolean)
+    );
+    const availableUnits = liveUnits.filter((u) => {
+      if (String(u.status || "").toLowerCase() !== "available") return false;
+      return !rentedUnitKeys.has(String(u.unitId || "")) && !rentedUnitKeys.has(String(u._id || ""));
+    });
+
+    return {
+      totalRevenue,
+      revenueThisWeek,
+      revenueTrend: trendBadge(revenueThisWeek, revenuePrevWeek),
+      totalBookings: liveApps.length,
+      bookingsThisWeek,
+      bookingsTrend: trendBadge(bookingsThisWeek, bookingsPrevWeek),
+      pendingCount,
+      rentedMachinery: checkedOut.length,
+      availableMachinery: availableUnits.length,
+      fleetSize: liveUnits.length,
+    };
+  }, [liveApps, liveUnits]);
+
+  // ---------- Earnings Summary (net collected per month) ----------
+  const earnings = useMemo(() => {
+    const count = Number(earningsMonths) || 8;
+    const now = new Date();
+    const buckets = [];
+    if (earningsMonths === "12") {
+      for (let m = 0; m <= now.getMonth(); m += 1) {
+        buckets.push({ year: now.getFullYear(), month: m, total: 0 });
+      }
+    } else {
+      for (let i = count - 1; i >= 0; i -= 1) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        buckets.push({ year: d.getFullYear(), month: d.getMonth(), total: 0 });
+      }
+    }
+    listCashMovements(liveApps).forEach((mv) => {
+      const d = toValidDate(mv.date);
+      if (!d) return;
+      const b = buckets.find((x) => x.year === d.getFullYear() && x.month === d.getMonth());
+      if (b) b.total += mv.amount;
+    });
+    buckets.forEach((b) => {
+      b.total = Math.max(0, Math.round(b.total * 100) / 100);
+    });
+    const max = niceMax(Math.max(...buckets.map((b) => b.total), 0), 1000);
+    return { buckets, max };
+  }, [liveApps, earningsMonths]);
+
+  // ---------- Rent Status donut ----------
+  const rentStatus = useMemo(() => {
+    const now = new Date();
+    const start =
+      rentStatusPeriod === "week"
+        ? new Date(now.getTime() - 7 * DAY_MS)
+        : rentStatusPeriod === "month"
+        ? new Date(now.getFullYear(), now.getMonth(), 1)
+        : null;
+    const counts = { active: 0, pending: 0, cancelled: 0 };
+    liveApps.forEach((app) => {
+      if (start) {
+        const d = bookingCreatedAt(app);
+        if (!d || d < start) return;
+      }
+      const bucket = bookingStatusBucket(app);
+      if (counts[bucket] !== undefined) counts[bucket] += 1;
+    });
+    const total = counts.active + counts.pending + counts.cancelled;
+    const pct = (n) => (total > 0 ? Math.round((n / total) * 100) : 0);
+    return { counts, total, pct: { active: pct(counts.active), pending: pct(counts.pending), cancelled: pct(counts.cancelled) } };
+  }, [liveApps, rentStatusPeriod]);
+
+  const donutCircumference = 2 * Math.PI * 55;
+  const donutSegments = useMemo(() => {
+    const order = [
+      { key: "active", color: "#182538" },
+      { key: "pending", color: "#94a3b8" },
+      { key: "cancelled", color: "#ff3b5c" },
+    ];
+    let offset = 0;
+    return order.map((seg) => {
+      const fraction = rentStatus.total > 0 ? rentStatus.counts[seg.key] / rentStatus.total : 0;
+      const length = fraction * donutCircumference;
+      const out = { ...seg, dashArray: `${length} ${donutCircumference - length}`, dashOffset: -offset, length };
+      offset += length;
+      return out;
+    });
+  }, [rentStatus, donutCircumference]);
+
+  // ---------- Bookings Overview (bookings created per month) ----------
+  const bookingsYear = new Date().getFullYear() - (bookingsYearMode === "prev" ? 1 : 0);
+  const bookingsOverview = useMemo(() => {
+    const months = MONTH_LABELS.map((label) => ({ label, count: 0 }));
+    liveApps.forEach((app) => {
+      const d = bookingCreatedAt(app);
+      if (d && d.getFullYear() === bookingsYear) months[d.getMonth()].count += 1;
+    });
+    const max = niceMax(Math.max(...months.map((m) => m.count), 0), 4);
+    const peakIdx = months.reduce((best, m, i) => (m.count > months[best].count ? i : best), 0);
+    return { months, max, peakIdx: months[peakIdx].count > 0 ? peakIdx : -1 };
+  }, [liveApps, bookingsYear]);
+
+  // ---------- Machinery Types (real fleet composition) ----------
+  const machineryTypes = useMemo(() => {
+    const groups = new Map();
+    liveUnits.forEach((u) => {
+      const category = String(u.category || "Other").trim() || "Other";
+      if (!groups.has(category)) groups.set(category, { category, count: 0, image: "" });
+      const g = groups.get(category);
+      g.count += 1;
+      if (!g.image) g.image = u.imageUrl || (Array.isArray(u.photos) && u.photos[0]) || "";
+    });
+    const total = liveUnits.length;
+    return [...groups.values()]
+      .sort((a, b) => b.count - a.count)
+      .map((g) => ({ ...g, pct: total > 0 ? Math.round((g.count / total) * 100) : 0 }));
+  }, [liveUnits]);
+
+  const machineryTypeOptions = machineryTypes.map((t) => t.category);
+
+  const handleCheckAvailability = () => {
+    const wanted = (selectedMachineryType || "").toLowerCase();
+    const matching = liveUnits.filter((u) => {
+      const typeMatch =
+        !wanted ||
+        (u.category || "").toLowerCase() === wanted ||
+        (u.name || "").toLowerCase().includes(wanted);
+      const isAvail = (u.status || "").toLowerCase() === "available";
+      return typeMatch && isAvail;
+    });
+
+    setAvailResult({
+      type: selectedMachineryType || "All machinery",
+      date: selectedDate,
+      time: selectedTime,
+      availableUnits: matching.length,
+      names:
+        matching.length > 0
+          ? matching.slice(0, 5).map((u) => `${u.unitId || "Unit"} (${u.name || "Equipment"})`)
+          : ["No units currently available for this category."],
+    });
+  };
 
   const handleAddReminder = (e) => {
     e.preventDefault();
     if (!newReminderText.trim()) return;
-    const now = new Date();
-    const dateStr = now.toISOString().split("T")[0];
-    const updated = [
-      ...reminders,
-      {
-        id: Date.now(),
-        title: newReminderText.trim(),
-        date: dateStr,
-      },
-    ];
+    const dateStr = new Date().toISOString().split("T")[0];
+    const updated = [...reminders, { id: Date.now(), title: newReminderText.trim(), date: dateStr }];
     setReminders(updated);
     try {
       localStorage.setItem("kimpc_manager_reminders", JSON.stringify(updated));
@@ -228,106 +298,25 @@ export default function ManagerDashboard() {
     setShowAddReminder(false);
   };
 
-  const updateEquipmentRequestStatus = async (request, status) => {
-    const requestId = getApplicationId(request);
-    if (!requestId) {
-      setEquipmentRequestsError("This equipment request is missing its application ID.");
-      return;
-    }
+  const placeholder = loadingStats ? "…" : null;
 
-    setProcessingRequestId(requestId);
-    setEquipmentRequestsError("");
-    try {
-      const response = await api(`/applications/${encodeURIComponent(requestId)}`, {
-        method: "PATCH",
-        body: { status },
-      });
-      if (!response.ok) {
-        setEquipmentRequestsError(response.data?.error || `Could not ${status.toLowerCase()} this request.`);
-        return;
-      }
-
-      setEquipmentRequests((current) =>
-        current.filter((application) => getApplicationId(application) !== requestId)
-      );
-      if (status === "Approved") setApprovalConfirmationRequest(null);
-    } catch (error) {
-      console.error(`Could not ${status.toLowerCase()} equipment request:`, error);
-      setEquipmentRequestsError(`Could not ${status.toLowerCase()} this request. Please try again.`);
-    } finally {
-      setProcessingRequestId("");
-    }
-  };
-
-  const handleLogout = () => {
-    logout();
-    navigate("/login");
-  };
-
-  const currentYear = dashboardNow.getUTCFullYear();
-  const currentMonth = dashboardNow.getUTCMonth() + 1;
-  const earningsMonthCount = earningsRange === "year" ? currentMonth : Number(earningsRange);
-  const earningsStart = earningsRange === "year"
-    ? new Date(Date.UTC(currentYear, 0, 1))
-    : new Date(Date.UTC(currentYear, currentMonth - earningsMonthCount, 1));
-  const earningsSeries = getMonthlySeries(
-    dashboardMetrics?.revenue?.byMonth,
-    earningsStart,
-    earningsMonthCount,
-    "total"
-  );
-  const earningsMax = Math.max(...earningsSeries.map((entry) => entry.value), 0);
-  const earningsAxisMax = earningsMax > 0 ? Math.ceil(earningsMax / 4) * 4 : 4;
-  const earningsPoints = earningsSeries.map((entry, index) => ({
-    ...entry,
-    x: earningsSeries.length === 1 ? 282 : 45 + (475 * index) / (earningsSeries.length - 1),
-    y: 175 - (155 * entry.value) / earningsAxisMax,
-  }));
-  const earningsLinePath = earningsPoints
-    .map((point, index) => `${index === 0 ? "M" : "L"} ${point.x} ${point.y}`)
-    .join(" ");
-  const earningsAreaPath = earningsPoints.length
-    ? `${earningsLinePath} L ${earningsPoints[earningsPoints.length - 1].x} 175 L ${earningsPoints[0].x} 175 Z`
-    : "";
-  const earningsPeak = earningsSeries.reduce(
-    (peak, entry, index) => (entry.value > (peak?.value || 0) ? { ...earningsPoints[index] } : peak),
-    null
-  );
-  const bookingsSeries = getMonthlySeries(
-    dashboardMetrics?.bookings?.byMonth,
-    new Date(Date.UTC(bookingsYear, 0, 1)),
-    12,
-    "count"
-  );
-  const bookingsMax = Math.max(...bookingsSeries.map((entry) => entry.value), 0);
-  const bookingsAxisMax = Math.max(bookingsMax, 4);
-  const bookingsPeak = bookingsSeries.reduce(
-    (peak, entry, index) => (entry.value > (peak?.value || 0) ? { ...bookingsSeries[index], x: 60 + index * 38 } : peak),
-    null
-  );
-  const statusCounts = dashboardMetrics?.bookings?.statusByStartDate?.[rentStatusRange] || {};
-  const rentStatusGroups = [
-    { label: "Active", count: (statusCounts.Approved || 0) + (statusCounts["Checked-Out"] || 0), color: "#182538" },
-    { label: "Pending", count: (statusCounts.Pending || 0) + (statusCounts["Cancellation Requested"] || 0), color: "#94a3b8" },
-    { label: "Returned", count: statusCounts.Returned || 0, color: "#0284c7" },
-    { label: "Cancelled", count: (statusCounts.Cancelled || 0) + (statusCounts.Rejected || 0), color: "#ff3b5c" },
-  ];
-  const rentStatusTotal = rentStatusGroups.reduce((total, group) => total + group.count, 0);
-  let rentStatusOffset = 0;
-  const rentStatusSegments = rentStatusGroups.map((group) => {
-    const length = rentStatusTotal ? (group.count / rentStatusTotal) * 345.58 : 0;
-    const segment = { ...group, length, offset: rentStatusOffset };
-    rentStatusOffset += length;
-    return segment;
+  // Earnings chart geometry
+  const eW = 540;
+  const eTop = 20;
+  const eBottom = 175;
+  const eLeft = 50;
+  const eRight = 515;
+  const ePoints = earnings.buckets.map((b, i) => {
+    const n = earnings.buckets.length;
+    const x = n > 1 ? eLeft + (i * (eRight - eLeft)) / (n - 1) : (eLeft + eRight) / 2;
+    const y = eBottom - (b.total / earnings.max) * (eBottom - eTop);
+    return { ...b, x, y };
   });
-  const revenueTrend = getTrendBadge(
-    dashboardMetrics?.revenue?.sevenDayComparison?.current,
-    dashboardMetrics?.revenue?.sevenDayComparison?.previous
-  );
-  const bookingTrend = getTrendBadge(
-    dashboardMetrics?.bookings?.sevenDayComparison?.current,
-    dashboardMetrics?.bookings?.sevenDayComparison?.previous
-  );
+  const eLine = ePoints.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
+  const eArea =
+    ePoints.length > 0 ? `${eLine} L ${ePoints[ePoints.length - 1].x} ${eBottom} L ${ePoints[0].x} ${eBottom} Z` : "";
+  const ePeak = ePoints.reduce((best, p) => (!best || p.total > best.total ? p : best), null);
+  const hasEarnings = ePoints.some((p) => p.total > 0);
 
   return (
     <div className="wz-dashboard-container">
@@ -336,43 +325,50 @@ export default function ManagerDashboard() {
 
       {/* ================= Center Content Area ================= */}
       <main className="wz-content-wrapper">
-        {/* Top Header Bar */}
         <ManagerTopbar title="Dashboard" />
-        {dashboardError && (
-          <div role="alert" style={{ marginBottom: "16px", color: "#b91c1c", fontSize: "0.82rem" }}>
-            {dashboardError}
+
+        {loadError && (
+          <div
+            role="alert"
+            style={{
+              marginBottom: "14px",
+              padding: "10px 14px",
+              borderRadius: "10px",
+              background: "#fef2f2",
+              border: "1px solid #fecaca",
+              color: "#b91c1c",
+              fontSize: "0.82rem",
+              fontWeight: 600,
+            }}
+          >
+            {loadError}
           </div>
         )}
-        {loadingStats ? (
-          <div role="status" style={{ marginBottom: "16px", color: "var(--wz-text-muted, #64748b)", fontSize: "0.78rem" }}>
-            Loading dashboard metrics...
-          </div>
-        ) : lastUpdated ? (
-          <div role="status" style={{ marginBottom: "16px", color: "var(--wz-text-muted, #64748b)", fontSize: "0.72rem", textAlign: "right" }}>
-            Live data · Updated {new Date(lastUpdated).toLocaleTimeString()}
-          </div>
-        ) : null}
 
-        {/* 4 KPI Top Cards */}
+        {/* 4 KPI Top Cards (live data) */}
         <div className="wz-kpi-grid">
-          {/* Card 1: Total Revenue (using Philippine Peso) */}
+          {/* Card 1: Total Revenue = net collected payments (matches Financials > Payments) */}
           <div className="wz-kpi-card">
             <div className="wz-kpi-left">
-              <div className="wz-kpi-icon-wrap" style={{ color: "var(--wz-text-main, #0f172a)" }}>
+              <div className="wz-kpi-icon-wrap" style={{ color: "#0f172a" }}>
                 ₱
               </div>
               <div>
                 <div className="wz-kpi-label">Total Revenue</div>
-                <div className="wz-kpi-value">{stats.totalRevenue}</div>
+                <div className="wz-kpi-value">{placeholder ?? formatPeso(stats.totalRevenue)}</div>
               </div>
             </div>
             <div className="wz-kpi-badge-wrap">
-              <span className={`wz-trend-badge ${revenueTrend.className}`}>{revenueTrend.label}</span>
-              <span className="wz-trend-subtitle">vs previous 7 days</span>
+              {stats.revenueTrend && (
+                <span className={`wz-trend-badge ${stats.revenueTrend.cls}`}>{stats.revenueTrend.text}</span>
+              )}
+              <span className="wz-trend-subtitle">
+                {stats.revenueTrend ? "vs previous 7 days" : `${formatPeso(stats.revenueThisWeek)} last 7 days`}
+              </span>
             </div>
           </div>
 
-          {/* Card 2: New Bookings */}
+          {/* Card 2: Bookings */}
           <div className="wz-kpi-card">
             <div className="wz-kpi-left">
               <div className="wz-kpi-icon-wrap">
@@ -384,17 +380,21 @@ export default function ManagerDashboard() {
                 </svg>
               </div>
               <div>
-                <div className="wz-kpi-label">New Bookings</div>
-                <div className="wz-kpi-value">{stats.newBookings}</div>
+                <div className="wz-kpi-label">Total Bookings</div>
+                <div className="wz-kpi-value">{placeholder ?? stats.totalBookings}</div>
               </div>
             </div>
             <div className="wz-kpi-badge-wrap">
-              <span className={`wz-trend-badge ${bookingTrend.className}`}>{bookingTrend.label}</span>
-              <span className="wz-trend-subtitle">vs previous 7 days</span>
+              {stats.bookingsTrend && (
+                <span className={`wz-trend-badge ${stats.bookingsTrend.cls}`}>{stats.bookingsTrend.text}</span>
+              )}
+              <span className="wz-trend-subtitle">
+                {stats.bookingsThisWeek} new this week · {stats.pendingCount} pending
+              </span>
             </div>
           </div>
 
-          {/* Card 3: Rented Machinery (was "Rented Cars") */}
+          {/* Card 3: Rented Machinery */}
           <div className="wz-kpi-card">
             <div className="wz-kpi-left">
               <div className="wz-kpi-icon-wrap">
@@ -409,15 +409,17 @@ export default function ManagerDashboard() {
               </div>
               <div>
                 <div className="wz-kpi-label">Rented Machinery</div>
-                <div className="wz-kpi-value">{stats.rentedMachinery} Unit</div>
+                <div className="wz-kpi-value">
+                  {placeholder ?? `${stats.rentedMachinery} Unit${stats.rentedMachinery === 1 ? "" : "s"}`}
+                </div>
               </div>
             </div>
             <div className="wz-kpi-badge-wrap">
-              <span className="wz-trend-subtitle">Current fleet count</span>
+              <span className="wz-trend-subtitle">Currently checked out</span>
             </div>
           </div>
 
-          {/* Card 4: Available Machinery (was "Available Cars") */}
+          {/* Card 4: Available Machinery */}
           <div className="wz-kpi-card">
             <div className="wz-kpi-left">
               <div className="wz-kpi-icon-wrap">
@@ -431,95 +433,18 @@ export default function ManagerDashboard() {
               </div>
               <div>
                 <div className="wz-kpi-label">Available Machinery</div>
-                <div className="wz-kpi-value">{stats.availableMachinery} Unit</div>
+                <div className="wz-kpi-value">
+                  {placeholder ?? `${stats.availableMachinery} Unit${stats.availableMachinery === 1 ? "" : "s"}`}
+                </div>
               </div>
             </div>
             <div className="wz-kpi-badge-wrap">
-              <span className="wz-trend-subtitle">Current fleet count</span>
+              <span className="wz-trend-subtitle">of {stats.fleetSize} in fleet</span>
             </div>
           </div>
         </div>
 
-        <section className="wz-card wz-equipment-requests-card" aria-labelledby="equipment-requests-title">
-          <div className="wz-card-header">
-            <h2 className="wz-card-title" id="equipment-requests-title">Equipment Requests</h2>
-            <span className="wz-equipment-requests-count">{equipmentRequests.length} pending</span>
-          </div>
-          {equipmentRequestsError && (
-            <div role="alert" className="wz-equipment-requests-error">
-              {equipmentRequestsError}
-            </div>
-          )}
-          {equipmentRequestsLoading ? (
-            <div role="status" className="wz-equipment-requests-empty">Loading equipment requests...</div>
-          ) : equipmentRequests.length === 0 ? (
-            <div className="wz-equipment-requests-empty">There are no pending equipment requests.</div>
-          ) : (
-            <div className="wz-equipment-requests-list">
-              {equipmentRequests.map((request) => {
-                const requestId = getApplicationId(request);
-                const submittedAt = formatRequestDateTime(request.submittedAt || request.createdAt);
-
-                return (
-                  <article className="wz-equipment-request" key={requestId || request.displayId}>
-                    <div className="wz-equipment-request-details">
-                      <div>
-                        <span className="wz-equipment-request-label">Member</span>
-                        <strong>{request.memberName || request.memberEmail || "Member"}</strong>
-                      </div>
-                      <div>
-                        <span className="wz-equipment-request-label">Equipment</span>
-                        <strong>{request.equipment || request.machineryModel || "Equipment"}</strong>
-                      </div>
-                      <div>
-                        <span className="wz-equipment-request-label">Quantity</span>
-                        <strong>{formatEquipmentQuantity(request)}</strong>
-                      </div>
-                      <div>
-                        <span className="wz-equipment-request-label">Request date &amp; time</span>
-                        <strong>{submittedAt}</strong>
-                      </div>
-                      <div>
-                        <span className="wz-equipment-request-label">Booking schedule</span>
-                        <strong>{request.startDate || "Not specified"} – {request.endDate || "Not specified"}</strong>
-                      </div>
-                      {request.hectares != null && request.hectares !== "" && (
-                        <div>
-                          <span className="wz-equipment-request-label">Area</span>
-                          <strong>{request.hectares} hectares</strong>
-                        </div>
-                      )}
-                      <div>
-                        <span className="wz-equipment-request-label">Status</span>
-                        <strong>{request.status || "Pending"}</strong>
-                      </div>
-                    </div>
-                    <div className="wz-equipment-request-actions">
-                      <button
-                        type="button"
-                        className="wz-btn-approve"
-                        disabled={!requestId || Boolean(processingRequestId)}
-                        onClick={() => setApprovalConfirmationRequest(request)}
-                      >
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        className="wz-btn-reject"
-                        disabled={!requestId || Boolean(processingRequestId)}
-                        onClick={() => updateEquipmentRequestStatus(request, "Rejected")}
-                      >
-                        {processingRequestId === requestId ? "Updating..." : "Reject"}
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* Middle Row: Earnings Summary (₱) + Rent Status (Active, Pending, Cancelled) */}
+        {/* Middle Row: Earnings Summary + Rent Status */}
         <div className="wz-dashboard-grid-2">
           {/* Earnings Summary Card */}
           <div className="wz-card">
@@ -527,18 +452,18 @@ export default function ManagerDashboard() {
               <h2 className="wz-card-title">Earnings Summary</h2>
               <select
                 className="wz-dropdown-select"
-                value={earningsRange}
-                onChange={(event) => setEarningsRange(event.target.value)}
+                value={earningsMonths}
+                onChange={(e) => setEarningsMonths(e.target.value)}
+                aria-label="Earnings period"
               >
-                <option value="8">Last 8 Month ˅</option>
-                <option value="6">Last 6 Month</option>
-                <option value="year">This Year</option>
+                <option value="8">Last 8 Months</option>
+                <option value="6">Last 6 Months</option>
+                <option value="12">This Year</option>
               </select>
             </div>
 
-            {/* SVG Revenue Chart */}
             <div style={{ width: "100%", height: "210px", position: "relative" }}>
-              <svg width="100%" height="100%" viewBox="0 0 540 200" preserveAspectRatio="none">
+              <svg width="100%" height="100%" viewBox={`0 0 ${eW} 200`} preserveAspectRatio="none">
                 <defs>
                   <linearGradient id="managerEarningsGradient" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#ff3b5c" stopOpacity="0.22" />
@@ -546,39 +471,53 @@ export default function ManagerDashboard() {
                   </linearGradient>
                 </defs>
 
-                {[1, 0.75, 0.5, 0.25, 0].map((ratio, index) => {
-                  const y = 20 + index * 38.75;
+                {[1, 0.75, 0.5, 0.25, 0].map((f) => {
+                  const y = eBottom - f * (eBottom - eTop);
+                  const val = earnings.max * f;
                   return (
-                    <g key={ratio}>
-                      <line x1="45" y1={y} x2="520" y2={y} stroke={ratio === 0 ? "#e2e8f0" : "#f1f5f9"} strokeWidth="1" />
-                      <text x="5" y={y + 4} fill="var(--wz-text-muted, #94a3b8)" fontSize="11" fontWeight="500">
-                        ₱{formatCompactNumber(earningsAxisMax * ratio)}
+                    <g key={f}>
+                      <line x1="45" y1={y} x2="520" y2={y} stroke={f === 0 ? "#e2e8f0" : "#f1f5f9"} strokeWidth="1" />
+                      <text x="40" y={y + 4} textAnchor="end" fill="#94a3b8" fontSize="11" fontWeight="500">
+                        {f === 0 ? "₱0" : formatPesoShort(val)}
                       </text>
                     </g>
                   );
                 })}
 
-                {earningsAreaPath && <path d={earningsAreaPath} fill="url(#managerEarningsGradient)" />}
-                {earningsLinePath && <path d={earningsLinePath} fill="none" stroke="#ff3b5c" strokeWidth="2.8" />}
-
-                {earningsPeak && earningsMax > 0 && (
+                {hasEarnings && (
                   <>
-                    <circle cx={earningsPeak.x} cy={earningsPeak.y} r="4.5" fill="#0f172a" stroke="#ffffff" strokeWidth="2" />
-                    <g transform={`translate(${Math.min(435, Math.max(45, earningsPeak.x - 40))}, ${Math.max(4, Math.min(130, earningsPeak.y - 44))})`}>
-                      <rect width="80" height="38" rx="8" fill="#ffffff" stroke="#e2e8f0" strokeWidth="1" filter="drop-shadow(0 2px 5px rgba(0,0,0,0.06))" />
-                      <text x="40" y="15" textAnchor="middle" fill="var(--wz-text-muted, #64748b)" fontSize="9" fontWeight="600">
-                        {earningsPeak.label} {earningsPeak.year}
-                      </text>
-                      <text x="40" y="30" textAnchor="middle" fill="var(--wz-text-main, #0f172a)" fontSize="12" fontWeight="800">
-                        ₱{Math.round(earningsPeak.value).toLocaleString()}
-                      </text>
-                    </g>
+                    <path d={eArea} fill="url(#managerEarningsGradient)" />
+                    <path d={eLine} fill="none" stroke="#ff3b5c" strokeWidth="2.8" strokeLinejoin="round" />
                   </>
                 )}
 
-                {earningsPoints.map((point) => (
-                  <text key={`${point.year}-${point.month}`} x={point.x} y="194" fill="var(--wz-text-muted, #94a3b8)" fontSize="11" textAnchor="middle">
-                    {point.label}
+                {ePoints.map((p) => (
+                  <circle key={`${p.year}-${p.month}`} cx={p.x} cy={p.y} r="3" fill="#ff3b5c">
+                    <title>{`${MONTH_LABELS[p.month]} ${p.year}: ${formatPeso(p.total)}`}</title>
+                  </circle>
+                ))}
+
+                {hasEarnings && ePeak && (
+                  <g transform={`translate(${Math.min(Math.max(ePeak.x - 40, 45), eRight - 80)}, ${Math.max(ePeak.y - 46, 0)})`}>
+                    <rect width="80" height="38" rx="8" fill="#ffffff" stroke="#e2e8f0" strokeWidth="1" />
+                    <text x="40" y="15" textAnchor="middle" fill="#64748b" fontSize="9" fontWeight="600">
+                      {MONTH_LABELS[ePeak.month]} {ePeak.year}
+                    </text>
+                    <text x="40" y="30" textAnchor="middle" fill="#0f172a" fontSize="12" fontWeight="800">
+                      {formatPeso(ePeak.total)}
+                    </text>
+                  </g>
+                )}
+
+                {!hasEarnings && !loadingStats && (
+                  <text x={eW / 2} y="100" textAnchor="middle" fill="#94a3b8" fontSize="13" fontWeight="600">
+                    No payments collected in this period
+                  </text>
+                )}
+
+                {ePoints.map((p) => (
+                  <text key={`lbl-${p.year}-${p.month}`} x={p.x} y="194" fill="#94a3b8" fontSize="11" textAnchor="middle">
+                    {MONTH_LABELS[p.month]}
                   </text>
                 ))}
               </svg>
@@ -591,45 +530,59 @@ export default function ManagerDashboard() {
               <h2 className="wz-card-title">Rent Status</h2>
               <select
                 className="wz-dropdown-select"
-                value={rentStatusRange}
-                onChange={(event) => setRentStatusRange(event.target.value)}
+                value={rentStatusPeriod}
+                onChange={(e) => setRentStatusPeriod(e.target.value)}
+                aria-label="Rent status period"
               >
-                <option value="week">This Week ˅</option>
+                <option value="week">This Week</option>
                 <option value="month">This Month</option>
+                <option value="all">All Time</option>
               </select>
             </div>
 
-            {/* SVG Donut Chart */}
             <div className="wz-donut-container">
               <svg width="150" height="150" viewBox="0 0 160 160">
                 <circle cx="80" cy="80" r="55" fill="transparent" stroke="#e2e8f0" strokeWidth="22" />
-                {rentStatusSegments.map((segment) => segment.length > 0 && (
-                  <circle
-                    key={segment.label}
-                    cx="80"
-                    cy="80"
-                    r="55"
-                    fill="transparent"
-                    stroke={segment.color}
-                    strokeWidth="22"
-                    strokeDasharray={`${segment.length} ${345.58 - segment.length}`}
-                    strokeDashoffset={-segment.offset}
-                    transform="rotate(-90 80 80)"
-                  />
-                ))}
+                {donutSegments
+                  .filter((seg) => seg.length > 0)
+                  .map((seg) => (
+                    <circle
+                      key={seg.key}
+                      cx="80"
+                      cy="80"
+                      r="55"
+                      fill="transparent"
+                      stroke={seg.color}
+                      strokeWidth="22"
+                      strokeDasharray={seg.dashArray}
+                      strokeDashoffset={seg.dashOffset}
+                      transform="rotate(-90 80 80)"
+                    />
+                  ))}
+                <text x="80" y="78" textAnchor="middle" fill="#0f172a" fontSize="22" fontWeight="800">
+                  {rentStatus.total}
+                </text>
+                <text x="80" y="96" textAnchor="middle" fill="#94a3b8" fontSize="10" fontWeight="600">
+                  bookings
+                </text>
               </svg>
             </div>
 
-            {/* Donut Legend List */}
             <div className="wz-legend-list">
-              {rentStatusGroups.map((group) => (
-                <div className="wz-legend-item" key={group.label}>
+              {[
+                { key: "active", label: "Active", color: "#182538" },
+                { key: "pending", label: "Pending", color: "#94a3b8" },
+                { key: "cancelled", label: "Cancelled", color: "#ff3b5c" },
+              ].map((row) => (
+                <div className="wz-legend-item" key={row.key}>
                   <div className="wz-legend-label">
-                    <div className="wz-legend-dot" style={{ backgroundColor: group.color }} />
-                    <span>{group.label}</span>
+                    <div className="wz-legend-dot" style={{ backgroundColor: row.color }} />
+                    <span>{row.label}</span>
                   </div>
                   <div className="wz-legend-stat">
-                    <span>{group.count.toLocaleString()} ({rentStatusTotal ? Math.round((group.count / rentStatusTotal) * 100) : 0}%)</span>
+                    <span>
+                      {rentStatus.pct[row.key]}% ({rentStatus.counts[row.key]})
+                    </span>
                   </div>
                 </div>
               ))}
@@ -639,50 +592,50 @@ export default function ManagerDashboard() {
 
         {/* Bottom Row: Bookings Overview (Bar Chart) + Reminders List */}
         <div className="wz-dashboard-grid-2">
-          {/* Bookings Overview Card */}
           <div className="wz-card">
             <div className="wz-card-header">
               <h2 className="wz-card-title">Bookings Overview</h2>
               <select
                 className="wz-dropdown-select"
-                value={bookingsYear}
-                onChange={(event) => setBookingsYear(Number(event.target.value))}
+                value={bookingsYearMode}
+                onChange={(e) => setBookingsYearMode(e.target.value)}
+                aria-label="Bookings overview year"
               >
-                <option value={currentYear}>This Year ˅</option>
-                <option value={currentYear - 1}>Last Year</option>
+                <option value="year">This Year</option>
+                <option value="prev">Last Year</option>
               </select>
             </div>
 
-            {/* SVG Monthly Bookings Chart */}
             <div className="wz-barchart-wrap">
               <svg width="100%" height="100%" viewBox="0 0 540 180" preserveAspectRatio="none">
-                {[1, 0.75, 0.5, 0.25, 0].map((ratio, index) => {
-                  const y = 20 + index * 33.75;
+                {[1, 0.75, 0.5, 0.25, 0].map((f) => {
+                  const y = 155 - f * 135;
                   return (
-                    <g key={ratio}>
-                      <line x1="38" y1={y} x2="520" y2={y} stroke={ratio === 0 ? "#e2e8f0" : "#f1f5f9"} strokeWidth="1" />
-                      <text x="8" y={y + 4} fill="var(--wz-text-muted, #94a3b8)" fontSize="10">
-                        {Math.round(bookingsAxisMax * ratio).toLocaleString()}
+                    <g key={f}>
+                      <line x1="38" y1={y} x2="520" y2={y} stroke={f === 0 ? "#e2e8f0" : "#f1f5f9"} strokeWidth="1" />
+                      <text x="32" y={y + 4} textAnchor="end" fill="#94a3b8" fontSize="10">
+                        {Math.round(bookingsOverview.max * f)}
                       </text>
                     </g>
                   );
                 })}
 
-                {bookingsSeries.map((entry, index) => {
-                  const x = 52 + index * 38;
-                  const barHeight = (entry.value / bookingsAxisMax) * 125;
-                  const isPeak = bookingsMax > 0 && entry.value === bookingsMax;
+                {bookingsOverview.months.map((m, i) => {
+                  const x = 52 + i * 38;
+                  const h = (m.count / bookingsOverview.max) * 135;
+                  const isPeak = i === bookingsOverview.peakIdx;
                   return (
-                    <g key={`${entry.year}-${entry.month}`}>
-                      <rect
-                        x={x}
-                        y={155 - barHeight}
-                        width="16"
-                        height={barHeight}
-                        rx="4"
-                        ry="4"
-                        fill={isPeak ? "#ff3b5c" : "#182538"}
-                      />
+                    <g key={m.label}>
+                      {m.count > 0 && (
+                        <rect x={x} y={155 - h} width="16" height={h} rx="4" ry="4" fill={isPeak ? "#ff3b5c" : "#182538"}>
+                          <title>{`${m.label} ${bookingsYear}: ${m.count} booking${m.count === 1 ? "" : "s"}`}</title>
+                        </rect>
+                      )}
+                      {isPeak && (
+                        <text x={x + 8} y={150 - h} textAnchor="middle" fill="#0f172a" fontSize="10" fontWeight="800">
+                          {m.count}
+                        </text>
+                      )}
                       <text
                         x={x + 8}
                         y="172"
@@ -691,30 +644,18 @@ export default function ManagerDashboard() {
                         fontWeight={isPeak ? "700" : "400"}
                         textAnchor="middle"
                       >
-                        {entry.label}
+                        {m.label}
                       </text>
                     </g>
                   );
                 })}
 
-                {bookingsPeak && bookingsMax > 0 && (
-                  <g transform={`translate(${Math.min(450, Math.max(38, bookingsPeak.x - 26))}, 8)`}>
-                    <rect width="68" height="34" rx="6" fill="#f1f5f9" stroke="#cbd5e1" strokeWidth="0.8" />
-                    <text x="34" y="13" textAnchor="middle" fill="var(--wz-text-muted, #64748b)" fontSize="8" fontWeight="600">
-                      {bookingsPeak.label} {bookingsPeak.year}
-                    </text>
-                    <text x="34" y="27" textAnchor="middle" fill="var(--wz-text-main, #0f172a)" fontSize="11" fontWeight="800">
-                      {bookingsPeak.value.toLocaleString()}
-                    </text>
-                  </g>
+                {bookingsOverview.peakIdx === -1 && !loadingStats && (
+                  <text x="280" y="90" textAnchor="middle" fill="#94a3b8" fontSize="13" fontWeight="600">
+                    No bookings recorded in {bookingsYear}
+                  </text>
                 )}
               </svg>
-            </div>
-
-            {/* Carousel navigation pills */}
-            <div className="wz-slider-controls">
-              <button className="wz-slider-btn">&lt;</button>
-              <button className="wz-slider-btn">&gt;</button>
             </div>
           </div>
 
@@ -753,6 +694,17 @@ export default function ManagerDashboard() {
             )}
 
             <div className="wz-reminders-list">
+              {stats.pendingCount > 0 && (
+                <div className="wz-reminder-item">
+                  <div className="wz-reminder-icon">!</div>
+                  <div className="wz-reminder-content">
+                    <p className="wz-reminder-title">
+                      {stats.pendingCount} booking application{stats.pendingCount === 1 ? "" : "s"} awaiting review.
+                    </p>
+                    <span className="wz-reminder-date">Booking Approvals</span>
+                  </div>
+                </div>
+              )}
               {reminders.map((item) => (
                 <div key={item.id} className="wz-reminder-item">
                   <div className="wz-reminder-icon">!</div>
@@ -762,199 +714,141 @@ export default function ManagerDashboard() {
                   </div>
                 </div>
               ))}
+              {stats.pendingCount === 0 && reminders.length === 0 && (
+                <p style={{ color: "#94a3b8", fontSize: "0.82rem", margin: 0 }}>No reminders. Use + to add one.</p>
+              )}
             </div>
           </div>
         </div>
-
-        <section className="wz-card wz-machinery-types-section">
-          <div className="wz-card-header">
-            <h2 className="wz-card-title">Machinery Types</h2>
-            <span className="wz-dots-menu">•••</span>
-          </div>
-
-          <div className="wz-machinery-types-grid">
-          {/* Harvester */}
-          <div
-            className={`wz-machinery-type-item ${activeCategory === "Harvester" ? "selected" : ""}`}
-            onClick={() => setActiveCategory("Harvester")}
-          >
-            <img
-              src="https://images.unsplash.com/photo-1594771804886-a933bb2d609b?auto=format&fit=crop&w=150&q=80"
-              alt="Combine Harvester"
-              className="wz-machinery-thumb"
-            />
-            <div className="wz-machinery-info">
-              <div className="wz-machinery-name-row">
-                <span className="wz-machinery-name">Combine Harvester</span>
-                <span className="wz-machinery-pct">30%</span>
-              </div>
-              <div className="wz-progress-bar-bg">
-                <div className="wz-progress-bar-fill wz-bar-navy" style={{ width: "30%" }} />
-              </div>
-            </div>
-          </div>
-
-          {/* 4WD Tractor */}
-          <div
-            className={`wz-machinery-type-item ${activeCategory === "Tractor" ? "selected" : ""}`}
-            onClick={() => setActiveCategory("Tractor")}
-          >
-            <img
-              src="https://images.unsplash.com/photo-1595246140625-573b715d11dc?auto=format&fit=crop&w=150&q=80"
-              alt="4WD Farm Tractor"
-              className="wz-machinery-thumb"
-            />
-            <div className="wz-machinery-info">
-              <div className="wz-machinery-name-row">
-                <span className="wz-machinery-name">4WD Farm Tractor</span>
-                <span className="wz-machinery-pct">25%</span>
-              </div>
-              <div className="wz-progress-bar-bg">
-                <div className="wz-progress-bar-fill wz-bar-red" style={{ width: "25%" }} />
-              </div>
-            </div>
-          </div>
-
-          {/* Rotavator */}
-          <div
-            className={`wz-machinery-type-item ${activeCategory === "Rotavator" ? "selected" : ""}`}
-            onClick={() => setActiveCategory("Rotavator")}
-          >
-            <img
-              src="https://images.unsplash.com/photo-1563245372-f21724e3856d?auto=format&fit=crop&w=150&q=80"
-              alt="Rotary Tiller"
-              className="wz-machinery-thumb"
-            />
-            <div className="wz-machinery-info">
-              <div className="wz-machinery-name-row">
-                <span className="wz-machinery-name">Rotary Tiller / Rotavator</span>
-                <span className="wz-machinery-pct">20%</span>
-              </div>
-              <div className="wz-progress-bar-bg">
-                <div className="wz-progress-bar-fill wz-bar-navy" style={{ width: "20%" }} />
-              </div>
-            </div>
-          </div>
-
-          {/* Transplanter */}
-          <div
-            className={`wz-machinery-type-item ${activeCategory === "Transplanter" ? "selected" : ""}`}
-            onClick={() => setActiveCategory("Transplanter")}
-          >
-            <img
-              src="https://images.unsplash.com/photo-1500937386664-56d1dfef3854?auto=format&fit=crop&w=150&q=80"
-              alt="Rice Transplanter"
-              className="wz-machinery-thumb"
-            />
-            <div className="wz-machinery-info">
-              <div className="wz-machinery-name-row">
-                <span className="wz-machinery-name">Rice Transplanter</span>
-                <span className="wz-machinery-pct">10%</span>
-              </div>
-              <div className="wz-progress-bar-bg">
-                <div className="wz-progress-bar-fill wz-bar-navy" style={{ width: "10%" }} />
-              </div>
-            </div>
-          </div>
-
-          {/* Hauling Truck */}
-          <div
-            className={`wz-machinery-type-item ${activeCategory === "Truck" ? "selected" : ""}`}
-            onClick={() => setActiveCategory("Truck")}
-          >
-            <img
-              src="https://images.unsplash.com/photo-1601584115197-04ecc0da31d7?auto=format&fit=crop&w=150&q=80"
-              alt="Hauling Flatbed Truck"
-              className="wz-machinery-thumb"
-            />
-            <div className="wz-machinery-info">
-              <div className="wz-machinery-name-row">
-                <span className="wz-machinery-name">Hauling Flatbed Truck</span>
-                <span className="wz-machinery-pct">10%</span>
-              </div>
-              <div className="wz-progress-bar-bg">
-                <div className="wz-progress-bar-fill wz-bar-navy" style={{ width: "10%" }} />
-              </div>
-            </div>
-          </div>
-
-          {/* Thresher */}
-          <div
-            className={`wz-machinery-type-item ${activeCategory === "Thresher" ? "selected" : ""}`}
-            onClick={() => setActiveCategory("Thresher")}
-          >
-            <img
-              src="https://images.unsplash.com/photo-1589923188900-85dae523342b?auto=format&fit=crop&w=150&q=80"
-              alt="Mechanical Thresher"
-              className="wz-machinery-thumb"
-            />
-            <div className="wz-machinery-info">
-              <div className="wz-machinery-name-row">
-                <span className="wz-machinery-name">Mechanical Thresher</span>
-                <span className="wz-machinery-pct">5%</span>
-              </div>
-              <div className="wz-progress-bar-bg">
-                <div className="wz-progress-bar-fill wz-bar-navy" style={{ width: "5%" }} />
-              </div>
-            </div>
-          </div>
-          </div>
-        </section>
       </main>
-      {approvalConfirmationRequest && (
-        <div
-          className="wz-modal-overlay"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !processingRequestId) {
-              setApprovalConfirmationRequest(null);
-            }
-          }}
-        >
-          <section
-            className="wz-modal-content wz-equipment-request-confirmation"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="equipment-request-confirmation-title"
-          >
-            <h2 className="wz-card-title" id="equipment-request-confirmation-title">
-              Are you sure you want to approve this request?
-            </h2>
-            <div className="wz-equipment-request-confirm-details">
-              <div><span>Member</span><strong>{approvalConfirmationRequest.memberName || approvalConfirmationRequest.memberEmail || "Member"}</strong></div>
-              <div><span>Equipment</span><strong>{approvalConfirmationRequest.equipment || approvalConfirmationRequest.machineryModel || "Equipment"}</strong></div>
-              <div><span>Quantity</span><strong>{formatEquipmentQuantity(approvalConfirmationRequest)}</strong></div>
-              {approvalConfirmationRequest.machineryUnitId && (
-                <div><span>Equipment unit</span><strong>{approvalConfirmationRequest.machineryUnitId}</strong></div>
-              )}
-              <div><span>Request date &amp; time</span><strong>{formatRequestDateTime(approvalConfirmationRequest.submittedAt || approvalConfirmationRequest.createdAt)}</strong></div>
-              <div><span>Booking schedule</span><strong>{approvalConfirmationRequest.startDate || "Not specified"} – {approvalConfirmationRequest.endDate || "Not specified"}</strong></div>
-              {approvalConfirmationRequest.hectares != null && approvalConfirmationRequest.hectares !== "" && (
-                <div><span>Area</span><strong>{approvalConfirmationRequest.hectares} hectares</strong></div>
-              )}
-              <div><span>Status</span><strong>{approvalConfirmationRequest.status || "Pending"}</strong></div>
-            </div>
-            <div className="wz-equipment-request-confirm-actions">
-              <button
-                type="button"
-                className="wz-equipment-request-cancel"
-                disabled={Boolean(processingRequestId)}
-                onClick={() => setApprovalConfirmationRequest(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="wz-btn-approve"
-                disabled={Boolean(processingRequestId)}
-                onClick={() => updateEquipmentRequestStatus(approvalConfirmationRequest, "Approved")}
-              >
-                {processingRequestId ? "Updating..." : "Confirm"}
-              </button>
-            </div>
-          </section>
+
+      {/* ================= Right Sidebar Panel ================= */}
+      <aside className="wz-right-panel">
+        <div className="wz-right-header">
+          <h3 className="wz-right-title">Machinery Availability</h3>
         </div>
-      )}
+
+        <div className="wz-avail-card">
+          <div className="wz-input-row">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M3 17h18" />
+              <circle cx="7" cy="17" r="3" />
+              <circle cx="17" cy="17" r="3" />
+              <path d="M9 14h6" />
+              <path d="M4 14V8h8l4 6" />
+            </svg>
+            <select value={selectedMachineryType} onChange={(e) => setSelectedMachineryType(e.target.value)}>
+              <option value="">All machinery types</option>
+              {machineryTypeOptions.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="wz-input-row">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+              <line x1="16" y1="2" x2="16" y2="6" />
+              <line x1="8" y1="2" x2="8" y2="6" />
+              <line x1="3" y1="10" x2="21" y2="10" />
+            </svg>
+            <input type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} />
+          </div>
+
+          <div className="wz-input-row">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="12" cy="12" r="10" />
+              <polyline points="12 6 12 12 16 14" />
+            </svg>
+            <input
+              type="text"
+              value={selectedTime}
+              onChange={(e) => setSelectedTime(e.target.value)}
+              placeholder="10:00 AM"
+            />
+          </div>
+
+          <button className="wz-btn-check" onClick={handleCheckAvailability}>
+            Check
+          </button>
+
+          {availResult && (
+            <div
+              style={{
+                marginTop: "12px",
+                padding: "10px",
+                borderRadius: "8px",
+                background: "#ecfdf5",
+                border: "1px solid #a7f3d0",
+                fontSize: "0.78rem",
+                color: "#065f46",
+              }}
+            >
+              <strong>{availResult.availableUnits} units available</strong> for {availResult.type} on {availResult.date}:
+              <ul style={{ margin: "4px 0 0", paddingLeft: "16px" }}>
+                {availResult.names.map((n, i) => (
+                  <li key={i}>{n}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+
+        <div className="wz-right-header">
+          <h3 className="wz-right-title">Machinery Types</h3>
+        </div>
+
+        <div>
+          {machineryTypes.length === 0 ? (
+            <p style={{ color: "#94a3b8", fontSize: "0.82rem" }}>
+              {loadingStats ? "Loading fleet…" : "No machinery units registered yet."}
+            </p>
+          ) : (
+            machineryTypes.map((t, idx) => (
+              <div
+                key={t.category}
+                className={`wz-machinery-type-item ${activeCategory === t.category ? "selected" : ""}`}
+                onClick={() => setActiveCategory(t.category)}
+              >
+                {t.image ? (
+                  <img src={t.image} alt={t.category} className="wz-machinery-thumb" />
+                ) : (
+                  <div
+                    className="wz-machinery-thumb"
+                    aria-hidden="true"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      background: "#f1f5f9",
+                      color: "#64748b",
+                      fontWeight: 800,
+                    }}
+                  >
+                    {t.category.charAt(0).toUpperCase()}
+                  </div>
+                )}
+                <div className="wz-machinery-info">
+                  <div className="wz-machinery-name-row">
+                    <span className="wz-machinery-name">
+                      {t.category} ({t.count})
+                    </span>
+                    <span className="wz-machinery-pct">{t.pct}%</span>
+                  </div>
+                  <div className="wz-progress-bar-bg">
+                    <div
+                      className={`wz-progress-bar-fill ${idx === 0 ? "wz-bar-red" : "wz-bar-navy"}`}
+                      style={{ width: `${t.pct}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </aside>
     </div>
   );
 }

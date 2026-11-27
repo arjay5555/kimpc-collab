@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { api } from "../services/api";
 import ProfileDropdown from "./ProfileDropdown";
 import SettingsModal from "./SettingsModal";
+import { SidebarToggleButton } from "./SidebarDrawer";
 
 export default function AdminTopbar({
   title = "Administrative Dashboard",
@@ -48,6 +49,7 @@ export default function AdminTopbar({
       title: "System Operational",
       desc: "All KIMPC cooperative administrative services running normally.",
       time: "Just now",
+      link: "/admin/integrations",
       read: false,
     },
     {
@@ -56,6 +58,7 @@ export default function AdminTopbar({
       title: "Security & Compliance",
       desc: "Audit logging is actively monitoring member authentication.",
       time: "10 mins ago",
+      link: "/audit-logs",
       read: false,
     },
   ]);
@@ -133,6 +136,13 @@ export default function AdminTopbar({
   const handleOpenSettings = (tab = "account") => {
     setSettingsInitialTab(tab);
     setSettingsModalOpen(true);
+  };
+
+  const handleNotificationClick = (item) => {
+    const next = notifications.map((n) => (n.id === item.id ? { ...n, read: true } : n));
+    setNotifications(next);
+    setHasUnreadNotifs(next.some((n) => !n.read));
+    setNotifOpen(false);
   };
 
   const handleMarkAllRead = () => {
@@ -250,13 +260,16 @@ export default function AdminTopbar({
     <>
       <header className="wz-topbar">
         {/* Title & Subtitle */}
-        <div>
-          <h1 className="wz-topbar-title">{title}</h1>
-          {subtitle && (
-            <p style={{ margin: "2px 0 0", fontSize: "0.8rem", color: "#64748b" }}>
-              {subtitle}
-            </p>
-          )}
+        <div className="wz-topbar-lead">
+          <SidebarToggleButton />
+          <div>
+            <h1 className="wz-topbar-title">{title}</h1>
+            {subtitle && (
+              <p style={{ margin: "2px 0 0", fontSize: "0.8rem", color: "#64748b" }}>
+                {subtitle}
+              </p>
+            )}
+          </div>
         </div>
 
         {/* Topbar Right Actions */}
@@ -401,15 +414,11 @@ export default function AdminTopbar({
 
                 <div className="wz-topbar-popover-body">
                   {notifications.map((item) => (
-                    <div
+                    <Link
                       key={item.id}
+                      to={item.link || "/audit-logs"}
                       className={`wz-notif-item ${!item.read ? "unread" : ""}`}
-                      onClick={() => {
-                        if (item.link) {
-                          navigate(item.link);
-                          setNotifOpen(false);
-                        }
-                      }}
+                      onClick={() => handleNotificationClick(item)}
                     >
                       <div className={`wz-notif-icon-wrap ${item.type}`}>
                         {item.type === "alert" ? (
@@ -429,7 +438,7 @@ export default function AdminTopbar({
                         <div className="wz-notif-desc">{item.desc}</div>
                         <div className="wz-notif-time">{item.time}</div>
                       </div>
-                    </div>
+                    </Link>
                   ))}
                 </div>
 

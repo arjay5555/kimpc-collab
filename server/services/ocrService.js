@@ -4,6 +4,8 @@ const { getSystemSetting } = require("../models/SystemSetting");
 
 const OCR_SPACE_ENDPOINT = "https://api.ocr.space/parse/image";
 const KIMPC_GCASH_DIGITS = "9264638983"; // 0926 463 8983
+const OCR_UNAVAILABLE_MESSAGE =
+  "Automatic receipt scanning is unavailable right now. Please enter the GCash reference number and amount manually.";
 
 function parseAmountValue(raw) {
   if (!raw) return null;
@@ -165,11 +167,18 @@ async function scanGcashReceipt({ imageDataUrl, imageUrl, expectedAmount = null,
     };
   }
 
+  // Resolve the key from the same chain the admin Integrations page writes to:
+  // SystemSetting "customOcrSpaceApiKey" -> CUSTOM_OCR_SPACE_API_KEY -> DEFAULT_/OCR_SPACE_API_KEY.
   const { key: apiKey } = await getEffectiveOcrSpaceKey();
   if (!apiKey) {
+    console.warn(
+      "[ocrService] OCR.space API key is not configured (set it in Admin > Integrations or OCR_SPACE_API_KEY). Receipt scanning skipped."
+    );
     return {
       ok: false,
-      error: "OCR.space API key is not configured.",
+      unavailable: true,
+      code: "OCR_NOT_CONFIGURED",
+      error: OCR_UNAVAILABLE_MESSAGE,
     };
   }
 
@@ -202,9 +211,21 @@ async function scanGcashReceipt({ imageDataUrl, imageUrl, expectedAmount = null,
     const errMsg = Array.isArray(response.data?.ErrorMessage)
       ? response.data.ErrorMessage.join("; ")
       : response.data?.ErrorMessage || response.data?.error || "Failed to read text from receipt image.";
+    const rawMsg = String(errMsg);
+    // Provider/configuration failures (bad key, quota, auth) are not actionable by managers or members.
+    if (/api\s*key|apikey|unauthori[sz]ed|forbidden|quota|rate\s*limit|subscription/i.test(rawMsg) || response.status === 401 || response.status === 403) {
+      console.warn("[ocrService] OCR.space provider rejected the request:", rawMsg);
+      return {
+        ok: false,
+        unavailable: true,
+        code: "OCR_PROVIDER_UNAVAILABLE",
+        error: OCR_UNAVAILABLE_MESSAGE,
+      };
+    }
     return {
       ok: false,
-      error: String(errMsg),
+      error: "We couldn't read this receipt automatically. Please check the image or enter the reference number and amount manually.",
+      detail: rawMsg,
     };
   }
 
@@ -227,7 +248,56 @@ async function scanGcashReceipt({ imageDataUrl, imageUrl, expectedAmount = null,
   };
 }
 
+/**
+ * Server-side payment verification for approval gating (BUG-031).
+ * Recomputes duplicate-reference and amount-mismatch flags from the stored OCR scan
+ * instead of trusting the client badge or a stale flag saved at scan time.
+ */
+async function assessGcashPaymentRisk(application, { expectedAmount = null } = {}) {
+  const ocr = application?.gcashOcr || {};
+  const referenceNumber = String(ocr.referenceNumber || "").trim();
+  const detectedAmount = ocr.amount !== null && ocr.amount !== undefined && Number.isFinite(Number(ocr.amount))
+    ? Number(ocr.amount)
+    : null;
+  const hasScan = Boolean(referenceNumber || detectedAmount !== null || ocr.rawText);
+  const expNum = Number(expectedAmount);
+  const result = {
+    hasScan,
+    referenceNumber,
+    detectedAmount,
+    expectedAmount: Number.isFinite(expNum) && expNum > 0 ? expNum : null,
+    isDuplicateReference: false,
+    amountMismatch: false,
+    flags: [],
+  };
+  if (!hasScan) return result;
+
+  if (referenceNumber) {
+    try {
+      result.isDuplicateReference = await checkDuplicateReference(referenceNumber, application._id || null);
+    } catch {
+      // If the lookup fails, fall back to the flag recorded at scan time (fail safe, not open)
+      result.isDuplicateReference = Boolean(ocr.isDuplicateReference);
+    }
+  }
+  if (detectedAmount !== null && result.expectedAmount !== null) {
+    result.amountMismatch = Math.abs(detectedAmount - result.expectedAmount) >= 1;
+  }
+
+  if (result.isDuplicateReference) {
+    result.flags.push(`Duplicate GCash reference number ${referenceNumber} is already used by another booking`);
+  }
+  if (result.amountMismatch) {
+    result.flags.push(
+      `Receipt amount PHP ${detectedAmount.toLocaleString()} differs from amount payable PHP ${result.expectedAmount.toLocaleString()}`
+    );
+  }
+  return result;
+}
+
 module.exports = {
+  OCR_UNAVAILABLE_MESSAGE,
+  assessGcashPaymentRisk,
   parseGcashText,
   scanGcashReceipt,
   checkDuplicateReference,

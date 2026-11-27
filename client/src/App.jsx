@@ -5,6 +5,7 @@ import { getDashboardForRole } from "./services/api";
 import ProtectedRoute from "./components/ProtectedRoute";
 import MemberLayout from "./components/MemberLayout";
 import VersionConflictBanner from "./components/VersionConflictBanner";
+import ModalScrollLockWatcher from "./components/ModalScrollLockWatcher";
 
 // Auth
 import Login from "./pages/Auth/Login";
@@ -50,6 +51,7 @@ export default function App() {
   return (
     <>
     <VersionConflictBanner />
+    <ModalScrollLockWatcher />
     <Routes>
       <Route path="/" element={<RootRedirect />} />
       <Route path="/login" element={<Login />} />

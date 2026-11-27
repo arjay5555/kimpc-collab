@@ -253,6 +253,19 @@ async function exchangeCodeAndSave(code, managerId, redirectUri, config) {
     { new: true }
   );
 
+  // Best-effort: record which Google account was connected (primary calendar id is the account email)
+  try {
+    const calendar = getCalendarClient(updatedManager);
+    const { data } = await calendar.calendars.get({ calendarId: "primary" });
+    const googleEmail = String(data?.id || "").trim();
+    if (googleEmail && googleEmail.includes("@")) {
+      await Account.updateOne({ _id: managerId }, { $set: { "googleOAuth.googleEmail": googleEmail } });
+      if (updatedManager.googleOAuth) updatedManager.googleOAuth.googleEmail = googleEmail;
+    }
+  } catch (err) {
+    console.warn("[GoogleCalendar] Could not resolve connected Google account email:", err.message);
+  }
+
   // Setup webhook watch channel
   await watchManagerCalendar(updatedManager);
 
@@ -564,6 +577,7 @@ async function getManagerSyncStatus(manager) {
     connected: isConnected,
     isConnected,
     email: manager.email || "",
+    googleEmail: isConnected ? manager.googleOAuth?.googleEmail || "" : "",
     calendarId: manager.googleOAuth?.calendarId || manager.calendarId || "primary",
     channelId: manager.googleOAuth?.channelId || manager.channelId || null,
     connectedAt: manager.googleOAuth?.connectedAt || null,
@@ -602,6 +616,7 @@ async function disconnectManagerCalendar(managerId) {
         "googleOAuth.resourceId": "",
         "googleOAuth.connectedAt": null,
         "googleOAuth.channelExpiration": null,
+        "googleOAuth.googleEmail": "",
         accessToken: "",
         refreshToken: "",
         channelId: "",

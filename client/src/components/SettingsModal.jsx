@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../services/api";
 import { getStoredTheme, applyTheme } from "../services/theme";
+import { validatePhone, sanitizePhoneInput, PHONE_MAX_LENGTH } from "../utils/phone";
 
 export default function SettingsModal({
   isOpen,
@@ -142,6 +143,11 @@ export default function SettingsModal({
       setProfileFeedback({ message: "Full Name cannot be empty.", isError: true });
       return;
     }
+    const phoneCheck = validatePhone(profileData.phone);
+    if (!phoneCheck.ok) {
+      setProfileFeedback({ message: phoneCheck.error, isError: true });
+      return;
+    }
     setProfileLoading(true);
     setProfileFeedback({ message: "", isError: false });
 
@@ -149,7 +155,7 @@ export default function SettingsModal({
       method: "PATCH",
       body: {
         fullName: profileData.fullName.trim(),
-        phone: profileData.phone.trim(),
+        phone: phoneCheck.value,
       },
     });
 
@@ -157,6 +163,7 @@ export default function SettingsModal({
     if (!res.ok) {
       setProfileFeedback({ message: res.data?.error || "Failed to update profile.", isError: true });
     } else {
+      setProfileData((prev) => ({ ...prev, phone: phoneCheck.value }));
       updateProfile({ fullName: profileData.fullName.trim() });
       setProfileFeedback({ message: "Profile details updated successfully!", isError: false });
       setTimeout(() => setProfileFeedback({ message: "", isError: false }), 4000);
@@ -323,11 +330,13 @@ export default function SettingsModal({
                     <div className="wz-form-group">
                       <label className="wz-form-label">Phone Number</label>
                       <input
-                        type="text"
+                        type="tel"
+                        inputMode="tel"
+                        maxLength={PHONE_MAX_LENGTH}
                         className="wz-form-input"
                         value={profileData.phone}
-                        onChange={(e) => setProfileData({ ...profileData, phone: e.target.value })}
-                        placeholder="+63 9XX XXX XXXX"
+                        onChange={(e) => setProfileData({ ...profileData, phone: sanitizePhoneInput(e.target.value) })}
+                        placeholder="09XXXXXXXXX"
                       />
                     </div>
                     <div className="wz-form-group">

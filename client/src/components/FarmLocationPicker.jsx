@@ -18,21 +18,25 @@ const SATELLITE_ATTRIBUTION = "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Ea
 
 const SATELLITE_LABELS_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}";
 
-function createPinIcon(color, label) {
+// Compact teardrop pin. The text label is shown as a Leaflet tooltip (hover / tap) instead of a
+// permanent badge so the Farm Site and KIMPC Depot labels never pile on top of each other.
+function createPinIcon(color) {
   return L.divIcon({
     className: "kimpc-map-pin-wrapper",
-    html: `
-      <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%);pointer-events:auto;">
-        <div style="background:${color};color:#fff;font-size:10px;font-weight:800;padding:2px 7px;border-radius:999px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.28);margin-bottom:2px;border:1.5px solid #fff;">
-          ${label}
-        </div>
-        <div style="width:14px;height:14px;border-radius:50% 50% 50% 0;background:${color};transform:rotate(-45deg);border:2px solid #fff;box-shadow:0 2px 5px rgba(0,0,0,0.3);"></div>
-      </div>
-    `,
-    iconSize: [24, 34],
-    iconAnchor: [0, 0],
+    html: `<div style="width:18px;height:18px;border-radius:50% 50% 50% 0;background:${color};transform:rotate(-45deg);border:2px solid #fff;box-shadow:0 2px 5px rgba(0,0,0,0.35);"></div>`,
+    iconSize: [18, 18],
+    // Anchor at the pin tip (bottom-left corner of the rotated square, i.e. bottom-centre visually).
+    iconAnchor: [9, 22],
+    tooltipAnchor: [0, -22],
+    popupAnchor: [0, -22],
   });
 }
+
+// Farm pins far from the depot (e.g. another municipality) should not zoom the map out to show
+// both points; focus on the farm instead.
+const FIT_WITH_DEPOT_MAX_METERS = 12000;
+const FARM_FOCUS_ZOOM = 15;
+const MUNICIPALITY_ZOOM = 12;
 
 function isValidCoord(coords) {
   return (
@@ -125,9 +129,11 @@ export default function FarmLocationPicker({
 
     if (isValidCoord(farmPos)) {
       const marker = L.marker([farmPos.lat, farmPos.lng], {
-        icon: createPinIcon("#15803d", "Farm Site"),
+        icon: createPinIcon("#15803d"),
         draggable: !readOnly,
+        zIndexOffset: 500,
       }).addTo(map);
+      marker.bindTooltip("Farm Site", { direction: "top", offset: [0, -2] });
       if (!readOnly) {
         marker.on("dragend", async (ev) => {
           const pos = ev.target.getLatLng();
@@ -144,20 +150,25 @@ export default function FarmLocationPicker({
         opacity: 0.9,
         dashArray: routeInfo.isRoadRoute ? undefined : "6, 6",
       }).addTo(map);
+    }
+
+    if (isValidCoord(farmPos)) {
+      map.invalidateSize();
+      const farmLatLng = L.latLng(farmPos.lat, farmPos.lng);
+      const depotLatLng = isValidCoord(depotPos) ? L.latLng(depotPos.lat, depotPos.lng) : null;
       try {
-        map.fitBounds(routeLayerRef.current.getBounds(), { padding: [28, 28], maxZoom: 15 });
+        if (depotLatLng && farmLatLng.distanceTo(depotLatLng) <= FIT_WITH_DEPOT_MAX_METERS) {
+          // Nearby farm: show farm, depot and the route together.
+          const bounds = routeLayerRef.current
+            ? routeLayerRef.current.getBounds().extend(farmLatLng).extend(depotLatLng)
+            : L.latLngBounds([depotLatLng, farmLatLng]);
+          map.fitBounds(bounds, { padding: [36, 36], maxZoom: FARM_FOCUS_ZOOM });
+        } else {
+          // Distant farm (other municipality): zoom to the selected barangay / pin.
+          map.setView(farmLatLng, FARM_FOCUS_ZOOM - 1);
+        }
       } catch {
-        // Ignore fitBounds if container hidden briefly
-      }
-    } else if (isValidCoord(farmPos)) {
-      const bounds = L.latLngBounds([
-        [depotPos.lat, depotPos.lng],
-        [farmPos.lat, farmPos.lng],
-      ]);
-      try {
-        map.fitBounds(bounds, { padding: [30, 30], maxZoom: 15 });
-      } catch {
-        map.setView([farmPos.lat, farmPos.lng], 14);
+        map.setView(farmLatLng, FARM_FOCUS_ZOOM - 1);
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -334,9 +345,10 @@ export default function FarmLocationPicker({
     }
 
     const depotMarker = L.marker([depot.lat, depot.lng], {
-      icon: createPinIcon("#1d4ed8", "KIMPC Depot"),
+      icon: createPinIcon("#1d4ed8"),
       draggable: false,
     }).addTo(map);
+    depotMarker.bindTooltip("KIMPC Depot", { direction: "top", offset: [0, -2] });
     depotMarker.bindPopup(`<b>${depot.name || "KIMPC Depot"}</b><br/><span style="font-size:11px;color:#64748b;">${depot.address || "Poblacion, Kalilangan"}</span>`);
     depotMarkerRef.current = depotMarker;
 
@@ -351,8 +363,18 @@ export default function FarmLocationPicker({
       map.invalidateSize();
     }, 180);
 
+    // Keep Leaflet in sync when the container is resized (tab switches, modals, responsive layout).
+    let resizeObserver = null;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => {
+        if (mapRef.current) mapRef.current.invalidateSize();
+      });
+      resizeObserver.observe(mapContainerRef.current);
+    }
+
     return () => {
       clearTimeout(resizeTimer);
+      if (resizeObserver) resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
       streetLayerRef.current = null;
@@ -399,6 +421,19 @@ export default function FarmLocationPicker({
     await fetchRouteAndNotify(top.lat, top.lng, q, top.formattedAddress);
   };
 
+  // Pan/zoom to the chosen municipality so the barangay list and map agree before a pin is set.
+  const focusMunicipality = async (code) => {
+    const muniName =
+      code === "101307000" ? "Kalilangan" : municipalities.find((m) => m.code === code)?.name;
+    if (!muniName || !mapRef.current) return;
+    const res = await api(`/geo/geocode?q=${encodeURIComponent(`${muniName}, Bukidnon`)}`);
+    const top = res.ok && Array.isArray(res.data?.results) ? res.data.results[0] : null;
+    if (top && mapRef.current && Number.isFinite(Number(top.lat)) && Number.isFinite(Number(top.lng))) {
+      mapRef.current.invalidateSize();
+      mapRef.current.setView([Number(top.lat), Number(top.lng)], MUNICIPALITY_ZOOM);
+    }
+  };
+
   const handleBarangaySelect = async (brgyName) => {
     setSelectedBarangay(brgyName);
     if (!brgyName) return;
@@ -430,7 +465,7 @@ export default function FarmLocationPicker({
   };
 
   return (
-    <div style={{ display: "grid", gap: "10px" }}>
+    <div style={{ display: "grid", gap: "10px", width: "100%", minWidth: 0 }}>
       {!readOnly && (
         <>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
@@ -439,8 +474,10 @@ export default function FarmLocationPicker({
               <select
                 value={municipalityCode}
                 onChange={(e) => {
-                  setMunicipalityCode(e.target.value);
+                  const code = e.target.value;
+                  setMunicipalityCode(code);
                   setSelectedBarangay("");
+                  focusMunicipality(code);
                 }}
                 style={{ padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "0.85rem", background: "#fff" }}
               >

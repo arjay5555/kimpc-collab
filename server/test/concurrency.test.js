@@ -43,7 +43,7 @@ test("concurrent driver updates with the same version: exactly one 200, one 409,
   const send = (phone) =>
     request(app).put(`/api/drivers/${driver._id}`).set(auth(managerToken)).send({ phone, version: driver.version });
 
-  const responses = await Promise.all([send("111"), send("222")]);
+  const responses = await Promise.all([send("09171111111"), send("09172222222")]);
   const statuses = responses.map((r) => r.status).sort();
   assert.deepEqual(statuses, [200, 409]);
 
@@ -77,18 +77,18 @@ test("concurrent payments on one booking cannot both apply against the same bala
 
 test("stale version returns 409 with the standardized body", async () => {
   const driver = await Driver.create({ name: "Pedro" });
-  await request(app).put(`/api/drivers/${driver._id}`).set(auth(managerToken)).send({ phone: "1", version: 0 }).expect(200);
+  await request(app).put(`/api/drivers/${driver._id}`).set(auth(managerToken)).send({ phone: "09171111111", version: 0 }).expect(200);
 
   const res = await request(app)
     .put(`/api/drivers/${driver._id}`)
     .set(auth(managerToken))
-    .send({ phone: "2", version: 0 })
+    .send({ phone: "09172222222", version: 0 })
     .expect(409);
 
   assert.equal(res.body.error, "VERSION_CONFLICT");
   assert.equal(res.body.message, "This resource was modified by someone else.");
   assert.equal(res.body.currentVersion, 1);
-  assert.equal(res.body.current.phone, "1");
+  assert.equal(res.body.current.phone, "09171111111");
   assert.equal(res.body.current.version, 1);
 });
 
@@ -110,7 +110,7 @@ test("stale version on approve returns 409 VERSION_CONFLICT and leaves the booki
 
 test("update to a nonexistent id returns 404, not 409", async () => {
   const id = new mongoose.Types.ObjectId();
-  await request(app).put(`/api/drivers/${id}`).set(auth(managerToken)).send({ phone: "1", version: 0 }).expect(404);
+  await request(app).put(`/api/drivers/${id}`).set(auth(managerToken)).send({ phone: "09171111111", version: 0 }).expect(404);
   await request(app).post(`/api/applications/${id}/payments`).set(auth(managerToken)).send({ amount: 1, version: 0 }).expect(404);
 });
 

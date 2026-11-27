@@ -1,0 +1,70 @@
+- generic [ref=f7e3]:
+  - banner [ref=f7e5]:
+    - link "KIMPC Logo KIMPC / Machinery Rental" [ref=f7e7] [cursor=pointer]:
+      - /url: /
+      - img "KIMPC Logo" [ref=f7e8]
+      - generic [ref=f7e9]:
+        - generic [ref=f7e10]: KIMPC
+        - generic [ref=f7e11]: /
+        - generic [ref=f7e12]: Machinery Rental
+    - navigation "About KIMPC" [ref=f7e13]:
+      - button "Active Fleet" [ref=f7e14] [cursor=pointer]
+      - button "How It Works" [ref=f7e15] [cursor=pointer]
+      - button "Cooperative Benefits" [ref=f7e16] [cursor=pointer]
+      - button "Contact" [ref=f7e17] [cursor=pointer]
+  - main [ref=f7e18]:
+    - generic [ref=f7e20]:
+      - generic [ref=f7e21]:
+        - heading "Welcome back" [level=1] [ref=f7e22]
+        - paragraph [ref=f7e23]: Sign in to your cooperative machinery rental portal.
+        - generic [ref=f7e24]:
+          - textbox "Cooperative No. ID or Email" [ref=f7e26]
+          - generic [ref=f7e27]:
+            - textbox "Password" [ref=f7e28]
+            - button "Show password" [ref=f7e29] [cursor=pointer]
+          - generic [ref=f7e33]:
+            - generic [ref=f7e34] [cursor=pointer]:
+              - checkbox "Remember me" [ref=f7e35]
+              - generic [ref=f7e36]: Remember me
+            - link "Forgot password?" [ref=f7e37] [cursor=pointer]:
+              - /url: "#forgot"
+          - button "Log In" [ref=f7e38] [cursor=pointer]
+        - generic [ref=f7e40]: or continue with
+        - generic [ref=f7e42]:
+          - button "Sign in with Google" [ref=f7e43] [cursor=pointer]:
+            - generic [ref=f7e49]: Google
+          - button "Sign in with Facebook" [ref=f7e50] [cursor=pointer]:
+            - generic [ref=f7e53]: Facebook
+      - paragraph [ref=f7e54]:
+        - text: First time here?
+        - link "Set up your Member Account" [ref=f7e55] [cursor=pointer]:
+          - /url: "#signup"
+    - complementary [ref=f7e58]:
+      - generic [ref=f7e59]:
+        - generic [ref=f7e60]: Active Fleet This Week
+        - generic [ref=f7e61]:
+          - button "Show slide 1" [ref=f7e62] [cursor=pointer]
+          - button "Show slide 2" [ref=f7e63] [cursor=pointer]
+          - button "Show slide 3" [ref=f7e64] [cursor=pointer]
+          - button "Next slide" [ref=f7e65] [cursor=pointer]: ›
+      - generic [ref=f7e66]:
+        - generic [ref=f7e67]:
+          - generic [ref=f7e68]:
+            - strong [ref=f7e69]: "0"
+            - generic [ref=f7e70]: TotalUnits
+          - generic [ref=f7e71]:
+            - strong [ref=f7e72]: "0"
+            - generic [ref=f7e73]: OperationalReady to book
+          - generic [ref=f7e74]:
+            - strong [ref=f7e75]: "0"
+            - generic [ref=f7e76]: MaintenanceBeing serviced
+          - generic [ref=f7e77]:
+            - strong [ref=f7e78]: "0"
+            - generic [ref=f7e79]: TypesOf machinery
+        - paragraph [ref=f7e80]: Fast, reliable, andshared by ourcommunity.
+      - generic "Contact details" [ref=f7e81]:
+        - generic [ref=f7e82]: Contact us
+        - link "Poblacion, Kalilangan, Bukidnon" [ref=f7e83] [cursor=pointer]:
+          - /url: https://www.google.com/maps/search/?api=1&query=Poblacion%2C%20Kalilangan%2C%20Bukidnon
+  - contentinfo [ref=f7e90]:
+    - paragraph [ref=f7e91]: © 2026 KIMPC Cooperative Machinery Rental • All rights reserved

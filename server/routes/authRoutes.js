@@ -32,8 +32,9 @@ const {
 
 const router = express.Router();
 
-// Helper to calculate sequential Cooperative ID
-async function nextCooperativeId() {
+// Helper to calculate sequential Cooperative ID.
+// `skip` moves past IDs that were taken concurrently (used by the register retry loop).
+async function nextCooperativeId(skip = 0) {
   const year = String(new Date().getFullYear()).slice(-2);
   const prefix = `M${year}`;
   const regex = new RegExp(`^${prefix}(\\d{4})$`, "i");
@@ -42,7 +43,7 @@ async function nextCooperativeId() {
     const seq = parseInt(String(a.cooperativeId || "").slice(3), 10);
     return isNaN(seq) ? max : Math.max(max, seq);
   }, 0);
-  return `${prefix}${String(highest + 1).padStart(4, "0")}`;
+  return `${prefix}${String(highest + 1 + Math.max(0, Number(skip) || 0)).padStart(4, "0")}`;
 }
 
 // ---------- Registration & Verification ----------
@@ -65,7 +66,8 @@ router.post("/register", async (req, res) => {
 
   const email = cleanEmail(req.body.email);
   const password = String(req.body.password ?? "");
-  let coopId = clean(req.body.cooperativeId);
+  // NOTE: req.body.cooperativeId is intentionally ignored. The Cooperative No. ID (Member ID)
+  // is always generated server-side so members cannot pick, guess, or collide with existing IDs.
   const username = clean(req.body.username).toLowerCase();
   const phone = clean(req.body.phone);
   const address = clean(req.body.address);
@@ -98,51 +100,76 @@ router.post("/register", async (req, res) => {
   if (await Account.exists({ email })) return fail(res, 409, "An account already exists for this email address.");
   if (await Account.exists({ username })) return fail(res, 409, "This username is already taken.");
 
-  const coopIdFormat = /^M\d{2}\d{4}$/i;
-  if (coopId) {
-    coopId = coopId.trim().toUpperCase();
-    if (!coopIdFormat.test(coopId)) {
-      return fail(res, 400, "Cooperative No ID must follow the format M(Year)(Sequence), for example M260001.");
+  try {
+    if (await Account.exists({ email })) {
+      return fail(res, 409, "An account already exists for this email address. Please sign in or use Forgot Password.");
     }
-    const coopIdExists = await Account.exists({
-      cooperativeId: { $regex: new RegExp(`^${coopId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") },
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    let account = null;
+    let coopId = "";
+    const MAX_ID_ATTEMPTS = 6;
+
+    for (let attempt = 0; attempt < MAX_ID_ATTEMPTS && !account; attempt++) {
+      // Concurrent registrations can compute the same "next" ID; the unique index rejects the
+      // loser, so step past the collision and retry with the following sequence number.
+      coopId = await nextCooperativeId(attempt);
+      try {
+        account = await Account.create({
+          firstName: firstName || "",
+          middleName: middleName || "",
+          lastName: lastName || "",
+          fullName,
+          email,
+          username,
+          phone: phoneCompact,
+          address,
+          termsAcceptedAt: new Date(),
+          passwordHash,
+          role: "member",
+          cooperativeId: coopId,
+          emailVerified: false,
+          verificationStatus: "pending",
+        });
+      } catch (createErr) {
+        if (createErr && createErr.code === 11000) {
+          const dupField = Object.keys(createErr.keyPattern || createErr.keyValue || {})[0] || "";
+          if (dupField === "email") {
+            return fail(res, 409, "An account already exists for this email address. Please sign in or use Forgot Password.");
+          }
+          if (dupField === "username") {
+            return fail(res, 409, "This username is already taken.");
+          }
+          if (dupField === "cooperativeId") continue;
+        }
+        throw createErr;
+      }
+    }
+
+    if (!account) {
+      return fail(res, 503, "We could not assign a Cooperative No. ID right now. Please try again in a moment.");
+    }
+
+    await logAudit({
+      action: "USER_REGISTERED",
+      actorEmail: email,
+      actorRole: "member",
+      targetEmail: email,
+      targetName: fullName,
+      targetRole: "member",
+      details: `New member account created with ID ${coopId}`,
+      req,
     });
-    if (coopIdExists) {
-      return fail(res, 409, "This Cooperative No ID is already registered.");
+
+    return res.status(201).json(account);
+  } catch (err) {
+    console.error("[Register] Failed to create member account:", err);
+    if (err && err.name === "ValidationError") {
+      const details = Object.values(err.errors || {}).map((e) => e.message).join(", ");
+      return fail(res, 400, details || "Some registration details are invalid.");
     }
-  } else {
-    coopId = await nextCooperativeId();
+    return fail(res, 500, "We could not create your account because of a server problem. Please try again in a moment.");
   }
-
-  const account = await Account.create({
-    firstName: firstName || "",
-    middleName: middleName || "",
-    lastName: lastName || "",
-    fullName,
-    email,
-    username,
-    phone: phoneCompact,
-    address,
-    termsAcceptedAt: new Date(),
-    passwordHash: await bcrypt.hash(password, 10),
-    role: "member",
-    cooperativeId: coopId,
-    emailVerified: false,
-    verificationStatus: "pending",
-  });
-
-  await logAudit({
-    action: "USER_REGISTERED",
-    actorEmail: email,
-    actorRole: "member",
-    targetEmail: email,
-    targetName: fullName,
-    targetRole: "member",
-    details: `New member account created with ID ${coopId}`,
-    req,
-  });
-
-  res.status(201).json(account);
 });
 
 router.post("/verify", async (req, res) => {
@@ -604,9 +631,35 @@ router.post("/admin/settings/google-calendar", requireAdmin, async (req, res) =>
 
 // ---------- Core Login & Password Recovery ----------
 
+// Server-side reCAPTCHA gate for password sign-in. When reCAPTCHA is enabled, a request without a
+// real token is rejected regardless of what the client does. The development shortcut tokens
+// ("test"/"bypass") are only honoured when explicitly opted in via RECAPTCHA_ALLOW_TEST_TOKENS=true,
+// so a browser cannot skip verification simply by sending a magic string.
+const RECAPTCHA_TEST_TOKENS = new Set(["test", "bypass"]);
+async function verifyLoginRecaptcha(rawToken) {
+  const token = typeof rawToken === "string" ? rawToken.trim() : "";
+  if (process.env.RECAPTCHA_ENABLED === "false") return { ok: true };
+  const enabled = await getSystemSetting("recaptchaEnabled", true);
+  if (enabled === false) return { ok: true };
+  if (!token) {
+    return { ok: false, error: "Please complete the 'I'm not a robot' reCAPTCHA verification before signing in." };
+  }
+  if (RECAPTCHA_TEST_TOKENS.has(token)) {
+    const allowTest = process.env.NODE_ENV !== "production" && process.env.RECAPTCHA_ALLOW_TEST_TOKENS === "true";
+    if (!allowTest) {
+      return { ok: false, error: "reCAPTCHA verification failed. Please check the 'I'm not a robot' box." };
+    }
+    return { ok: true };
+  }
+  const isHuman = await verifyRecaptcha(token);
+  return isHuman
+    ? { ok: true }
+    : { ok: false, error: "reCAPTCHA verification failed or expired. Please check the 'I'm not a robot' box again." };
+}
+
 router.post("/login", async (req, res) => {
-  const isHuman = await verifyRecaptcha(req.body.recaptchaToken);
-  if (!isHuman) return fail(res, 400, "reCAPTCHA verification failed. Please check the 'I'm not a robot' box.");
+  const captcha = await verifyLoginRecaptcha(req.body.recaptchaToken);
+  if (!captcha.ok) return fail(res, 400, captcha.error);
 
   const identifier = clean(req.body.email || req.body.identifier);
   const password = String(req.body.password ?? "");
@@ -817,7 +870,7 @@ setInterval(() => {
 }, 10 * 60 * 1000).unref();
 
 const FORGOT_GENERIC_MESSAGE =
-  "If an eligible account exists for this Cooperative No. ID or email, we’ll send a password reset link to the registered email address.";
+  "If an account exists for that Cooperative No. ID or email, password reset instructions have been sent to its registered email address.";
 
 /**
  * POST /api/auth/forgot-password & /api/forgot-password
@@ -950,7 +1003,7 @@ router.post(
     if (elapsed < MIN_DELAY_MS) {
       await new Promise((resolve) => setTimeout(resolve, MIN_DELAY_MS - elapsed));
     }
-    return fail(res, 500, "Could not process password reset request at this time.");
+    return fail(res, 500, "We couldn't process your password reset request because of a server problem. Please try again in a few minutes.");
   }
 });
 
@@ -1442,7 +1495,7 @@ router.post("/auth/change-password", authenticate, async (req, res) => {
 
     const match = await bcrypt.compare(currentPassword, account.passwordHash);
     if (!match) {
-      return fail(res, 401, "Current password is incorrect.");
+      return fail(res, 400, "Current password is incorrect.");
     }
 
     account.passwordHash = await bcrypt.hash(newPassword, 10);
@@ -1473,7 +1526,11 @@ router.patch("/auth/profile", authenticate, async (req, res) => {
     if (!account) return fail(res, 404, "Account not found.");
 
     if (req.body.fullName) account.fullName = clean(req.body.fullName);
-    if (req.body.phone !== undefined) account.phone = clean(req.body.phone);
+    if (req.body.phone !== undefined) {
+      const phoneCheck = require("../utils/phone").validatePhone(req.body.phone);
+      if (!phoneCheck.ok) return fail(res, 400, phoneCheck.error);
+      account.phone = phoneCheck.value;
+    }
     if (req.body.address !== undefined) account.address = clean(req.body.address);
     if (req.body.city !== undefined) account.city = clean(req.body.city);
 

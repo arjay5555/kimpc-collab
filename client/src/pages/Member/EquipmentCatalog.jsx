@@ -5,6 +5,7 @@ import { api, getCachedApiData } from "../../services/api";
 import MemberTopbar from "../../components/MemberTopbar";
 import FarmLocationPicker from "../../components/FarmLocationPicker";
 import GcashOcrBadge from "../../components/GcashOcrBadge";
+import { validateBookingDates, addDaysKey, MAX_RENTAL_DAYS, MAX_BOOKING_LEAD_DAYS } from "../../utils/bookingDateRules";
 
 const EMPTY_BOOKING = {
   start: "",
@@ -537,7 +538,12 @@ export default function EquipmentCatalog() {
   const isStartBooked = isDateKeyBooked(booking.start, blockedRanges);
   const isEndBooked = isDateKeyBooked(booking.end, blockedRanges);
   const isRangeBlocked = hasBookedDatesInRange(booking.start, booking.end, blockedRanges);
+  // BUG-017: past start, end < start, max duration and max lead time (same rules as the server).
+  const bookingRuleError = validateBookingDates(booking.start, booking.end, { todayKey: minDate });
+  const maxStartDate = addDaysKey(minDate, MAX_BOOKING_LEAD_DAYS);
+  const maxEndDate = booking.start ? addDaysKey(booking.start, MAX_RENTAL_DAYS - 1) : addDaysKey(maxStartDate, MAX_RENTAL_DAYS - 1);
   const isDatesInvalid = Boolean(
+    bookingRuleError ||
     !booking.start ||
     !booking.end ||
     booking.end < booking.start ||
@@ -603,6 +609,10 @@ export default function EquipmentCatalog() {
     }
     if (!booking.location || !booking.location.trim()) {
       setFeedback("Please enter the farm location or address for machinery dispatch.");
+      return;
+    }
+    if (bookingRuleError) {
+      setFeedback(bookingRuleError);
       return;
     }
     if (isDatesInvalid) {
@@ -786,12 +796,22 @@ export default function EquipmentCatalog() {
                 Specifications
               </h2>
               <dl className="member-detail-list">
-                <div><dt>Pricing Unit</dt><dd><strong>Per Hectare</strong></dd></div>
-                <div><dt>Category</dt><dd>{unit.category || "—"}</dd></div>
-                <div><dt>Model</dt><dd>{unit.model || "—"}</dd></div>
-                <div><dt>Horsepower</dt><dd>{unit.horsepower ? `${unit.horsepower} HP` : "—"}</dd></div>
-                <div><dt>Capacity</dt><dd>{unit.capacity || "—"}</dd></div>
-                <div><dt>Fuel Type</dt><dd>{unit.fuelType || "—"}</dd></div>
+                {[
+                  ["Pricing Unit", unit.pricingUnit || "Per Hectare", true],
+                  ["Category", unit.category],
+                  ["Brand", unit.brand],
+                  ["Model", unit.model],
+                  ["Model Year", unit.modelYear],
+                  ["Horsepower", Number(unit.horsepower) > 0 ? `${unit.horsepower} HP` : ""],
+                  ["Capacity", unit.capacity],
+                  ["Fuel Type", unit.fuelType],
+                  ["Attachments", Array.isArray(unit.attachments) ? unit.attachments.filter(Boolean).join(", ") : unit.attachments],
+                ]
+                  // Hide spec rows the manager never filled in instead of showing a wall of dashes.
+                  .filter(([, value]) => value !== null && value !== undefined && String(value).trim() !== "")
+                  .map(([label, value, strong]) => (
+                    <div key={label}><dt>{label}</dt><dd>{strong ? <strong>{value}</strong> : value}</dd></div>
+                  ))}
               </dl>
             </div>
 
@@ -1052,6 +1072,7 @@ export default function EquipmentCatalog() {
                             required
                             type="date"
                             min={minDate}
+                            max={maxStartDate}
                             value={booking.start}
                             onChange={(e) => handleStartDateChange(e.target.value)}
                           />
@@ -1072,6 +1093,7 @@ export default function EquipmentCatalog() {
                             required
                             type="date"
                             min={booking.start || minDate}
+                            max={maxEndDate}
                             value={booking.end}
                             onChange={(e) => handleEndDateChange(e.target.value)}
                           />
@@ -1097,6 +1119,12 @@ export default function EquipmentCatalog() {
                       <div className="mb-book-status-pill is-warn">
                         <AlertCircleIcon size={14} />
                         <span>{dateError}</span>
+                      </div>
+                    )}
+                    {!dateError && bookingRuleError && (
+                      <div className="mb-book-status-pill is-warn" role="alert">
+                        <AlertCircleIcon size={14} />
+                        <span>{bookingRuleError}</span>
                       </div>
                     )}
                   </div>
@@ -1277,7 +1305,7 @@ export default function EquipmentCatalog() {
                     {submitting
                       ? "Submitting…"
                       : isDatesInvalid
-                      ? "Select Dates"
+                      ? (bookingRuleError ? "Adjust Dates" : "Select Dates")
                       : paymentMethod === "GCash" && !gcashProof
                       ? "Attach GCash Receipt"
                       : `Confirm Booking · ${formatPrice(estimatedCost)}`}

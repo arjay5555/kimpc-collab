@@ -1,0 +1,86 @@
+- generic [ref=f14e3]:
+  - complementary [ref=f14e4]:
+    - link "KIMPC Logo KIMPC Member Portal" [ref=f14e5] [cursor=pointer]:
+      - /url: /member
+      - img "KIMPC Logo" [ref=f14e6]
+      - generic [ref=f14e7]:
+        - generic [ref=f14e8]: KIMPC
+        - generic [ref=f14e9]: Member Portal
+    - navigation [ref=f14e10]:
+      - link "Dashboard" [ref=f14e11] [cursor=pointer]:
+        - /url: /member
+      - link "Browse Machinery" [ref=f14e18] [cursor=pointer]:
+        - /url: /member/book
+      - link "My Bookings" [ref=f14e26] [cursor=pointer]:
+        - /url: /applications
+      - link "Payments" [ref=f14e32] [cursor=pointer]:
+        - /url: /member/payments
+      - link "Settings" [ref=f14e36] [cursor=pointer]:
+        - /url: /member/settings
+  - main [ref=f14e41]:
+    - generic [ref=f14e42]:
+      - generic [ref=f14e43]:
+        - heading "Dashboard" [level=1] [ref=f14e45]
+        - generic [ref=f14e46]:
+          - button "Notifications" [ref=f14e48] [cursor=pointer]
+          - generic [ref=f14e52]:
+            - button "Settings" [ref=f14e53] [cursor=pointer]
+            - generic "Click to view your profile and settings" [ref=f14e58] [cursor=pointer]:
+              - generic [ref=f14e59]: M
+              - generic [ref=f14e60]:
+                - generic [ref=f14e61]: Member
+                - generic [ref=f14e62]: Member
+      - generic [ref=f14e65]:
+        - generic [ref=f14e71]:
+          - generic [ref=f14e72]: Pending
+          - generic [ref=f14e73]: ...
+        - generic [ref=f14e82]:
+          - generic [ref=f14e83]: Active Booking
+          - generic [ref=f14e84]: ...
+        - generic [ref=f14e90]:
+          - generic [ref=f14e91]: Completed
+          - generic [ref=f14e92]: ...
+        - generic [ref=f14e97]:
+          - generic [ref=f14e98]: Balance
+          - generic [ref=f14e99]: ...
+      - generic [ref=f14e100]:
+        - generic [ref=f14e101]:
+          - heading "Your Next Rental" [level=3] [ref=f14e110]
+          - link "View Booking" [ref=f14e114] [cursor=pointer]:
+            - /url: /applications
+        - generic [ref=f14e115]:
+          - generic [ref=f14e116]:
+            - generic [ref=f14e117]:
+              - heading "Payment Reminder" [level=3] [ref=f14e121]
+              - generic [ref=f14e122]: Paid in Full
+            - generic [ref=f14e123]:
+              - generic [ref=f14e124]:
+                - generic [ref=f14e125]: Booking
+                - generic [ref=f14e126]: BK-1042
+              - generic [ref=f14e127]:
+                - generic [ref=f14e128]: Total charge
+                - generic [ref=f14e129]: ₱0
+              - generic [ref=f14e130]:
+                - generic [ref=f14e131]: Paid
+                - generic [ref=f14e132]: ₱0
+              - generic [ref=f14e133]:
+                - generic [ref=f14e134]: Balance
+                - generic [ref=f14e135]: ₱0
+          - link "View Payments" [ref=f14e137] [cursor=pointer]:
+            - /url: /member/payments
+        - generic [ref=f14e138]:
+          - generic [ref=f14e139]:
+            - generic [ref=f14e140]:
+              - heading "Pending Requests" [level=3] [ref=f14e146]
+              - link "View All →" [ref=f14e147] [cursor=pointer]:
+                - /url: /applications
+            - generic [ref=f14e148]: No pending requests at this time. All requests are cleared.
+          - generic [ref=f14e149]: Requests require manager approval.
+        - generic [ref=f14e150]:
+          - generic [ref=f14e151]:
+            - heading "Recent Notifications" [level=3] [ref=f14e156]
+            - generic [ref=f14e163]:
+              - generic [ref=f14e164]: Welcome to KIMPC Machinery Portal
+              - generic [ref=f14e165]: System ready • Just now
+          - link "View All Notifications →" [ref=f14e167] [cursor=pointer]:
+            - /url: /member/notifications

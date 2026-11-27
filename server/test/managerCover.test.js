@@ -57,7 +57,7 @@ test("edit access: forces re-login, allows reads and writes, stored role stays m
 
   const token = await freshToken();
   assert.equal((await as(token).get("/api/drivers")).status, 200);
-  assert.equal((await as(token).post("/api/drivers", { name: "Juan", phone: "1" })).status, 201);
+  assert.equal((await as(token).post("/api/drivers", { name: "Juan", phone: "09171111111" })).status, 201);
   assert.equal((await Account.findById(member._id)).role, "member");
 
   const revoke = await request(app)
@@ -71,7 +71,7 @@ test("view-only access allows reads but blocks writes; ungranted features stay c
   await assignCover({ drivers: "view" });
   const token = await freshToken();
   assert.equal((await as(token).get("/api/drivers")).status, 200);
-  assert.equal((await as(token).post("/api/drivers", { name: "Juan", phone: "1" })).status, 403);
+  assert.equal((await as(token).post("/api/drivers", { name: "Juan", phone: "09171111111" })).status, 403);
   assert.equal((await as(token).get("/api/manager/reports/preview")).status, 403);
 });
 

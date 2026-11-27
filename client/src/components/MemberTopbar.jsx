@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { api } from "../services/api";
 import ProfileDropdown from "./ProfileDropdown";
 import SettingsModal from "./SettingsModal";
+import { SidebarToggleButton } from "./SidebarDrawer";
 
 export default function MemberTopbar({
   title = "Member Dashboard",
@@ -164,6 +165,13 @@ export default function MemberTopbar({
     setSettingsModalOpen(true);
   };
 
+  const handleNotificationClick = (item) => {
+    const next = notifications.map((n) => (n.id === item.id ? { ...n, read: true } : n));
+    setNotifications(next);
+    setHasUnreadNotifs(next.some((n) => !n.read));
+    setNotifOpen(false);
+  };
+
   const handleMarkAllRead = () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
     setHasUnreadNotifs(false);
@@ -173,13 +181,16 @@ export default function MemberTopbar({
     <>
       <header className="wz-topbar">
         {/* Title */}
-        <div>
-          <h1 className="wz-topbar-title">{title}</h1>
-          {subtitle && (
-            <p style={{ margin: "2px 0 0", fontSize: "0.8rem", color: "#64748b" }}>
-              {subtitle}
-            </p>
-          )}
+        <div className="wz-topbar-lead">
+          <SidebarToggleButton />
+          <div>
+            <h1 className="wz-topbar-title">{title}</h1>
+            {subtitle && (
+              <p style={{ margin: "2px 0 0", fontSize: "0.8rem", color: "#64748b" }}>
+                {subtitle}
+              </p>
+            )}
+          </div>
         </div>
 
         {/* Topbar Actions */}
@@ -329,8 +340,7 @@ export default function MemberTopbar({
                       to={item.link || "/applications"}
                       key={item.id}
                       className={`wz-notif-item ${!item.read ? "unread" : ""}`}
-                      onClick={() => setNotifOpen(false)}
-                      style={{ textDecoration: "none", color: "inherit", display: "flex" }}
+                      onClick={() => handleNotificationClick(item)}
                     >
                       <div className={`wz-notif-icon-wrap ${item.type}`}>
                         {item.type === "alert" ? (

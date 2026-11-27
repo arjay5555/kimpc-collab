@@ -40,11 +40,25 @@ async function createMachinery(req, res) {
   const unitId = clean(body.unitId);
   const name = clean(body.name);
   if (!unitId || !name) return res.status(400).json({ error: "unitId and name are required." });
+  for (const field of ["ratePerDay", "ratePerHour"]) {
+    if (body[field] === undefined) continue;
+    const rate = Number(body[field]);
+    if (body[field] === null || body[field] === "" || !Number.isFinite(rate) || rate <= 0) {
+      return res.status(400).json({ error: `${field} must be a number greater than zero.` });
+    }
+  }
 
   const unit = new MachineryUnit({
     unitId,
     name,
     category: clean(body.category) || "Tractor",
+    brand: clean(body.brand),
+    model: clean(body.model),
+    horsepower:
+      body.horsepower === undefined || body.horsepower === null || body.horsepower === ""
+        ? null
+        : Number(body.horsepower),
+    capacity: clean(body.capacity),
     imageUrl: clean(body.imageUrl),
     assignedDriver: clean(body.assignedDriver) || "Unassigned",
     driverPhone: clean(body.driverPhone),
@@ -96,6 +110,10 @@ async function updateMachineryPricing(req, res) {
   for (const field of providedFields) {
     const parsed = parseNonNegativeNumber(req.body[field], field);
     if (parsed.error) return res.status(400).json({ error: parsed.error });
+    // Rental rates must be strictly positive; deposit / late fee may legitimately be zero.
+    if ((field === "ratePerDay" || field === "ratePerHour") && !(parsed.value > 0)) {
+      return res.status(400).json({ error: `${field} must be greater than zero.` });
+    }
     previous[field] = unit[field];
     unit[field] = parsed.value;
   }
