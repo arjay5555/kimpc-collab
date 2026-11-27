@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { api, getCachedApiData } from "../../services/api";
 import { useAuth } from "../../context/AuthContext";
 import { computePaymentSummary } from "../../utils/paymentSummary";
@@ -7,6 +7,24 @@ import ManagerSearchBar from "../../components/ManagerSearchBar";
 import ManagerTopbar from "../../components/ManagerTopbar";
 import GcashOcrBadge from "../../components/GcashOcrBadge";
 import "../../styles/admin-kimpc.css";
+
+const PAYMENT_STATUS_FILTER_OPTIONS = [
+  { value: "All", label: "All Payment Statuses" },
+  { value: "Unpaid", label: "Unpaid" },
+  { value: "Partially Paid", label: "Partially Paid" },
+  { value: "Paid", label: "Paid" },
+  { value: "Refund Pending", label: "Refund Pending" },
+  { value: "Partially Refunded", label: "Partially Refunded" },
+  { value: "Fully Refunded", label: "Fully Refunded" },
+  { value: "No Balance", label: "No Balance (Closed)" },
+  { value: "Needs Review", label: "Flagged Payments" },
+];
+
+const PERIOD_FILTER_OPTIONS = [
+  { value: "All Time", label: "All Time" },
+  { value: "This Month", label: "This Month" },
+  { value: "Last Month", label: "Last Month" },
+];
 
 function getDaysCount(startDate, endDate) {
   if (!startDate || !endDate) return 1;
@@ -123,6 +141,8 @@ export default function Payments() {
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [paymentFormError, setPaymentFormError] = useState("");
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
+  // Synchronous lock: state updates are async, so rapid double-clicks could pass the state guard.
+  const paymentSubmitLockRef = useRef(false);
   const [paymentRequestKey, setPaymentRequestKey] = useState("");
   const [paymentForm, setPaymentForm] = useState({
     bookingId: "",
@@ -429,10 +449,12 @@ export default function Payments() {
 
   // Open Record Payment / Refund modal
   const openRecordPaymentModal = (targetBooking = null, initialType = null) => {
+    // Only preselect when the manager launched the modal from a specific booking row;
+    // otherwise the booking must be chosen explicitly (BUG-003).
     const picked =
       targetBooking && (targetBooking.canRecordPayment || targetBooking.canRecordRefund)
         ? targetBooking
-        : activePayableBookings[0] || closedPayableBookings[0] || refundableBookings[0] || null;
+        : null;
 
     let defaultType = initialType;
     if (!defaultType) {
@@ -458,20 +480,14 @@ export default function Payments() {
     setPaymentForm({
       bookingId: picked ? picked.id : "",
       rawId: picked?.rawId || "",
-      amount: isRefundMode
-        ? refundMax > 0
-          ? String(refundMax)
-          : ""
-        : picked && picked.balanceDue > 0
-        ? String(picked.balanceDue)
-        : "",
+      // Amount & reference must be entered/verified by the manager; balance is shown as a hint.
+      amount: isRefundMode && refundMax > 0 ? String(refundMax) : "",
       paymentType: defaultType,
       linkedPaymentId: firstRefundable?.entryId || "",
       paymentMethod: isRefundMode
         ? firstRefundable?.entry?.paymentMethod || picked?.paymentMethod || "Cash"
         : picked?.paymentMethod || "Cash",
-      referenceNumber:
-        !isRefundMode && picked?.gcashOcr?.referenceNumber ? picked.gcashOcr.referenceNumber : "",
+      referenceNumber: "",
       dateReceived: toLocalDateTimeInputValue(),
       receiptNo: generateNextOrNo(picked),
       notes:
@@ -511,20 +527,14 @@ export default function Payments() {
         ...prev,
         bookingId: selected ? selected.id : "",
         rawId: selected?.rawId || "",
-        amount: isRefundMode
-          ? refundMax > 0
-            ? String(refundMax)
-            : ""
-          : selected && selected.balanceDue > 0
-          ? String(selected.balanceDue)
-          : "",
+        // Do not silently prefill the amount/reference as final values (BUG-003).
+        amount: isRefundMode && refundMax > 0 ? String(refundMax) : "",
         paymentType: nextPaymentType,
         linkedPaymentId: firstRefundable?.entryId || "",
         paymentMethod: isRefundMode
           ? firstRefundable?.entry?.paymentMethod || selected?.paymentMethod || "Cash"
           : selected?.paymentMethod || "Cash",
-        referenceNumber:
-          !isRefundMode && selected?.gcashOcr?.referenceNumber ? selected.gcashOcr.referenceNumber : "",
+        referenceNumber: "",
         receiptNo: generateNextOrNo(selected),
         notes:
           isRefundMode && selected?.cancellationReason
@@ -546,7 +556,7 @@ export default function Payments() {
     const currentValid =
       selectedBookingForPayment &&
       candidateList.some((b) => b.id === selectedBookingForPayment.id);
-    const target = currentValid ? selectedBookingForPayment : candidateList[0] || null;
+    const target = currentValid ? selectedBookingForPayment : null;
 
     const entryOptions = isRefund ? getRefundableEntryOptions(target) : [];
     const firstRefundable = entryOptions.find((o) => o.remainingOnEntry > 0) || entryOptions[0];
@@ -562,13 +572,8 @@ export default function Payments() {
       rawId: target?.rawId || "",
       paymentType: nextType,
       linkedPaymentId: isRefund ? firstRefundable?.entryId || "" : "",
-      amount: isRefund
-        ? refundMax > 0
-          ? String(refundMax)
-          : ""
-        : target && target.balanceDue > 0
-        ? String(target.balanceDue)
-        : "",
+      amount: isRefund && refundMax > 0 ? String(refundMax) : "",
+      referenceNumber: "",
       paymentMethod: isRefund
         ? firstRefundable?.entry?.paymentMethod || target?.paymentMethod || "Cash"
         : target?.paymentMethod || prev.paymentMethod,
@@ -597,7 +602,27 @@ export default function Payments() {
   // Submit new payment or refund transaction from Record Payment modal (idempotent + validated)
   const handleSavePayment = async (e) => {
     e.preventDefault();
-    if (isSubmittingPayment) return;
+    if (isSubmittingPayment || paymentSubmitLockRef.current) return;
+    paymentSubmitLockRef.current = true;
+    try {
+      await submitPaymentForm();
+    } finally {
+      paymentSubmitLockRef.current = false;
+    }
+  };
+
+  // Returns the booking id that already holds an active payment/refund with this reference number.
+  const findDuplicateReferenceOwner = (reference, kind) => {
+    const needle = String(reference || "").trim().toLowerCase();
+    if (!needle) return null;
+    for (const b of allBookings) {
+      const list = kind === "refund" ? b.refunds : b.paymentHistory.filter((p) => !p.isVoided);
+      if (list.some((p) => String(p.referenceNumber || "").trim().toLowerCase() === needle)) return b.id;
+    }
+    return null;
+  };
+
+  const submitPaymentForm = async () => {
     setPaymentFormError("");
 
     const target = selectedBookingForPayment;
@@ -680,6 +705,21 @@ export default function Payments() {
       setPaymentFormError(`Please enter a ${paymentForm.paymentMethod} reference number.`);
       return;
     }
+    const dupRefOwner = findDuplicateReferenceOwner(paymentForm.referenceNumber, "payment");
+    if (dupRefOwner) {
+      setPaymentFormError(
+        `Reference number "${paymentForm.referenceNumber.trim()}" is already recorded on booking ${dupRefOwner}. Verify the reference before saving.`
+      );
+      return;
+    }
+    const orNo = paymentForm.receiptNo.trim().toLowerCase();
+    if (
+      orNo &&
+      target.paymentHistory.some((p) => !p.isVoided && String(p.receiptNo || "").trim().toLowerCase() === orNo)
+    ) {
+      setPaymentFormError(`OR number "${paymentForm.receiptNo.trim()}" is already used on this booking.`);
+      return;
+    }
 
     setIsSubmittingPayment(true);
     try {
@@ -699,6 +739,20 @@ export default function Payments() {
 
       if (!res.ok) {
         setPaymentFormError(res.data?.error || "Could not record payment transaction.");
+        // Balance/history may have changed server-side; refresh so the form reflects reality.
+        if (res.status === 409 || res.status === 400) {
+          api("/applications", { skipCache: true })
+            .then((fresh) => {
+              if (fresh.ok && Array.isArray(fresh.data)) setLiveApplications(fresh.data);
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      if (res.data?.deduplicated) {
+        if (res.data?.application) replaceApplicationInState(res.data.application);
+        setIsPaymentModalOpen(false);
+        showBanner("This payment was already recorded — duplicate submission ignored.");
         return;
       }
 
@@ -1023,38 +1077,6 @@ export default function Payments() {
                 searchQuery={searchQuery}
                 onSearchChange={setSearchQuery}
                 placeholder="Search booking ID, member, machinery, OR / ref no"
-                filters={[
-                  {
-                    id: "status",
-                    label: "Payment Status",
-                    value: statusFilter,
-                    defaultValue: "All",
-                    onChange: setStatusFilter,
-                    options: [
-                      { value: "All", label: "All Payment Statuses" },
-                      { value: "Unpaid", label: "Unpaid" },
-                      { value: "Partially Paid", label: "Partially Paid" },
-                      { value: "Paid", label: "Paid" },
-                      { value: "Refund Pending", label: "Refund Pending" },
-                      { value: "Partially Refunded", label: "Partially Refunded" },
-                      { value: "Fully Refunded", label: "Fully Refunded" },
-                      { value: "No Balance", label: "No Balance (Closed)" },
-                      { value: "Needs Review", label: "Flagged Payments" },
-                    ],
-                  },
-                  {
-                    id: "dateRange",
-                    label: "Period",
-                    value: dateRangeFilter,
-                    defaultValue: "All Time",
-                    onChange: setDateRangeFilter,
-                    options: [
-                      { value: "All Time", label: "All Time" },
-                      { value: "This Month", label: "This Month" },
-                      { value: "Last Month", label: "Last Month" },
-                    ],
-                  },
-                ]}
                 sort={{
                   value: sortBy,
                   defaultValue: "date_desc",
@@ -1069,6 +1091,48 @@ export default function Payments() {
                   ],
                 }}
               />
+
+              {/* BUG-025: inline filter selects beside the search bar (wraps on small screens) */}
+              <div className="wz-pay-inline-filters">
+                <label className="wz-pay-inline-filter">
+                  <span className="wz-pay-inline-filter-label">Payment Status</span>
+                  <select
+                    className="wz-pay-inline-filter-select"
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    aria-label="Filter by payment status"
+                  >
+                    {PAYMENT_STATUS_FILTER_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="wz-pay-inline-filter">
+                  <span className="wz-pay-inline-filter-label">Period</span>
+                  <select
+                    className="wz-pay-inline-filter-select"
+                    value={dateRangeFilter}
+                    onChange={(e) => setDateRangeFilter(e.target.value)}
+                    aria-label="Filter by period"
+                  >
+                    {PERIOD_FILTER_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+                {(statusFilter !== "All" || dateRangeFilter !== "All Time") && (
+                  <button
+                    type="button"
+                    className="wz-pay-inline-filter-reset"
+                    onClick={() => {
+                      setStatusFilter("All");
+                      setDateRangeFilter("All Time");
+                    }}
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
@@ -1769,7 +1833,12 @@ export default function Payments() {
                 >
                   Cancel
                 </button>
-                <button type="submit" className="wz-payrec-btn-save" disabled={isSubmittingPayment}>
+                <button
+                  type="submit"
+                  className="wz-payrec-btn-save"
+                  disabled={isSubmittingPayment || !paymentForm.bookingId || !String(paymentForm.amount).trim()}
+                  aria-busy={isSubmittingPayment}
+                >
                   {isSubmittingPayment
                     ? "Saving..."
                     : paymentForm.paymentType === "Refund Payment"

@@ -255,9 +255,26 @@ router.post("/member/push/test", async (req, res) => {
 });
 
 router.patch(["/member/profile", "/member/update-profile"], async (req, res) => {
+  const { validatePhone } = require("../utils/phone");
+  const { validateAddressField } = require("../utils/address");
   const fields = ["fullName", "phone", "address", "address2", "city", "region", "postalCode", "country"];
   for (const field of fields) {
-    if (req.body[field] !== undefined) req.user[field] = clean(req.body[field]);
+    if (req.body[field] === undefined) continue;
+    const incoming = clean(req.body[field]);
+    // Skip re-validating values that are unchanged so legacy data does not block
+    // unrelated updates (e.g. avatar changes that echo the whole profile back).
+    if (incoming === String(req.user[field] ?? "")) continue;
+    if (field === "phone") {
+      const phoneCheck = validatePhone(incoming);
+      if (!phoneCheck.ok) return fail(res, 400, phoneCheck.error);
+      req.user.phone = phoneCheck.value;
+    } else if (field === "address" || field === "city" || field === "region") {
+      const check = validateAddressField(field, incoming);
+      if (!check.ok) return fail(res, 400, check.error);
+      req.user[field] = check.value;
+    } else {
+      req.user[field] = incoming;
+    }
   }
 
   // Handle avatar upload to Cloudinary
@@ -330,7 +347,7 @@ router.post("/member/change-password", async (req, res) => {
       status: "Failed",
       req,
     });
-    return fail(res, 401, "Current password is incorrect.");
+    return fail(res, 400, "Current password is incorrect.");
   }
   account.passwordHash = await bcrypt.hash(newPassword, 10);
   account.mustChangePassword = false;

@@ -548,6 +548,12 @@
     display: none !important;
   }
 
+  /* Bottom dock handles navigation on phones: no hamburger/drawer here */
+  .member-portal .wz-icon-btn.wz-sidebar-toggle,
+  .member-portal .wz-sidebar-backdrop {
+    display: none !important;
+  }
+
   /* Full width container with safe bottom spacing */
   .wz-dashboard-container.member-portal {
     flex-direction: column !important;

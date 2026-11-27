@@ -19,6 +19,14 @@ const { logAudit } = require("../services/auditLogger");
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || "minders-secret-jwt-key-cooperative-2026";
 
+function findFallbackManager() {
+  return Account.findOne({
+    role: { $in: ["manager", "admin"] },
+    isSuspended: { $ne: true },
+    isArchived: { $ne: true }
+  }).sort({ role: 1, createdAt: 1 });
+}
+
 /**
  * Middleware to resolve the Manager user from Authorization header, ?token query,
  * x-admin-email header, or active manager fallback.
@@ -60,11 +68,7 @@ async function resolveManager(req, res, next) {
   }
 
   // 3. Fallback: Lookup primary active manager or admin in the cooperative
-  const managerAccount = await Account.findOne({
-    role: { $in: ["manager", "admin"] },
-    isSuspended: { $ne: true },
-    isArchived: { $ne: true }
-  }).sort({ role: 1, createdAt: 1 });
+  const managerAccount = await findFallbackManager();
 
   if (managerAccount) {
     req.user = managerAccount;
@@ -126,7 +130,8 @@ router.get("/connect", async (req, res) => {
     }
 
     if (!managerId) {
-      const defaultManager = await Account.findOne({ role: "manager" });
+      // Same fallback as resolveManager() so /status reads the account the tokens were saved to
+      const defaultManager = await findFallbackManager();
       if (defaultManager) {
         managerId = String(defaultManager._id);
         managerEmail = defaultManager.email || "";
@@ -207,7 +212,7 @@ router.get("/callback", async (req, res) => {
 
   try {
     if (!managerId) {
-      const fallbackManager = await Account.findOne({ role: "manager" });
+      const fallbackManager = await findFallbackManager();
       if (fallbackManager) managerId = String(fallbackManager._id);
     }
 

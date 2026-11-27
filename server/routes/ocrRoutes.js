@@ -17,7 +17,7 @@ router.post("/gcash", async (req, res) => {
     });
 
     if (!result.ok) {
-      const status = result.disabled ? 403 : 422;
+      const status = result.disabled ? 403 : result.unavailable ? 503 : 422;
       return res.status(status).json(result);
     }
 

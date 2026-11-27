@@ -197,6 +197,13 @@ router.post("/applications", optionalAuthentication, async (req, res) => {
     const endTimestamp = bookingTimestamp(endDate, true);
     if (startTimestamp === null || endTimestamp === null) return fail(res, 400, "Enter valid booking dates.");
     if (endTimestamp <= startTimestamp) return fail(res, 400, "The end date must be on or after the start date.");
+    // BUG-017: no past start, max rental duration and max lead time (managers may back-date walk-ins).
+    {
+      const { validateBookingDates } = require("../utils/bookingDateRules");
+      const isStaff = ["manager", "admin"].includes(req.user?.role);
+      const bookingDateError = validateBookingDates(startDate, endDate, { allowPastStart: isStaff });
+      if (bookingDateError) return fail(res, 400, bookingDateError);
+    }
 
     // Block new assignments to units under maintenance or retired
     let targetUnit = null;
@@ -598,6 +605,34 @@ async function recordApplicationPayment(existing, req) {
     clean(req.body?.receiptNo) ||
     `OR-${now.getFullYear()}-${String(existing._id).slice(-4).toUpperCase()}-${seqSuffix}`;
 
+  // BUG-003: non-cash payments need a verifiable reference, and a reference/OR number may only be used once.
+  if (paymentMethod.toLowerCase() !== "cash" && !referenceNumber) {
+    return { ok: false, status: 400, error: `A ${paymentMethod} reference number is required to record this payment.` };
+  }
+  if (referenceNumber) {
+    const escapedRef = referenceNumber.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const refPattern = new RegExp("^\\s*" + escapedRef + "\\s*$", "i");
+    const refOwner = await Application.findOne(
+      { paymentHistory: { $elemMatch: { referenceNumber: refPattern, isVoided: { $ne: true } } } },
+      { displayId: 1 }
+    ).lean();
+    if (refOwner) {
+      const ownerLabel = refOwner.displayId || `APP-${String(refOwner._id).slice(-6).toUpperCase()}`;
+      return {
+        ok: false,
+        status: 409,
+        error: `Reference number "${referenceNumber}" has already been recorded for booking ${ownerLabel}. Duplicate payments are not allowed.`,
+      };
+    }
+  }
+  if (
+    existing.paymentHistory.some(
+      (p) => !p.isVoided && clean(p.receiptNo).toLowerCase() === receiptNo.toLowerCase()
+    )
+  ) {
+    return { ok: false, status: 409, error: `Receipt / OR number "${receiptNo}" is already used on this booking.` };
+  }
+
   const isCompleting = appliedAmount >= payableCap - 0.01;
   const defaultType = preSummary.isCancelled && preSummary.cancellationFee > 0
     ? "Cancellation Fee Payment"
@@ -644,7 +679,21 @@ async function recordApplicationPayment(existing, req) {
     note: `${paymentType} of ₱${appliedAmount.toLocaleString()} (${paymentMethod}). Total Paid: ₱${postSummary.grossPaid.toLocaleString()} / ₱${effectiveTarget.toLocaleString()} · Balance Due: ₱${postSummary.balanceDue.toLocaleString()}. OR No: ${receiptNo}${referenceNumber ? ` · Ref: ${referenceNumber}` : ""}.`,
   });
 
-  await existing.save();
+  // Optimistic concurrency: force a version check so two simultaneous submissions for the
+  // same booking cannot both append a payment (prevents duplicate/over-payment races).
+  existing.increment();
+  try {
+    await existing.save();
+  } catch (saveErr) {
+    if (saveErr && saveErr.name === "VersionError") {
+      return {
+        ok: false,
+        status: 409,
+        error: "This booking's payments were just updated by another request. Please refresh and verify the balance before trying again.",
+      };
+    }
+    throw saveErr;
+  }
 
   const createdEntry = existing.paymentHistory[existing.paymentHistory.length - 1];
 
@@ -748,6 +797,16 @@ const handleApplicationUpdate = async (req, res) => {
       }
       if (newEndDate < newStartDate) {
         return fail(res, 400, "End date must be on or after the start date.");
+      }
+
+      // Shared booking date rules on reschedule (same as create). Only checked when the dates
+      // actually change; an unchanged, already-started start date is allowed.
+      if (newStartDate !== existing.startDate || newEndDate !== existing.endDate) {
+        const { validateBookingDates } = require("../utils/bookingDateRules");
+        const rescheduleDateError = validateBookingDates(newStartDate, newEndDate, {
+          allowPastStart: isManagerOrAdmin || newStartDate === existing.startDate,
+        });
+        if (rescheduleDateError) return fail(res, 400, rescheduleDateError);
       }
 
       // Automatic Maintenance Overlap Protection
@@ -925,6 +984,52 @@ const handleApplicationUpdate = async (req, res) => {
       }
     }
 
+    // BUG-031: Block approval when the GCash receipt scan shows a duplicate reference or an
+    // amount mismatch, unless the manager explicitly overrides with a documented reason.
+    // Flags are recomputed here (never trusted from the client or a stale stored value).
+    let paymentOverrideRecord = null;
+    if (newStatus === "Approved" && existing.status !== "Approved") {
+      let expectedAmount = Number(existing.totalAmount) || null;
+      try {
+        const summary = computePaymentSummary(existing.toObject());
+        if (Number(summary?.rentalCharge) > 0) expectedAmount = Number(summary.rentalCharge);
+      } catch {
+        // fall back to totalAmount
+      }
+      const risk = await ocrService.assessGcashPaymentRisk(existing, { expectedAmount });
+      if (risk.hasScan && existing.gcashOcr) {
+        existing.gcashOcr.isDuplicateReference = risk.isDuplicateReference;
+        if (risk.detectedAmount !== null && risk.expectedAmount !== null) {
+          existing.gcashOcr.amountMatchesExpected = !risk.amountMismatch;
+        }
+      }
+      if (risk.flags.length > 0) {
+        const overrideRequested =
+          req.body.paymentVerificationOverride === true || req.body.paymentVerificationOverride === "true";
+        const overrideReason = clean(req.body.paymentVerificationOverrideReason);
+        if (!overrideRequested || overrideReason.length < 5) {
+          return res.status(409).json({
+            ok: false,
+            code: "PAYMENT_VERIFICATION_REQUIRED",
+            error: `Cannot approve: payment verification failed (${risk.flags.join("; ")}). Confirm you have manually verified this payment and provide a reason to override.`,
+            paymentRisk: risk,
+          });
+        }
+        paymentOverrideRecord = {
+          overridden: true,
+          reason: overrideReason,
+          flags: risk.flags,
+          referenceNumber: risk.referenceNumber,
+          detectedAmount: risk.detectedAmount,
+          expectedAmount: risk.expectedAmount,
+          overriddenBy: clean(req.user?.fullName || actorEmail) || actorEmail,
+          overriddenByEmail: actorEmail,
+          overriddenAt: new Date(),
+        };
+        existing.paymentVerificationOverride = paymentOverrideRecord;
+      }
+    }
+
     const previousStatus = existing.status;
     existing.status = newStatus;
     const nowTs = new Date();
@@ -937,7 +1042,9 @@ const handleApplicationUpdate = async (req, res) => {
         title: "Booking Approved",
         timestamp: nowTs,
         actor: actorRole === "admin" ? "Admin" : "Manager",
-        note: "Booking approved and scheduled for machinery dispatch.",
+        note: paymentOverrideRecord
+          ? `Booking approved with payment verification override. Flags: ${paymentOverrideRecord.flags.join("; ")}. Reason: ${paymentOverrideRecord.reason}`
+          : "Booking approved and scheduled for machinery dispatch.",
       });
     } else if (newStatus === "Checked-Out") {
       existing.dispatchedAt = nowTs;
@@ -1040,6 +1147,13 @@ const handleApplicationUpdate = async (req, res) => {
         newStatus,
         changedBy: actorEmail,
         changedAt: new Date().toISOString(),
+        ...(paymentOverrideRecord
+          ? {
+              paymentVerificationOverride: true,
+              paymentVerificationFlags: paymentOverrideRecord.flags,
+              paymentVerificationOverrideReason: paymentOverrideRecord.reason,
+            }
+          : {}),
       },
       req,
     });
@@ -2192,7 +2306,7 @@ router.post("/applications/:id/scan-gcash", authManager, async (req, res) => {
     });
 
     if (!result.ok) {
-      return res.status(result.disabled ? 403 : 422).json(result);
+      return res.status(result.disabled ? 403 : result.unavailable ? 503 : 422).json(result);
     }
 
     existing.gcashOcr = {

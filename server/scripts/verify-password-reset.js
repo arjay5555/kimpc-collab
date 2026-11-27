@@ -44,7 +44,7 @@ async function runTests() {
     body: JSON.stringify({ identifier: "nonexistent-ghost-account@kimpc.test" }),
   });
   const unknownData = await unknownRes.json();
-  if (unknownRes.status === 200 && unknownData.message?.includes("If an eligible account exists")) {
+  if (unknownRes.status === 200 && unknownData.message?.includes("If an account exists")) {
     console.log("✓ Correctly returned generic message for unknown identifier without leaking existence.");
   } else {
     throw new Error(`Expected generic 200 response, got ${unknownRes.status}: ${JSON.stringify(unknownData)}`);
@@ -58,7 +58,7 @@ async function runTests() {
     body: JSON.stringify({ identifier: testCoopId }),
   });
   const forgotCoopData = await forgotCoopRes.json();
-  if (forgotCoopRes.status === 200 && forgotCoopData.message?.includes("If an eligible account exists")) {
+  if (forgotCoopRes.status === 200 && forgotCoopData.message?.includes("If an account exists")) {
     console.log("✓ Correctly accepted Cooperative ID and returned generic success message.");
   } else {
     throw new Error(`Forgot password by Cooperative ID failed: ${JSON.stringify(forgotCoopData)}`);
@@ -82,7 +82,7 @@ async function runTests() {
     body: JSON.stringify({ identifier: testEmail }),
   });
   const forgotEmailData = await forgotEmailRes.json();
-  if (forgotEmailRes.status === 200 && forgotEmailData.message?.includes("If an eligible account exists")) {
+  if (forgotEmailRes.status === 200 && forgotEmailData.message?.includes("If an account exists")) {
     console.log("✓ Correctly accepted Email address and returned generic success message.");
   } else {
     throw new Error(`Forgot password by Email failed: ${JSON.stringify(forgotEmailData)}`);

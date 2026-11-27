@@ -21,6 +21,7 @@ const {
   requireAdmin,
   nextCooperativeId,
 } = require("./routeHelpers");
+const { validatePhone } = require("../utils/phone");
 
 // Temporary in-memory stores for multi-factor admin deletion flow
 const deleteOtpStore = new Map(); // adminEmail -> { code, targetEmail, expiresAt, attempts }
@@ -106,7 +107,9 @@ router.post("/accounts", async (req, res) => {
       mustChangePin = true;
     }
 
-    const phone = clean(req.body.phone);
+    const phoneCheck = validatePhone(req.body.phone);
+    if (!phoneCheck.ok) return fail(res, 400, phoneCheck.error);
+    const phone = phoneCheck.value;
     const account = await Account.create({
       fullName,
       email,
@@ -161,6 +164,12 @@ router.patch("/accounts/:email", async (req, res) => {
     const newRole = req.body.role ? clean(req.body.role) : null;
 
     if (newFullName) account.fullName = newFullName;
+
+    if (req.body.phone !== undefined) {
+      const phoneCheck = validatePhone(req.body.phone);
+      if (!phoneCheck.ok) return fail(res, 400, phoneCheck.error);
+      account.phone = phoneCheck.value;
+    }
 
     if (newEmail && newEmail !== currentEmail) {
       if (await Account.exists({ email: newEmail })) {
@@ -409,7 +418,7 @@ router.post("/admin/change-pin", async (req, res) => {
     if (!admin.adminPinHash) {
       // If no custom PIN set, allow default PIN 123456 as currentPin
       if (currentPin !== "123456") {
-        return fail(res, 401, "Invalid current PIN. (Default PIN: 123456)");
+        return fail(res, 400, "Current PIN is incorrect. (Default PIN: 123456)");
       }
     } else {
       const match = await bcrypt.compare(currentPin, admin.adminPinHash);
@@ -422,7 +431,7 @@ router.post("/admin/change-pin", async (req, res) => {
           status: "Failed",
           req,
         });
-        return fail(res, 401, "Invalid current PIN.");
+        return fail(res, 400, "Current PIN is incorrect.");
       }
     }
 
@@ -532,7 +541,7 @@ router.post("/admin/verify-pin", async (req, res) => {
         status: "Failed",
         req,
       });
-      return fail(res, 401, `Incorrect 6-digit admin security PIN. (${attemptsLeft} attempt${attemptsLeft > 1 ? "s" : ""} remaining)`);
+      return fail(res, 400, `Incorrect 6-digit admin security PIN. (${attemptsLeft} attempt${attemptsLeft > 1 ? "s" : ""} remaining)`);
     }
 
     // Reset failed attempts upon successful verification
@@ -779,7 +788,7 @@ router.post("/admin/integrations/dev-auth/verify-otp", async (req, res) => {
     }
 
     if (record.otpCode !== otpCode) {
-      return fail(res, 401, "Invalid 6-digit Developer OTP code.");
+      return fail(res, 400, "Invalid 6-digit Developer OTP code.");
     }
 
     record.status = "APPROVED";
@@ -909,7 +918,7 @@ router.post("/admin/verify-password", async (req, res) => {
         status: "Failed",
         req,
       });
-      return fail(res, 401, "Incorrect 6-digit admin PIN or password.");
+      return fail(res, 400, "Incorrect 6-digit admin PIN or password.");
     }
 
     const targetEmail = cleanEmail(req.body.targetEmail);
