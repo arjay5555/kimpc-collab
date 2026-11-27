@@ -347,10 +347,11 @@ export default function Login() {
                 return;
               }
 
+              // C2: send the access token; the server verifies it with Google.
               const { ok, data } = await api("/auth/google", {
                 method: "POST",
                 body: {
-                  email: profile.email,
+                  accessToken: tokenResponse.access_token,
                   fullName: profile.name || profile.given_name || "Google Member",
                 },
               });

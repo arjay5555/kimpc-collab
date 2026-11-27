@@ -96,9 +96,12 @@ function bookingTimestamp(value, endOfDate = false) {
 // ---------- Equipment applications ----------
 
 // ?memberEmail=... returns one member's requests; without it, everything (manager/admin queue).
-router.get("/applications", optionalAuthentication, async (req, res) => {
+// Requires authentication (C3).
+router.get("/applications", authenticate, async (req, res) => {
   try {
-    const memberEmail = req.user?.role === "member" ? req.user.email : cleanEmail(req.query.memberEmail);
+    const role = String(req.user?.role || "").toLowerCase();
+    // Members always see only their own bookings.
+    const memberEmail = role === "member" ? req.user.email : cleanEmail(req.query.memberEmail);
     const filter = memberEmail ? { memberEmail } : {};
     const applications = await Application.find(filter).sort({ createdAt: -1 }).lean();
 
@@ -157,14 +160,18 @@ router.get("/applications", optionalAuthentication, async (req, res) => {
   }
 });
 
-router.post("/applications", optionalAuthentication, async (req, res) => {
+router.post("/applications", authenticate, async (req, res) => {
   try {
-    const memberEmail = req.user?.role === "member" ? req.user.email : cleanEmail(req.body.memberEmail);
+    // Members always create bookings for themselves (C3).
+    const memberEmail = req.user.role === "member" ? req.user.email : cleanEmail(req.body.memberEmail);
     const equipment = clean(req.body.equipment);
     const machineryUnitId = clean(req.body.machineryUnitId);
     const startDate = clean(req.body.startDate);
     const endDate = clean(req.body.endDate);
     const hectares = Math.max(0.1, Number(req.body.hectares) || 1);
+    if (!Number.isFinite(hectares) || hectares > 1000) {
+      return fail(res, 400, "Hectares must be a number between 0.1 and 1000.");
+    }
     const bookingType = clean(req.body.bookingType).toLowerCase() || "hectare";
     const farmLocation = clean(req.body.farmLocation || req.body.location);
     const farmFormattedAddress = clean(req.body.farmFormattedAddress || farmLocation);
@@ -284,7 +291,17 @@ router.post("/applications", optionalAuthentication, async (req, res) => {
       );
     }
 
-    const ratePerHectare = Number(req.body.ratePerHectare) || Number(targetUnit?.memberRate) || Number(targetUnit?.ratePerHectare) || 2500;
+    // Price is always computed server-side from the unit (H1).
+    // Members may not supply their own rate; only staff (walk-in) may override.
+    const isStaffBooking = ["manager", "admin"].includes(String(req.user?.role || "").toLowerCase());
+    const memberRate = Number(targetUnit?.memberRate);
+    const unitRate = Number(targetUnit?.ratePerHectare);
+    let ratePerHectare;
+    if (isStaffBooking) {
+      ratePerHectare = Number(req.body.ratePerHectare) || memberRate || unitRate || 2500;
+    } else {
+      ratePerHectare = memberRate > 0 ? memberRate : unitRate > 0 ? unitRate : 2500;
+    }
     const totalAmount = Math.round(ratePerHectare * hectares);
     const unitBrandModel = [targetUnit?.brand, targetUnit?.model].map((s) => clean(s)).filter(Boolean).join(" ");
     const machineryModel = clean(unitBrandModel || req.body.machineryModel || targetUnit?.name || "Standard Model");
@@ -404,7 +421,7 @@ router.post("/applications", optionalAuthentication, async (req, res) => {
       receiptNo,
       paymentHistory: [],
       refunds: [],
-      isWalkIn: Boolean(req.body.isWalkIn),
+      isWalkIn: isStaffBooking ? Boolean(req.body.isWalkIn) : false,
       farmerPhone: memberPhone,
       memberPhone,
       clientPhone: memberPhone,
@@ -469,7 +486,7 @@ router.post("/applications", optionalAuthentication, async (req, res) => {
   }
 });
 
-router.get("/applications/:id", optionalAuthentication, async (req, res) => {
+router.get("/applications/:id", authenticate, async (req, res) => {
   try {
     let app = null;
     if (mongoose.isValidObjectId(req.params.id)) {
@@ -484,6 +501,11 @@ router.get("/applications/:id", optionalAuthentication, async (req, res) => {
       });
     }
     if (!app) return fail(res, 404, "Application not found.");
+    // Members may only view their own bookings (C3 / IDOR).
+    const actorRole = String(req.user?.role || "").toLowerCase();
+    if (actorRole === "member" && cleanEmail(app.memberEmail) !== cleanEmail(req.user.email)) {
+      return fail(res, 404, "Application not found.");
+    }
     const appObj = app.toObject ? app.toObject() : app;
     if (!appObj.imageUrl && (appObj.machineryUnitId || appObj.equipment)) {
       const u = await MachineryUnit.findOne({

@@ -43,6 +43,9 @@ app.use("/uploads", express.static(uploadsDir, {
   maxAge: "7d",
   setHeaders: (res, filePath) => {
     res.setHeader("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400");
+    // H3: Prevent browsers from sniffing the content type or executing scripts.
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self'");
   },
 }));
 

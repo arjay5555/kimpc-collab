@@ -18,7 +18,7 @@ const cloudinaryService = require("../services/cloudinaryService");
 const { getMachineryUtilization } = require("../controllers/managerAnalyticsController");
 const { clean, fail, isSameMachineryMatch } = require("./routeHelpers");
 
-const JWT_SECRET = process.env.JWT_SECRET || "minders-secret-jwt-key-cooperative-2026";
+const { verifyToken } = require("../config/jwt");
 
 /**
  * Optional authentication helper: identifies user role if Bearer token present.
@@ -29,7 +29,7 @@ async function optionalAuth(req, res, next) {
   if (authorization.startsWith("Bearer ")) {
     try {
       const token = authorization.slice("Bearer ".length).trim();
-      const payload = jwt.verify(token, JWT_SECRET);
+      const payload = verifyToken(token);
       if (payload.id || payload.email) {
         const account = await Account.findOne(
           payload.id ? { _id: payload.id } : { email: String(payload.email).trim().toLowerCase() }
@@ -621,7 +621,6 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
     // Auto-seeding disabled so cooperative manager can manage authentic KIMPC machinery units cleanly.
 
     const {
-      search,
       type,
       category,
       condition,
@@ -629,12 +628,15 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
       page = 1,
       limit = 0, // 0 returns all
     } = req.query;
+    // M9: coerce arrays to first value; escape regex special chars; cap length.
+    const rawSearch = Array.isArray(req.query.search) ? req.query.search[0] : req.query.search;
+    const search = String(rawSearch || "").slice(0, 100);
 
     const filter = { isArchived: { $ne: true } };
 
     // Search by asset code (unitId), name, brand, model, or serial number
     if (search && search.trim()) {
-      const q = search.trim();
+      const q = search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       filter.$or = [
         { unitId: { $regex: q, $options: "i" } },
         { name: { $regex: q, $options: "i" } },

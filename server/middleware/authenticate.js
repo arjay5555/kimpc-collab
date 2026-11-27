@@ -2,7 +2,7 @@ const jwt = require("jsonwebtoken");
 const mongoose = require("mongoose");
 const Account = require("../models/Account");
 
-const JWT_SECRET = process.env.JWT_SECRET || "minders-secret-jwt-key-cooperative-2026";
+const { verifyToken } = require("../config/jwt");
 
 /**
  * Middleware to authenticate requests via Bearer JWT token.
@@ -13,8 +13,6 @@ async function authenticate(req, res, next) {
   const authorization = req.headers.authorization || "";
   if (authorization.startsWith("Bearer ")) {
     token = authorization.slice("Bearer ".length).trim();
-  } else if (req.query && req.query.token) {
-    token = String(req.query.token).trim();
   }
 
   if (!token) {
@@ -22,7 +20,7 @@ async function authenticate(req, res, next) {
   }
 
   try {
-    const payload = jwt.verify(token, JWT_SECRET);
+    const payload = verifyToken(token);
     if (!payload.id && !payload.email) {
       return res.status(401).json({ error: "Invalid or expired authentication token." });
     }

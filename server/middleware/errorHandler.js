@@ -24,6 +24,9 @@ function errorHandler(err, req, res, next) {
 
   // Standard or custom errors
   const status = err.status || err.statusCode || 500;
+  if (status >= 500) {
+    return res.status(500).json({ error: "Something went wrong on the server. Please try again." });
+  }
   res.status(status).json({
     error: err.message || "Something went wrong on the server.",
   });
