@@ -28,6 +28,16 @@ const {
   isSameMachineryMatch,
 } = require("./routeHelpers");
 const {
+  findBookingConflict,
+  findUnitBlocker,
+  parseHectares,
+  checkMinimumHectares,
+  unitRatePerHectare,
+  unitLockKey,
+  withUnitLock,
+  UnitLockBusyError,
+} = require("../utils/bookingGuards");
+const {
   round2,
   computePaymentSummary,
   syncApplicationFinancials,
@@ -168,10 +178,9 @@ router.post("/applications", authenticate, async (req, res) => {
     const machineryUnitId = clean(req.body.machineryUnitId);
     const startDate = clean(req.body.startDate);
     const endDate = clean(req.body.endDate);
-    const hectares = Math.max(0.1, Number(req.body.hectares) || 1);
-    if (!Number.isFinite(hectares) || hectares > 1000) {
-      return fail(res, 400, "Hectares must be a number between 0.1 and 1000.");
-    }
+    const parsedHectares = parseHectares(req.body.hectares);
+    if (parsedHectares.error) return fail(res, 400, parsedHectares.error);
+    const hectares = parsedHectares.value;
     const bookingType = clean(req.body.bookingType).toLowerCase() || "hectare";
     const farmLocation = clean(req.body.farmLocation || req.body.location);
     const farmFormattedAddress = clean(req.body.farmFormattedAddress || farmLocation);
@@ -228,36 +237,30 @@ router.post("/applications", authenticate, async (req, res) => {
             `Cannot book machinery unit "${targetUnit.unitId || equipment}": Unit is currently ${cond}.`
           );
         }
+        const minError = checkMinimumHectares(targetUnit, hectares);
+        if (minError) return fail(res, 400, minError);
       }
     }
 
     // Automatic Maintenance Overlap Protection:
-    const overlappingMaints = await MachineryMaintenance.find({
-      status: { $in: ["Out of Service", "In Repair", "Scheduled Maintenance"] },
+    const maintenanceBlocker = await findUnitBlocker({
+      unitId: machineryUnitId || targetUnit?.unitId,
+      equipment,
+      startDate,
+      endDate,
     });
-    const maintenanceConflict = overlappingMaints.find((m) =>
-      isSameMachineryMatch(m.equipmentUnitId, m.equipmentName, machineryUnitId, equipment) &&
-      m.startDate <= endDate &&
-      m.endDate >= startDate
-    );
-
-    if (maintenanceConflict) {
-      return fail(
-        res,
-        409,
-        `Cannot book "${equipment}": Unit is scheduled for ${maintenanceConflict.maintenanceType} from ${maintenanceConflict.startDate} to ${maintenanceConflict.endDate}.`
-      );
+    if (maintenanceBlocker) {
+      return fail(res, maintenanceBlocker.status, `Cannot book: ${maintenanceBlocker.error}`);
     }
 
-    // Quantity: 1 Enforcement — Cannot book an already APPROVED or CHECKED-OUT machinery unit
-    const overlappingBookings = await Application.find({
-      status: { $in: ["Approved", "Checked-Out"] },
-      startDate: { $lte: endDate },
-      endDate: { $gte: startDate },
+    // Quantity: 1 per unit. Only bookings that hold the slot (Approved / Checked-Out /
+    // Cancellation Requested) block a new request; Pending requests do not (rule R1).
+    const bookingConflict = await findBookingConflict({
+      unitId: machineryUnitId || targetUnit?.unitId,
+      equipment,
+      startDate,
+      endDate,
     });
-    const bookingConflict = overlappingBookings.find((b) =>
-      isSameMachineryMatch(b.machineryUnitId, b.equipment, machineryUnitId, equipment)
-    );
 
     if (bookingConflict) {
       return fail(
@@ -810,7 +813,7 @@ const handleApplicationUpdate = async (req, res) => {
         );
       }
 
-      const newEquipment = clean(req.body.equipment || existing.equipment);
+      let newEquipment = clean(req.body.equipment || existing.equipment);
       const newStartDate = clean(req.body.startDate || existing.startDate);
       const newEndDate = clean(req.body.endDate || existing.endDate);
 
@@ -831,45 +834,69 @@ const handleApplicationUpdate = async (req, res) => {
         if (rescheduleDateError) return fail(res, 400, rescheduleDateError);
       }
 
-      // Automatic Maintenance Overlap Protection
-      const maintenanceConflict = await MachineryMaintenance.findOne({
-        equipmentName: { $regex: new RegExp(newEquipment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") },
-        status: { $in: ["Out of Service", "In Repair", "Scheduled Maintenance"] },
-        startDate: { $lte: newEndDate },
-        endDate: { $gte: newStartDate },
-      });
-
-      if (maintenanceConflict) {
-        return fail(
-          res,
-          409,
-          `Equipment "${newEquipment}" is currently Out of Service for ${maintenanceConflict.maintenanceType} (${maintenanceConflict.startDate} to ${maintenanceConflict.endDate}). Bookings are temporarily blocked for these dates.`
-        );
+      // QA BUG-09: switching equipment resolves the new unit, so the unit id, price and
+      // conflict checks all follow the machine the member actually picked.
+      const requestedUnitId = clean(req.body.machineryUnitId);
+      const isEquipmentChanged =
+        newEquipment !== existing.equipment ||
+        Boolean(requestedUnitId && requestedUnitId !== clean(existing.machineryUnitId));
+      let newUnit = null;
+      if (isEquipmentChanged) {
+        newUnit = await MachineryUnit.findOne(requestedUnitId ? { unitId: requestedUnitId } : { name: newEquipment });
+        if (!newUnit) return fail(res, 404, "Selected machinery unit was not found.");
+        newEquipment = clean(newUnit.name) || newEquipment;
       }
+      const newUnitId = isEquipmentChanged ? clean(newUnit.unitId) : clean(existing.machineryUnitId);
+
+      let newHectares = Number(existing.hectares) || 1;
+      if (req.body.hectares !== undefined) {
+        const parsed = parseHectares(req.body.hectares);
+        if (parsed.error) return fail(res, 400, parsed.error);
+        newHectares = parsed.value;
+      }
+      if (isEquipmentChanged || req.body.hectares !== undefined) {
+        const unitForMin =
+          newUnit ||
+          (await MachineryUnit.findOne(newUnitId ? { unitId: newUnitId } : { name: newEquipment }).lean());
+        const minError = checkMinimumHectares(unitForMin, newHectares);
+        if (minError) return fail(res, 400, minError);
+      }
+
+      // Unit condition (only for a newly chosen unit) + maintenance windows
+      const editBlocker = await findUnitBlocker({
+        unit: isEquipmentChanged ? newUnit : null,
+        unitId: newUnitId,
+        equipment: newEquipment,
+        startDate: newStartDate,
+        endDate: newEndDate,
+      });
+      if (editBlocker) return fail(res, editBlocker.status, `Cannot update booking: ${editBlocker.error}`);
 
       const previousEquipment = existing.equipment;
       const previousDates = `${existing.startDate} – ${existing.endDate}`;
       const previousLocation = existing.farmLocation;
 
       const isDatesChanged = newStartDate !== existing.startDate || newEndDate !== existing.endDate;
-      if (isDatesChanged) {
-        // Enforce conflict checking when rescheduling
-        const overlappingBookings = await Application.find({
-          _id: { $ne: existing._id },
-          status: { $in: ["Pending", "Approved", "Checked-Out"] },
-          startDate: { $lte: newEndDate },
-          endDate: { $gte: newStartDate },
+      if (isDatesChanged || isEquipmentChanged) {
+        // QA BUG-16 / rule R1: only bookings that hold the slot block a reschedule; other
+        // members' Pending requests do not.
+        const conflict = await findBookingConflict({
+          unitId: newUnitId,
+          equipment: newEquipment,
+          startDate: newStartDate,
+          endDate: newEndDate,
+          excludeId: existing._id,
         });
-        const conflict = overlappingBookings.find((b) =>
-          isSameMachineryMatch(b.machineryUnitId, b.equipment, existing.machineryUnitId, existing.equipment)
-        );
         if (conflict) {
           return fail(
             res,
             409,
-            `Cannot reschedule to these dates: Machinery "${existing.equipment}" is already booked by another reservation from ${conflict.startDate} to ${conflict.endDate}. Please choose different dates.`
+            `Cannot update booking: Machinery "${newEquipment}" is already reserved from ${conflict.startDate} to ${conflict.endDate}. Please choose different dates or another machine.`
           );
         }
+      }
+
+      if (isDatesChanged) {
 
         existing.rescheduledAt = new Date();
         if (!existing.rescheduleHistory) existing.rescheduleHistory = [];
@@ -893,8 +920,16 @@ const handleApplicationUpdate = async (req, res) => {
       }
 
       existing.equipment = newEquipment;
+      existing.machineryUnitId = newUnitId;
       existing.startDate = newStartDate;
       existing.endDate = newEndDate;
+      if (isEquipmentChanged) {
+        const unitBrandModel = [newUnit.brand, newUnit.model].map((s) => clean(s)).filter(Boolean).join(" ");
+        existing.machineryModel = clean(unitBrandModel || newUnit.name);
+        existing.imageUrl = newUnit.imageUrl || (Array.isArray(newUnit.photos) && newUnit.photos[0]) || "";
+        const newRate = unitRatePerHectare(newUnit);
+        if (newRate > 0) existing.ratePerHectare = newRate;
+      }
       if (req.body.farmLocation !== undefined) {
         existing.farmLocation = clean(req.body.farmLocation);
       }
@@ -920,8 +955,8 @@ const handleApplicationUpdate = async (req, res) => {
       if (req.body.bookingType) {
         existing.bookingType = clean(req.body.bookingType);
       }
-      if (req.body.hectares !== undefined) {
-        existing.hectares = Math.max(0.1, Number(req.body.hectares) || 1);
+      if (req.body.hectares !== undefined || isEquipmentChanged) {
+        existing.hectares = newHectares;
         const rate = existing.ratePerHectare || existing.financials?.ratePerHectare || existing.financials?.dailyRate || 2500;
         existing.totalAmount = Math.round(rate * existing.hectares);
         if (!existing.financials) existing.financials = {};
@@ -987,16 +1022,33 @@ const handleApplicationUpdate = async (req, res) => {
     }
 
     // If approving, enforce that no other booking is already approved on overlapping dates (Quantity: 1)
-    if (newStatus === "Approved") {
-      const overlappingBookings = await Application.find({
-        _id: { $ne: existing._id },
-        status: { $in: ["Approved", "Checked-Out"] },
-        startDate: { $lte: existing.endDate },
-        endDate: { $gte: existing.startDate },
+    // Runs under withUnitLock (see handleApplicationUpdateLocked) so concurrent approvals for the
+    // same unit are serialised (QA BUG-06).
+    if (newStatus === "Approved" && existing.status !== "Approved") {
+      // QA BUG-11: the unit may have broken down or been scheduled for maintenance after the
+      // member submitted the request.
+      const approvalUnit = await MachineryUnit.findOne(
+        existing.machineryUnitId ? { unitId: existing.machineryUnitId } : { name: existing.equipment }
+      ).lean();
+      const approvalBlocker = await findUnitBlocker({
+        unit: approvalUnit,
+        unitId: existing.machineryUnitId,
+        equipment: existing.equipment,
+        startDate: existing.startDate,
+        endDate: existing.endDate,
       });
-      const existingConflict = overlappingBookings.find((b) =>
-        isSameMachineryMatch(b.machineryUnitId, b.equipment, existing.machineryUnitId, existing.equipment)
-      );
+      if (approvalBlocker) {
+        return fail(res, approvalBlocker.status, `Cannot approve: ${approvalBlocker.error}`);
+      }
+    }
+    if (newStatus === "Approved") {
+      const existingConflict = await findBookingConflict({
+        unitId: existing.machineryUnitId,
+        equipment: existing.equipment,
+        startDate: existing.startDate,
+        endDate: existing.endDate,
+        excludeId: existing._id,
+      });
       if (existingConflict) {
         return fail(
           res,
@@ -1209,8 +1261,23 @@ const handleApplicationUpdate = async (req, res) => {
   }
 };
 
-router.patch("/applications/:id", authenticate, handleApplicationUpdate);
-router.put("/applications/:id", authenticate, handleApplicationUpdate);
+// QA BUG-06: approvals hold a per-unit lock for the whole check-then-save, so two managers
+// approving overlapping requests at the same moment cannot both succeed.
+const handleApplicationUpdateLocked = async (req, res) => {
+  try {
+    if (clean(req.body?.status) !== "Approved") return await handleApplicationUpdate(req, res);
+    const target = await findApplicationByAnyId(req.params.id);
+    if (!target) return await handleApplicationUpdate(req, res);
+    return await withUnitLock(unitLockKey(target), () => handleApplicationUpdate(req, res));
+  } catch (error) {
+    if (error instanceof UnitLockBusyError) return fail(res, 409, error.message);
+    console.error("Error updating application:", error);
+    if (!res.headersSent) res.status(500).json({ error: "Failed to update application." });
+  }
+};
+
+router.patch("/applications/:id", authenticate, handleApplicationUpdateLocked);
+router.put("/applications/:id", authenticate, handleApplicationUpdateLocked);
 
 // Cancel or request cancellation
 router.delete("/applications/:id", authenticate, async (req, res) => {
@@ -1526,23 +1593,50 @@ router.post("/applications/:id/grant-cancellation", authManager, async (req, res
 router.post("/applications/:id/decline-cancellation", authManager, async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return fail(res, 400, "Invalid application id.");
-    const existing = await Application.findById(req.params.id);
-    if (!existing) return fail(res, 404, "Application not found.");
-
+    const found = await Application.findById(req.params.id).select("machineryUnitId equipment").lean();
+    if (!found) return fail(res, 404, "Application not found.");
     const reason = clean(req.body.reason) || "Booking schedule must proceed as confirmed.";
-    existing.status = "Approved";
-    existing.cancellationRequested = false;
-    existing.managerRemarks = `Cancellation request declined: ${reason}`;
-    const nowTs = new Date();
-    if (!existing.timeline) existing.timeline = [];
-    existing.timeline.push({
-      event: "cancellation_declined",
-      title: "Cancellation Declined by Manager",
-      timestamp: nowTs,
-      actor: "Manager",
-      note: `Declined: ${reason}`,
+
+    // QA BUG-07: only a booking whose member asked to cancel can be "declined" back to Approved,
+    // and it must still be free of conflicts. Runs under the unit lock like approvals do.
+    const declined = await withUnitLock(unitLockKey(found), async () => {
+      const existing = await Application.findById(req.params.id);
+      if (!existing) return { status: 404, error: "Application not found." };
+      if (existing.status !== "Cancellation Requested") {
+        return {
+          status: 400,
+          error: `Only bookings with a pending cancellation request can be declined (current status: ${existing.status}).`,
+        };
+      }
+      const conflict = await findBookingConflict({
+        unitId: existing.machineryUnitId,
+        equipment: existing.equipment,
+        startDate: existing.startDate,
+        endDate: existing.endDate,
+        excludeId: existing._id,
+      });
+      if (conflict) {
+        return {
+          status: 409,
+          error: `Cannot restore this booking: "${existing.equipment}" is already reserved by ${conflict.memberName} from ${conflict.startDate} to ${conflict.endDate}.`,
+        };
+      }
+      existing.status = "Approved";
+      existing.cancellationRequested = false;
+      existing.managerRemarks = `Cancellation request declined: ${reason}`;
+      if (!existing.timeline) existing.timeline = [];
+      existing.timeline.push({
+        event: "cancellation_declined",
+        title: "Cancellation Declined by Manager",
+        timestamp: new Date(),
+        actor: "Manager",
+        note: `Declined: ${reason}`,
+      });
+      await existing.save();
+      return { existing };
     });
-    await existing.save();
+    if (declined.error) return fail(res, declined.status, declined.error);
+    const { existing } = declined;
 
     // Notify member
     await Notification.create({
@@ -1570,6 +1664,7 @@ router.post("/applications/:id/decline-cancellation", authManager, async (req, r
 
     res.json({ ok: true, message: "Cancellation request declined.", application: existing });
   } catch (err) {
+    if (err instanceof UnitLockBusyError) return fail(res, 409, err.message);
     console.error("Error declining cancellation:", err);
     res.status(500).json({ error: "Failed to decline cancellation." });
   }

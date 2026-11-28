@@ -1,0 +1,2169 @@
+{
+  "config": {
+    "argv": [
+      "C:\\Program Files\\nodejs\\node.exe",
+      "C:\\Users\\Teresa\\OneDrive\\Desktop\\Updated_Minders\\kimpc-collab\\qa-report\\automation\\node_modules\\@playwright\\test\\cli.js",
+      "test"
+    ],
+    "configFile": "C:\\Users\\Teresa\\OneDrive\\Desktop\\Updated_Minders\\kimpc-collab\\qa-report\\automation\\playwright.config.js",
+    "rootDir": "C:/Users/Teresa/OneDrive/Desktop/Updated_Minders/kimpc-collab/qa-report/automation/tests",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "C:/Users/Teresa/OneDrive/Desktop/Updated_Minders/kimpc-collab/qa-report/automation/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "",
+        "name": "",
+        "testDir": "C:/Users/Teresa/OneDrive/Desktop/Updated_Minders/kimpc-collab/qa-report/automation/tests",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 30000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "C:\\Users\\Teresa\\OneDrive\\Desktop\\Updated_Minders\\kimpc-collab\\qa-report\\automation\\test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "",
+        "testDir": "C:\\Users\\Teresa\\OneDrive\\Desktop\\Updated_Minders\\kimpc-collab\\qa-report\\automation\\tests",
+        "snapshotDir": "C:\\Users\\Teresa\\OneDrive\\Desktop\\Updated_Minders\\kimpc-collab\\qa-report\\automation\\tests",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 30000,
+        "use": {
+          "baseURL": "http://127.0.0.1:3999"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": ""
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "../results/results.json"
+        }
+      ],
+      [
+        "html",
+        {
+          "outputFolder": "../results/html",
+          "open": "never"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.65.1",
+    "workers": 1,
+    "webServer": {
+      "command": "node harness/server.js",
+      "url": "http://127.0.0.1:3999/api/machinery-units",
+      "timeout": 60000,
+      "reuseExistingServer": false,
+      "stdout": "pipe",
+      "stderr": "pipe"
+    }
+  },
+  "suites": [
+    {
+      "title": "p1-access-validation.spec.js",
+      "file": "p1-access-validation.spec.js",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Access control",
+          "file": "p1-access-validation.spec.js",
+          "line": 10,
+          "column": 6,
+          "specs": [
+            {
+              "title": "TC-27 [negative] unauthenticated GET /api/applications must not list bookings",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 401; records returned=0; PII fields present: "
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 158,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:53.352Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 401; records returned=0; PII fields present: "
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-c3f54f069159b81c1a6e",
+              "file": "p1-access-validation.spec.js",
+              "line": 11,
+              "column": 3
+            },
+            {
+              "title": "TC-28 [negative] member B cannot read member A's booking by id",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 404"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 163,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:53.551Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 404"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-e12c22fdf8b0ef8c34bd",
+              "file": "p1-access-validation.spec.js",
+              "line": 21,
+              "column": 3
+            },
+            {
+              "title": "TC-29 [positive] member list is scoped to own bookings even with ?memberEmail=other",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 127,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:53.733Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-ca6d5524b49acf9670b4",
+              "file": "p1-access-validation.spec.js",
+              "line": 28,
+              "column": 3
+            },
+            {
+              "title": "TC-30 [negative] unauthenticated POST /api/applications cannot create a booking under another member's identity",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 401; bookings now owned by member A: 0"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 30,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:53.874Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 401; bookings now owned by member A: 0"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-f29cdaec36115165839a",
+              "file": "p1-access-validation.spec.js",
+              "line": 36,
+              "column": 3
+            },
+            {
+              "title": "TC-31 [negative] member cannot edit another member's booking",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 117,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:53.913Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-a43502a08462bc624d07",
+              "file": "p1-access-validation.spec.js",
+              "line": 45,
+              "column": 3
+            },
+            {
+              "title": "TC-32 [negative] member cannot approve their own booking",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 118,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:54.039Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-9e417c788d0921c3136f",
+              "file": "p1-access-validation.spec.js",
+              "line": 51,
+              "column": 3
+            },
+            {
+              "title": "TC-33 [negative] member cannot record a payment",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 58,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:54.172Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-5aac4d136e9d43f0f3a8",
+              "file": "p1-access-validation.spec.js",
+              "line": 57,
+              "column": 3
+            },
+            {
+              "title": "TC-34 [negative] member cannot create POS walk-in bookings or settlements",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 68,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:54.241Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-21a65dd8016a456b5fd0",
+              "file": "p1-access-validation.spec.js",
+              "line": 63,
+              "column": 3
+            },
+            {
+              "title": "TC-35 [negative] member cannot directly cancel an Approved booking (must request)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 57,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:54.322Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-9a5de26f100eb932e09b",
+              "file": "p1-access-validation.spec.js",
+              "line": 70,
+              "column": 3
+            },
+            {
+              "title": "TC-36 [negative] JWT signed with the secret hard-coded in source must be rejected",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 401 with forged manager token"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 18,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:54.402Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 401 with forged manager token"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-7e649a9d965bcb2095f1",
+              "file": "p1-access-validation.spec.js",
+              "line": 76,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "Input validation",
+          "file": "p1-access-validation.spec.js",
+          "line": 86,
+          "column": 6,
+          "specs": [
+            {
+              "title": "TC-37 [negative] missing dates -> 400",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 51,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:54.428Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-ce4e1434f3cfb0424fd6",
+              "file": "p1-access-validation.spec.js",
+              "line": 87,
+              "column": 3
+            },
+            {
+              "title": "TC-38 [negative] unknown machineryUnitId -> 404",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 119,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:54.490Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-ad6bdc91f6ca39a85424",
+              "file": "p1-access-validation.spec.js",
+              "line": 92,
+              "column": 3
+            },
+            {
+              "title": "TC-39 [negative] farmLocation over 500 chars -> 400",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 71,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:54.622Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-1fbf800ea7ec15302ebe",
+              "file": "p1-access-validation.spec.js",
+              "line": 97,
+              "column": 3
+            },
+            {
+              "title": "TC-40 [negative] member without a mobile number cannot book",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 58,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:54.708Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-978a4faf243d38fea3d0",
+              "file": "p1-access-validation.spec.js",
+              "line": 102,
+              "column": 3
+            },
+            {
+              "title": "TC-41 [negative] zero / negative hectares must be rejected, not silently coerced",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 400; stored hectares=undefined; total=undefined"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 67,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:54.781Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 400; stored hectares=undefined; total=undefined"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "3ce667a88006c1fb44ea-10e2dcad64a0d27fb7ae",
+              "file": "p1-access-validation.spec.js",
+              "line": 109,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "p1-booking-availability.spec.js",
+      "file": "p1-booking-availability.spec.js",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Booking creation & double-booking",
+          "file": "p1-booking-availability.spec.js",
+          "line": 12,
+          "column": 6,
+          "specs": [
+            {
+              "title": "TC-01 [positive] member books an available unit -> 201 Pending, server-priced",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 159,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:54.955Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-ffb4aff33fde40093934",
+              "file": "p1-booking-availability.spec.js",
+              "line": 13,
+              "column": 3
+            },
+            {
+              "title": "TC-02 [negative] booking overlapping an Approved booking on same unit -> 409",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 98,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:55.130Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-ec94440078e52b0b3ac6",
+              "file": "p1-booking-availability.spec.js",
+              "line": 22,
+              "column": 3
+            },
+            {
+              "title": "TC-03 [edge] booking starting the day after an Approved booking ends -> 201",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 128,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:55.244Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-ba11f56450fefda6e450",
+              "file": "p1-booking-availability.spec.js",
+              "line": 28,
+              "column": 3
+            },
+            {
+              "title": "TC-04 [negative] approving a Pending booking that overlaps an Approved one -> 409",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 940,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:55.388Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-3cf9610bf4ad2b206c1b",
+              "file": "p1-booking-availability.spec.js",
+              "line": 34,
+              "column": 3
+            },
+            {
+              "title": "TC-05 [edge] concurrent approval of two overlapping Pending bookings -> at most one Approved",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 200, 409; approved in DB: 1"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 486,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:56.362Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 200, 409; approved in DB: 1"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-2cb09fbe46a1bd268fee",
+              "file": "p1-booking-availability.spec.js",
+              "line": 41,
+              "column": 3
+            },
+            {
+              "title": "TC-06 [negative] member edits Pending booking to a unit already Approved for those dates -> 409",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 409; stored equipment=\"QA Tractor Alpha\", machineryUnitId=\"QA-TR-01\""
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 317,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:56.890Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 409; stored equipment=\"QA Tractor Alpha\", machineryUnitId=\"QA-TR-01\""
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-7ef128b5a36dac7130c0",
+              "file": "p1-booking-availability.spec.js",
+              "line": 54,
+              "column": 3
+            },
+            {
+              "title": "TC-07 [negative] manager 'decline cancellation' on a Cancelled booking must not resurrect it over another Approved booking",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 400; status now \"Cancelled\"; Approved bookings for slot: 1"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 187,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:57.262Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 400; status now \"Cancelled\"; Approved bookings for slot: 1"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-67c2bbb1ffa3200a91c6",
+              "file": "p1-booking-availability.spec.js",
+              "line": 68,
+              "column": 3
+            },
+            {
+              "title": "TC-08 [negative] POS walk-in booking overlapping an Approved booking -> 409",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 145,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:57.507Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-ac25111d87c955c71992",
+              "file": "p1-booking-availability.spec.js",
+              "line": 81,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "Date & availability logic",
+          "file": "p1-booking-availability.spec.js",
+          "line": 91,
+          "column": 6,
+          "specs": [
+            {
+              "title": "TC-09 [negative] end date before start date -> 400",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 104,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:57.694Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-fcfd8285479fc2eeda1f",
+              "file": "p1-booking-availability.spec.js",
+              "line": 92,
+              "column": 3
+            },
+            {
+              "title": "TC-10 [edge] single-day booking (start = end) -> 201",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 148,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:57.821Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-3c3fcedecaab8dba0592",
+              "file": "p1-booking-availability.spec.js",
+              "line": 97,
+              "column": 3
+            },
+            {
+              "title": "TC-11 [negative] member booking with a start date in the past -> 400",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 400"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 117,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:57.996Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 400"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-be387d8c0319bfb69e36",
+              "file": "p1-booking-availability.spec.js",
+              "line": 102,
+              "column": 3
+            },
+            {
+              "title": "TC-12 [negative] non-ISO date format must be rejected (cannot bypass overlap check)",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "create HTTP 400 (dates \"01/18/2027 -> 01/19/2027\"); approve HTTP n/a"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 110,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:58.146Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "create HTTP 400 (dates \"01/18/2027 -> 01/19/2027\"); approve HTTP n/a"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-6ada8ce958a995fe7206",
+              "file": "p1-booking-availability.spec.js",
+              "line": 108,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "Equipment status",
+          "file": "p1-booking-availability.spec.js",
+          "line": 128,
+          "column": 6,
+          "specs": [
+            {
+              "title": "TC-13 [negative] booking a unit Under Maintenance -> 400",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 115,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:58.286Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-6014b409af32bc05d0ac",
+              "file": "p1-booking-availability.spec.js",
+              "line": 129,
+              "column": 3
+            },
+            {
+              "title": "TC-14 [negative] booking a Retired unit -> 400",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 120,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:58.432Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-0461e5cd150aac7dfdf3",
+              "file": "p1-booking-availability.spec.js",
+              "line": 134,
+              "column": 3
+            },
+            {
+              "title": "TC-15 [negative] booking dates overlapping a scheduled maintenance window -> 409",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 129,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:58.580Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-1f3ee61c813332fcce7e",
+              "file": "p1-booking-availability.spec.js",
+              "line": 139,
+              "column": 3
+            },
+            {
+              "title": "TC-16 [negative] approving a Pending booking after its unit went Under Maintenance -> rejected",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 400"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 188,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:58.741Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 400"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "8b483f6672c21e6dd5c3-5b514756ac7ce1f528ce",
+              "file": "p1-booking-availability.spec.js",
+              "line": 145,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "p1-confirmed-rules.spec.js",
+      "file": "p1-confirmed-rules.spec.js",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "R1 First approval wins",
+          "file": "p1-confirmed-rules.spec.js",
+          "line": 17,
+          "column": 6,
+          "specs": [
+            {
+              "title": "TC-43 [positive] two members can both request the same Pending slot",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 182,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:58.979Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "31610f90da6473a70427-c1627342d10609f92014",
+              "file": "p1-confirmed-rules.spec.js",
+              "line": 18,
+              "column": 3
+            },
+            {
+              "title": "TC-61 [negative] rescheduling must not be blocked by another member's Pending request",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 200; ok"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 190,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:59.188Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 200; ok"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "31610f90da6473a70427-7def32dbd78ba2379ac4",
+              "file": "p1-confirmed-rules.spec.js",
+              "line": 25,
+              "column": 3
+            },
+            {
+              "title": "TC-42 [negative] a different unit whose name contains another unit's name is not a conflict",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 201; created"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 127,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:59.400Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 201; created"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "31610f90da6473a70427-1c23c8b8eb086e1eb5d1",
+              "file": "p1-confirmed-rules.spec.js",
+              "line": 38,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "R2 Hectare pricing everywhere",
+          "file": "p1-confirmed-rules.spec.js",
+          "line": 48,
+          "column": 6,
+          "specs": [
+            {
+              "title": "TC-63 [negative] POS walk-in is priced unit rate x hectares, not by days",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 201; totalAmount=6000 (expected 3000 x 2 ha = 6000)"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 132,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:59.551Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 201; totalAmount=6000 (expected 3000 x 2 ha = 6000)"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "31610f90da6473a70427-614cda211ba175efc41b",
+              "file": "p1-confirmed-rules.spec.js",
+              "line": 49,
+              "column": 3
+            },
+            {
+              "title": "TC-64 [negative] booking below the unit's minRentalQuantity is rejected",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 400 for 1 ha on a 2 ha minimum"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 114,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:59.700Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 400 for 1 ha on a 2 ha minimum"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "31610f90da6473a70427-2273f91ebe2d825fbfce",
+              "file": "p1-confirmed-rules.spec.js",
+              "line": 60,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "R3 Deposits, late fees, fuel",
+          "file": "p1-confirmed-rules.spec.js",
+          "line": 68,
+          "column": 6,
+          "specs": [
+            {
+              "title": "TC-65 [positive] no deposit is added to the bill",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 128,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:59.834Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "31610f90da6473a70427-fc2986833532c7b5bbbd",
+              "file": "p1-confirmed-rules.spec.js",
+              "line": 69,
+              "column": 3
+            },
+            {
+              "title": "TC-66 [negative] self-operated late fee uses the unit's lateFeePerDay",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 200; lateFee=400 (expected 2 x 200 = 400)"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 227,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:54:59.984Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 200; lateFee=400 (expected 2 x 200 = 400)"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "31610f90da6473a70427-f38a1ed0a458a0cdd001",
+              "file": "p1-confirmed-rules.spec.js",
+              "line": 77,
+              "column": 3
+            },
+            {
+              "title": "TC-67 [negative] no late fee on co-op-operated units",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 200; lateFee=0 (expected 0)"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 195,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:55:00.242Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 200; lateFee=0 (expected 0)"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "31610f90da6473a70427-d37d67a38f5768370c67",
+              "file": "p1-confirmed-rules.spec.js",
+              "line": 86,
+              "column": 3
+            },
+            {
+              "title": "TC-68 [negative] no fuel charge when fuel is included in the rate",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 400; fuelCharge stored=0 (expected 0 or request rejected)"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 177,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:55:00.468Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 400; fuelCharge stored=0 (expected 0 or request rejected)"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "31610f90da6473a70427-c08bfbf89ddebfffc4a0",
+              "file": "p1-confirmed-rules.spec.js",
+              "line": 95,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "p1-pricing-payments.spec.js",
+      "file": "p1-pricing-payments.spec.js",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Pricing",
+          "file": "p1-pricing-payments.spec.js",
+          "line": 10,
+          "column": 6,
+          "specs": [
+            {
+              "title": "TC-17 [negative] client-supplied ratePerHectare must not override the unit's rate",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 201; ratePerHectare=3000; totalAmount=6000 (unit memberRate 3000, 2 ha)"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 230,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:55:00.713Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 201; ratePerHectare=3000; totalAmount=6000 (unit memberRate 3000, 2 ha)"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "99c00a12e7e12160212b-bdf3816726f5c5885148",
+              "file": "p1-pricing-payments.spec.js",
+              "line": 11,
+              "column": 3
+            },
+            {
+              "title": "TC-18 [negative] negative ratePerHectare must not produce a negative/zero total",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 201; totalAmount=6000"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 199,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:55:00.972Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 201; totalAmount=6000"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "99c00a12e7e12160212b-58e3c04eab34bbcc9868",
+              "file": "p1-pricing-payments.spec.js",
+              "line": 19,
+              "column": 3
+            },
+            {
+              "title": "TC-19 [positive] total = unit memberRate x hectares when no rate is sent",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 284,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:55:01.257Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "99c00a12e7e12160212b-f1a8f2a8a5b28fb5af8b",
+              "file": "p1-pricing-payments.spec.js",
+              "line": 27,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "Payments",
+          "file": "p1-pricing-payments.spec.js",
+          "line": 34,
+          "column": 6,
+          "specs": [
+            {
+              "title": "TC-20 [negative] payment above remaining balance -> 400",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 222,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:55:01.565Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "99c00a12e7e12160212b-5feb2f938f9279e2abf4",
+              "file": "p1-pricing-payments.spec.js",
+              "line": 35,
+              "column": 3
+            },
+            {
+              "title": "TC-21 [positive] partial then final payment settles the balance exactly",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 215,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:55:01.809Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "99c00a12e7e12160212b-e0dcd8ea28937bb78270",
+              "file": "p1-pricing-payments.spec.js",
+              "line": 41,
+              "column": 3
+            },
+            {
+              "title": "TC-22 [edge] retried payment with same idempotency key is recorded once",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 270,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:55:02.047Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "99c00a12e7e12160212b-cafab94d92d0b8c09d26",
+              "file": "p1-pricing-payments.spec.js",
+              "line": 53,
+              "column": 3
+            },
+            {
+              "title": "TC-23 [edge] concurrent payments must not exceed the booking total",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 201, 409; entries=1; total recorded=₱3000 on ₱3000 booking"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 221,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:55:02.352Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 201, 409; entries=1; total recorded=₱3000 on ₱3000 booking"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "99c00a12e7e12160212b-053dc04566095135a842",
+              "file": "p1-pricing-payments.spec.js",
+              "line": 62,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "Late fees / return settlement",
+          "file": "p1-pricing-payments.spec.js",
+          "line": 73,
+          "column": 6,
+          "specs": [
+            {
+              "title": "TC-24 [positive] late fee = lateDays x lateFeePerDay and is added to the charge",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 184,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:55:02.599Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "99c00a12e7e12160212b-bca4f2cbe7e3ab60bb79",
+              "file": "p1-pricing-payments.spec.js",
+              "line": 74,
+              "column": 3
+            },
+            {
+              "title": "TC-25 [negative] negative lateDays / charges must be rejected",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 400; settlement=undefined; ledger rows=0"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 146,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:55:02.818Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 400; settlement=undefined; ledger rows=0"
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "99c00a12e7e12160212b-d0430704adcee2e24458",
+              "file": "p1-pricing-payments.spec.js",
+              "line": 85,
+              "column": 3
+            },
+            {
+              "title": "TC-26 [negative] settlement on a booking that was never checked out must be rejected",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "observed",
+                      "description": "HTTP 400; status now \"Cancelled\""
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 174,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-11-28T03:55:02.999Z",
+                      "annotations": [
+                        {
+                          "type": "observed",
+                          "description": "HTTP 400; status now \"Cancelled\""
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "99c00a12e7e12160212b-919d1facaa0b80dffd24",
+              "file": "p1-pricing-payments.spec.js",
+              "line": 94,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-11-28T03:54:46.178Z",
+    "duration": 19495.023,
+    "expected": 50,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}
