@@ -1,5 +1,8 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
+import AdminTablePagination from "../../components/AdminTablePagination";
+import { ADMIN_PAGE_SIZE } from "../../utils/adminTablePagination";
 import { api, getCachedApiData, onReloadLatest } from "../../services/api";
+import PaymentDocuments from "../../components/PaymentDocuments";
 import { useAuth } from "../../context/AuthContext";
 import { computePaymentSummary } from "../../utils/paymentSummary";
 import ManagerSidebar from "../../components/ManagerSidebar";
@@ -126,11 +129,13 @@ export default function Payments() {
   const [statusFilter, setStatusFilter] = useState("All");
   const [dateRangeFilter, setDateRangeFilter] = useState("All Time");
   const [sortBy, setSortBy] = useState("date_desc");
-  const [pageSize, setPageSize] = useState(() => {
+  const adminPagination = user?.role === "admin";
+  const [preferredPageSize, setPageSize] = useState(() => {
     const saved = localStorage.getItem("kimpc_manager_pageSize");
     return saved ? Number(saved) : 8;
   });
-  const [currentPage, setCurrentPage] = useState(1);
+  const pageSize = adminPagination ? ADMIN_PAGE_SIZE : preferredPageSize;
+  const [requestedPage, setCurrentPage] = useState(1);
 
   // Active modals by booking ID
   const [viewingBookingId, setViewingBookingId] = useState(null);
@@ -417,6 +422,7 @@ export default function Payments() {
     return list;
   }, [allBookings, searchQuery, statusFilter, dateRangeFilter, sortBy, mountNow]);
 
+  const currentPage = adminPagination ? Math.min(requestedPage, Math.max(1, Math.ceil(filteredBookings.length / pageSize))) : requestedPage;
   const totalPages = Math.ceil(filteredBookings.length / pageSize) || 1;
   const paginatedBookings = useMemo(
     () => filteredBookings.slice((currentPage - 1) * pageSize, currentPage * pageSize),
@@ -426,14 +432,6 @@ export default function Payments() {
   useEffect(() => {
     setCurrentPage(1);
   }, [searchQuery, statusFilter, dateRangeFilter, sortBy]);
-
-  // Helper to get default OR number for a booking payment entry
-  const generateNextOrNo = (booking) => {
-    const yr = new Date().getFullYear();
-    const seq = String((booking?.paymentHistory?.length || 0) + 1).padStart(2, "0");
-    const suffix = booking ? String(booking.id).replace(/\D/g, "") || booking.rawId.slice(-4).toUpperCase() : "0001";
-    return `OR-${yr}-${suffix}-${seq}`;
-  };
 
   // Build eligible original payments for Refund Payment mode
   const getRefundableEntryOptions = (booking) => {
@@ -495,7 +493,7 @@ export default function Payments() {
         : picked?.paymentMethod || "Cash",
       referenceNumber: "",
       dateReceived: toLocalDateTimeInputValue(),
-      receiptNo: generateNextOrNo(picked),
+      receiptNo: "",
       notes:
         isRefundMode && picked?.cancellationReason
           ? `Refund due to ${picked.bookingStatus.toLowerCase()} booking (${picked.cancellationReason})`
@@ -541,7 +539,7 @@ export default function Payments() {
           ? firstRefundable?.entry?.paymentMethod || selected?.paymentMethod || "Cash"
           : selected?.paymentMethod || "Cash",
         referenceNumber: "",
-        receiptNo: generateNextOrNo(selected),
+        receiptNo: "",
         notes:
           isRefundMode && selected?.cancellationReason
             ? `Refund due to ${selected.bookingStatus.toLowerCase()} booking (${selected.cancellationReason})`
@@ -583,7 +581,7 @@ export default function Payments() {
       paymentMethod: isRefund
         ? firstRefundable?.entry?.paymentMethod || target?.paymentMethod || "Cash"
         : target?.paymentMethod || prev.paymentMethod,
-      receiptNo: generateNextOrNo(target),
+      receiptNo: "",
       notes:
         isRefund && target?.cancellationReason
           ? `Refund due to ${target.bookingStatus.toLowerCase()} booking (${target.cancellationReason})`
@@ -1301,61 +1299,65 @@ export default function Payments() {
             </div>
 
             {/* Pagination Footer */}
-            <div className="wz-table-footer" style={{ padding: "14px 20px", borderTop: "1px solid var(--wz-border)", background: "#ffffff" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "var(--wz-text-muted, #64748b)" }}>
-                <span>Results per page:</span>
-                <select
-                  className="wz-dropdown-select"
-                  value={pageSize}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    setPageSize(val);
-                    setCurrentPage(1);
-                    localStorage.setItem("kimpc_manager_pageSize", String(val));
-                  }}
-                >
-                  <option value="8">8</option>
-                  <option value="16">16</option>
-                  <option value="24">24</option>
-                  <option value="50">50</option>
-                </select>
-                <span style={{ marginLeft: "12px" }}>
-                  Showing {filteredBookings.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
-                  {Math.min(currentPage * pageSize, filteredBookings.length)} of {filteredBookings.length} bookings
-                </span>
-              </div>
-
-              <div className="wz-pagination-btns">
-                <button
-                  type="button"
-                  className="wz-page-btn"
-                  disabled={currentPage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  title="Previous Page"
-                >
-                  &lt;
-                </button>
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
-                    onClick={() => setCurrentPage(p)}
+            {adminPagination ? (
+              <AdminTablePagination label="Payments" page={currentPage} total={filteredBookings.length} onPageChange={setCurrentPage} />
+            ) : (
+              <div className="wz-table-footer" style={{ padding: "14px 20px", borderTop: "1px solid var(--wz-border)", background: "#ffffff" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "var(--wz-text-muted, #64748b)" }}>
+                  <span>Results per page:</span>
+                  <select
+                    className="wz-dropdown-select"
+                    value={pageSize}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setPageSize(val);
+                      setCurrentPage(1);
+                      localStorage.setItem("kimpc_manager_pageSize", String(val));
+                    }}
                   >
-                    {p}
+                    <option value="8">8</option>
+                    <option value="16">16</option>
+                    <option value="24">24</option>
+                    <option value="50">50</option>
+                  </select>
+                  <span style={{ marginLeft: "12px" }}>
+                    Showing {filteredBookings.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
+                    {Math.min(currentPage * pageSize, filteredBookings.length)} of {filteredBookings.length} bookings
+                  </span>
+                </div>
+
+                <div className="wz-pagination-btns">
+                  <button
+                    type="button"
+                    className="wz-page-btn"
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    title="Previous Page"
+                  >
+                    &lt;
                   </button>
-                ))}
-                <button
-                  type="button"
-                  className="wz-page-btn"
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  title="Next Page"
-                >
-                  &gt;
-                </button>
+                  {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
+                      onClick={() => setCurrentPage(p)}
+                    >
+                      {p}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="wz-page-btn"
+                    disabled={currentPage >= totalPages}
+onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    title="Next Page"
+                  >
+                    &gt;
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </section>
         </div>
       </main>
@@ -1486,8 +1488,7 @@ export default function Payments() {
                         id="rec-or-number"
                         className="wz-payrec-control mono"
                         type="text"
-                        required
-                        placeholder="OR-2026-0001"
+                        placeholder="Optional manual receipt number"
                         value={paymentForm.receiptNo}
                         onChange={(e) => setPaymentForm((prev) => ({ ...prev, receiptNo: e.target.value }))}
                       />
@@ -2443,6 +2444,7 @@ export default function Payments() {
                 Print Statement
               </button>
             </div>
+            <PaymentDocuments key={receiptBooking.rawId} bookingId={receiptBooking.rawId} history={receiptBooking.paymentHistory} />
           </div>
         </div>
       )}

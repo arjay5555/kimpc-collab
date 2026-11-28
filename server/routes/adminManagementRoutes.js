@@ -112,6 +112,11 @@ const findAccountQuery = (email) => ({
   ],
 });
 
+async function statusChangeFailed(email, res) {
+  if (!await Account.exists(findAccountQuery(email))) return fail(res, 404, "Account not found in cooperative database.");
+  return fail(res, 409, "The account holder must activate their email before the status can be changed.");
+}
+
 // Verify & Activate a newly registered or suspended account
 router.all(["/admin/accounts/:email/activate", "/accounts/:email/activate"], async (req, res) => {
   try {
@@ -119,9 +124,8 @@ router.all(["/admin/accounts/:email/activate", "/accounts/:email/activate"], asy
     const adminEmail = getAdminEmail(req);
 
     const account = await Account.findOneAndUpdate(
-      findAccountQuery(targetEmail),
+      { ...findAccountQuery(targetEmail), emailVerified: true },
       {
-        emailVerified: true,
         verificationStatus: "verified",
         isSuspended: false,
         verifiedAt: new Date(),
@@ -131,7 +135,7 @@ router.all(["/admin/accounts/:email/activate", "/accounts/:email/activate"], asy
       { new: true }
     );
 
-    if (!account) return fail(res, 404, "Account not found in cooperative database.");
+    if (!account) return statusChangeFailed(targetEmail, res);
 
     await logAudit({
       action: "ACCOUNT_ACTIVATED",
@@ -164,7 +168,7 @@ router.all(["/admin/accounts/:email/deactivate", "/accounts/:email/deactivate"],
     const reason = clean(req.body?.reason || "Deactivated by administrator");
 
     const account = await Account.findOneAndUpdate(
-      findAccountQuery(targetEmail),
+      { ...findAccountQuery(targetEmail), emailVerified: true },
       {
         isSuspended: true,
         suspendedAt: new Date(),
@@ -174,7 +178,7 @@ router.all(["/admin/accounts/:email/deactivate", "/accounts/:email/deactivate"],
       { new: true }
     );
 
-    if (!account) return fail(res, 404, "Account not found in cooperative database.");
+    if (!account) return statusChangeFailed(targetEmail, res);
 
     await logAudit({
       action: "ACCOUNT_DEACTIVATED",
@@ -201,9 +205,8 @@ router.all(["/admin/accounts/:email/verify", "/accounts/:email/verify"], async (
     const adminEmail = getAdminEmail(req);
 
     const account = await Account.findOneAndUpdate(
-      findAccountQuery(targetEmail),
+      { ...findAccountQuery(targetEmail), emailVerified: true },
       {
-        emailVerified: true,
         verificationStatus: "verified",
         isSuspended: false,
         verifiedAt: new Date(),
@@ -213,7 +216,7 @@ router.all(["/admin/accounts/:email/verify", "/accounts/:email/verify"], async (
       { new: true }
     );
 
-    if (!account) return fail(res, 404, "Account not found in cooperative database.");
+    if (!account) return statusChangeFailed(targetEmail, res);
 
     await logAudit({
       action: "ACCOUNT_VERIFIED_AND_ACTIVATED",
@@ -241,9 +244,8 @@ router.all(["/admin/accounts/:email/decline", "/accounts/:email/decline"], async
     const reason = clean(req.body?.reason || "Application declined by administrator");
 
     const account = await Account.findOneAndUpdate(
-      findAccountQuery(targetEmail),
+      { ...findAccountQuery(targetEmail), emailVerified: true },
       {
-        emailVerified: false,
         verificationStatus: "declined",
         isSuspended: true,
         suspensionReason: reason,
@@ -252,7 +254,7 @@ router.all(["/admin/accounts/:email/decline", "/accounts/:email/decline"], async
       { new: true }
     );
 
-    if (!account) return fail(res, 404, "Account not found in cooperative database.");
+    if (!account) return statusChangeFailed(targetEmail, res);
 
     await logAudit({
       action: "ACCOUNT_REGISTRATION_DECLINED",
@@ -283,23 +285,25 @@ router.all(["/admin/accounts/:email/toggle-active", "/accounts/:email/toggle-act
     }
 
     const existing = await Account.findOne(findAccountQuery(targetEmail));
-    if (!existing) return fail(res, 404, "Account not found in cooperative database.");
+    if (!existing || !existing.emailVerified) return statusChangeFailed(targetEmail, res);
 
     // Toggle suspended state (deactivated = isSuspended: true)
     const newSuspendedState = !existing.isSuspended;
     const reason = clean(req.body?.reason || (newSuspendedState ? "Deactivated by administrator" : ""));
 
     const account = await Account.findOneAndUpdate(
-      { _id: existing._id },
+      { _id: existing._id, emailVerified: true },
       {
         isSuspended: newSuspendedState,
         suspendedAt: newSuspendedState ? new Date() : null,
         suspensionReason: newSuspendedState ? reason : "",
-        ...(newSuspendedState ? {} : { verificationStatus: "verified", emailVerified: true }),
+        ...(newSuspendedState ? {} : { verificationStatus: "verified" }),
         $inc: { version: 1 },
       },
       { new: true }
     );
+
+    if (!account) return statusChangeFailed(targetEmail, res);
 
     await logAudit({
       action: newSuspendedState ? "ACCOUNT_DEACTIVATED" : "ACCOUNT_ACTIVATED",

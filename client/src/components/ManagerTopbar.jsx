@@ -3,11 +3,17 @@ import { Link, useLocation } from "react-router-dom";
 import { getCoverPermissions, featureForPath, accessFor } from "../services/coverAccess";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../services/api";
+import AdminTopbar from "./AdminTopbar";
 import ProfileDropdown from "./ProfileDropdown";
 import SettingsModal from "./SettingsModal";
 import { SidebarToggleButton } from "./SidebarDrawer";
 
-export default function ManagerTopbar({
+export default function ManagerTopbar(props) {
+  const { user } = useAuth();
+  return user?.role === "admin" ? <AdminTopbar {...props} /> : <ManagerPortalTopbar {...props} />;
+}
+
+function ManagerPortalTopbar({
   title = "Dashboard",
   subtitle = "",
   searchQuery = "",

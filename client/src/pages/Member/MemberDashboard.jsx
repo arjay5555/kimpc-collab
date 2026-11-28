@@ -514,7 +514,7 @@ export default function MemberDashboard() {
                     flexShrink: 0,
                   }}
                   onError={(e) => {
-                    e.currentTarget.src = "/images/kimpc logo.png";
+                    e.currentTarget.src = "/api/public/system-logo";
                     e.currentTarget.style.objectFit = "contain";
                     e.currentTarget.style.padding = "10px";
                   }}

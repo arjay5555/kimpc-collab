@@ -65,13 +65,6 @@ function updateEnvFile(keyValueMap) {
 const DEFAULT_GOOGLE_CLIENT_ID = (process.env.DEFAULT_GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || "").trim();
 const DEFAULT_GOOGLE_CLIENT_SECRET = (process.env.DEFAULT_GOOGLE_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET || "").trim();
 
-// 2. Facebook OAuth Credentials
-const DEFAULT_FACEBOOK_APP_ID =
-  (process.env.DEFAULT_FACEBOOK_APP_ID || process.env.FACEBOOK_APP_ID || "").trim();
-
-const DEFAULT_FACEBOOK_APP_SECRET =
-  (process.env.DEFAULT_FACEBOOK_APP_SECRET || process.env.FACEBOOK_APP_SECRET || "").trim();
-
 // 3. Google reCAPTCHA v2 Credentials
 const DEFAULT_RECAPTCHA_SITE_KEY =
   (process.env.DEFAULT_RECAPTCHA_SITE_KEY || process.env.RECAPTCHA_SITE_KEY || "").trim();
@@ -173,20 +166,6 @@ async function getAcceptedGoogleClientIds() {
   return ids.filter(Boolean);
 }
 
-async function getEffectiveFacebookKeys() {
-  const { mode, version, values } = await active("facebook");
-  return { appId: values.appId, appSecret: values.appSecret, isCustom: mode === "custom", version };
-}
-
-/** Active Facebook app plus the previous one during the post-switch grace window. */
-async function getAcceptedFacebookApps() {
-  const current = await getEffectiveFacebookKeys();
-  const apps = [{ appId: current.appId, appSecret: current.appSecret }];
-  const prev = await integrationConfig.getPreviousConfig("facebook").catch(() => null);
-  if (prev?.appId && prev.appId !== current.appId) apps.push({ appId: prev.appId, appSecret: prev.appSecret });
-  return apps.filter((a) => a.appId && a.appSecret);
-}
-
 async function getEffectiveRecaptchaKeys() {
   const { mode, version, values } = await active("recaptcha");
   return { siteKey: values.siteKey, secretKey: values.secretKey, isCustom: mode === "custom", version };
@@ -231,8 +210,6 @@ module.exports = {
   updateEnvFile,
   DEFAULT_GOOGLE_CLIENT_ID,
   DEFAULT_GOOGLE_CLIENT_SECRET,
-  DEFAULT_FACEBOOK_APP_ID,
-  DEFAULT_FACEBOOK_APP_SECRET,
   DEFAULT_RECAPTCHA_SITE_KEY,
   DEFAULT_RECAPTCHA_SECRET_KEY,
   DEFAULT_WEATHER_API_KEY,
@@ -252,8 +229,6 @@ module.exports = {
   maskValue,
   getEffectiveGoogleKeys,
   getAcceptedGoogleClientIds,
-  getEffectiveFacebookKeys,
-  getAcceptedFacebookApps,
   getEffectiveRecaptchaKeys,
   getEffectiveWeatherKey,
   getEffectiveOrsKey,

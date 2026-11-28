@@ -116,6 +116,19 @@ const GLYPHS = {
       <circle cx="7.9" cy="8.9" r="1.3" />
     </>
   ),
+  profile: (
+    <>
+      <circle cx="12" cy="8" r="3.5" />
+      <path d="M5 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2" />
+    </>
+  ),
+  drivers: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="2" />
+      <path d="M4 9l6 2m4 0 6-2m-8 5v7" />
+    </>
+  ),
   operator: (
     <>
       <path d="M5 12.6v-1.4a7 7 0 0 1 14 0v1.4" />
@@ -136,6 +149,7 @@ const GLYPHS = {
       <path d="M13.8 20.6a2 2 0 0 1-3.6 0" />
     </>
   ),
+  edit: <path d="m14 5 5 5M4 20l1-5L16 4a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19l-5 1Z" />,
   arrow: <path d="M5 12h14M13 6l6 6-6 6" />,
 };
 

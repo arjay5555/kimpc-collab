@@ -42,7 +42,6 @@ export default function AdminIntegrations() {
   const { user } = useAuth();
   const [settings, setSettings] = useState({
     googleLoginEnabled: true,
-    facebookLoginEnabled: false,
     recaptchaEnabled: true,
     weatherEnabled: true,
     oneSignalEnabled: true,
@@ -58,7 +57,6 @@ export default function AdminIntegrations() {
   // Customizable API Keys State
   const [apiKeys, setApiKeys] = useState({
     google: { clientId: "", clientSecret: "", isCustom: false, source: "default" },
-    facebook: { appId: "", appSecret: "", isCustom: false, source: "default" },
     recaptcha: { siteKey: "", secretKey: "", isCustom: false, source: "default" },
     weather: { apiKey: "", isCustom: false, source: "default" },
     oneSignal: { appId: "", restApiKey: "", isCustom: false, source: "default" },
@@ -72,7 +70,6 @@ export default function AdminIntegrations() {
   // Drawer expansion state (toggled via Edit icon)
   const [expandedKeys, setExpandedKeys] = useState({
     google: false,
-    facebook: false,
     recaptcha: false,
     weather: false,
     oneSignal: false,
@@ -83,23 +80,6 @@ export default function AdminIntegrations() {
     ocrSpace: false,
   });
 
-  // Depot / Office Dispatch Origin State
-  const [depotConfig, setDepotConfig] = useState({
-    name: "KIMPC Motor Pool / Depot (Poblacion, Kalilangan)",
-    address: "Poblacion, Kalilangan, Bukidnon",
-    lat: 7.8211,
-    lng: 124.7314,
-    isCustom: false,
-  });
-  const [depotForm, setDepotForm] = useState({
-    name: "",
-    address: "",
-    lat: 7.8211,
-    lng: 124.7314,
-  });
-  const [depotEditing, setDepotEditing] = useState(false);
-  const [depotSaving, setDepotSaving] = useState(false);
-  const [depotFeedback, setDepotFeedback] = useState(null);
 
   // 6-Digit PIN Security Modal State
   const [pinModal, setPinModal] = useState({
@@ -670,7 +650,6 @@ export default function AdminIntegrations() {
       if (res.ok && res.data) {
         setSettings({
           googleLoginEnabled: res.data.googleLoginEnabled ?? true,
-          facebookLoginEnabled: res.data.facebookLoginEnabled ?? false,
           recaptchaEnabled: res.data.recaptchaEnabled ?? true,
           weatherEnabled: res.data.weatherEnabled ?? true,
           oneSignalEnabled: res.data.oneSignalEnabled ?? true,
@@ -706,26 +685,8 @@ export default function AdminIntegrations() {
     }
   };
 
-  const fetchDepotConfig = async () => {
-    try {
-      const res = await api("/geo/depot", { skipCache: true });
-      if (res.ok && res.data?.depot) {
-        setDepotConfig(res.data.depot);
-        setDepotForm({
-          name: res.data.depot.name || "",
-          address: res.data.depot.address || "",
-          lat: res.data.depot.lat ?? 7.8211,
-          lng: res.data.depot.lng ?? 124.7314,
-        });
-      }
-    } catch (e) {
-      console.warn("Could not load depot config:", e);
-    }
-  };
-
   useEffect(() => {
     fetchSettingsAndKeys();
-    fetchDepotConfig();
   }, []);
 
   // Update a single setting switch with dual-route guarantee (dedicated endpoint + fallback PUT)
@@ -773,12 +734,7 @@ export default function AdminIntegrations() {
       updateSetting("/admin/settings/google-login", "googleLoginEnabled", nextState, "Google Sign-In");
     });
   };
-  const handleToggleFacebook = () => {
-    const nextState = !settings.facebookLoginEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Facebook Sign-In`, () => {
-      updateSetting("/admin/settings/facebook-login", "facebookLoginEnabled", nextState, "Facebook Sign-In");
-    });
-  };
+
   const handleToggleRecaptcha = () => {
     const nextState = !settings.recaptchaEnabled;
     requestPinAuthorization(`${nextState ? "enable" : "disable"} Google reCAPTCHA v2`, () => {
@@ -829,89 +785,6 @@ export default function AdminIntegrations() {
   };
 
   // Save / Reset Handlers for Customizable Keys
-  const handleSaveDepotLocation = async (e) => {
-    if (e && typeof e.preventDefault === "function") e.preventDefault();
-    const latNum = Number(depotForm.lat);
-    const lngNum = Number(depotForm.lng);
-    if (!Number.isFinite(latNum) || !Number.isFinite(lngNum) || Math.abs(latNum) > 90 || Math.abs(lngNum) > 180) {
-      setDepotFeedback({ isError: true, message: "Valid numeric latitude (-90 to 90) and longitude (-180 to 180) are required." });
-      return;
-    }
-
-    setDepotSaving(true);
-    setDepotFeedback(null);
-    try {
-      const res = await api("/geo/depot", {
-        method: "PUT",
-        body: {
-          name: depotForm.name.trim(),
-          address: depotForm.address.trim(),
-          lat: latNum,
-          lng: lngNum,
-        },
-      });
-      if (res.ok && res.data?.depot) {
-        setDepotConfig(res.data.depot);
-        setDepotFeedback({ isError: false, message: "KIMPC Office / Motor Pool Depot location saved successfully!" });
-        setDepotEditing(false);
-        setTimeout(() => setDepotFeedback(null), 4000);
-      } else {
-        setDepotFeedback({ isError: true, message: res.data?.error || "Failed to update depot location." });
-      }
-    } catch {
-      setDepotFeedback({ isError: true, message: "Network error saving depot location." });
-    } finally {
-      setDepotSaving(false);
-    }
-  };
-
-  const handleResetDepotLocation = async () => {
-    if (!window.confirm("Reset Office & Motor Pool Depot location back to system default (Poblacion, Kalilangan)?")) return;
-    setDepotSaving(true);
-    setDepotFeedback(null);
-    try {
-      const res = await api("/geo/depot/reset", { method: "POST" });
-      if (res.ok && res.data?.depot) {
-        setDepotConfig(res.data.depot);
-        setDepotForm({
-          name: res.data.depot.name || "",
-          address: res.data.depot.address || "",
-          lat: res.data.depot.lat ?? 7.8211,
-          lng: res.data.depot.lng ?? 124.7314,
-        });
-        setDepotFeedback({ isError: false, message: "Depot reset to system default." });
-        setDepotEditing(false);
-        setTimeout(() => setDepotFeedback(null), 4000);
-      } else {
-        setDepotFeedback({ isError: true, message: res.data?.error || "Failed to reset depot." });
-      }
-    } catch {
-      setDepotFeedback({ isError: true, message: "Network error resetting depot." });
-    } finally {
-      setDepotSaving(false);
-    }
-  };
-
-  const handleUseCurrentGpsForDepot = () => {
-    if (!navigator.geolocation) {
-      alert("GPS Geolocation is not supported in this browser.");
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setDepotForm((prev) => ({
-          ...prev,
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-        }));
-      },
-      () => {
-        alert("GPS location permission was denied. You can manually enter latitude & longitude.");
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
-  };
-
   return (
     <div className="wz-dashboard-container">
       {/* ================= Left Navigation Sidebar ================= */}
@@ -925,7 +798,6 @@ export default function AdminIntegrations() {
           subtitle="Configure third-party service connections, custom API credentials (.env), and operational switches."
           settings={settings}
           onToggleGoogle={handleToggleGoogle}
-          onToggleFacebook={handleToggleFacebook}
           onToggleRecaptcha={handleToggleRecaptcha}
           onToggleWeather={handleToggleWeather}
           onToggleOneSignal={handleToggleOneSignal}
@@ -1112,126 +984,6 @@ export default function AdminIntegrations() {
               <IntegrationTestPanel
                 state={apiKeys.google}
                 onStateChange={(next) => applyIntegrationState("google", next)}
-                onReload={fetchSettingsAndKeys}
-              />
-            )}
-          </div>
-
-          {/* ================= 2. Facebook Sign-In ================= */}
-          <div style={{ borderBottom: "1px solid #f1f5f9" }}>
-            <div
-              className="wz-integration-row"
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                padding: "16px 24px",
-                background: "#ffffff",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
-                <div
-                  style={{
-                    width: "42px",
-                    height: "42px",
-                    borderRadius: "10px",
-                    background: "#ffffff",
-                    border: "1px solid #edf2f7",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    padding: "4px",
-                    boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
-                    flexShrink: 0,
-                    overflow: "hidden",
-                  }}
-                >
-                  <img
-                    src="/images/FB LOGO.webp"
-                    alt="Facebook"
-                    style={{ width: "100%", height: "100%", objectFit: "contain" }}
-                  />
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                  <strong style={{ fontSize: "0.96rem", color: "#0f172a" }}>Facebook Sign-In</strong>
-                  <ApiSourceBadge isCustom={Boolean(apiKeys.facebook?.isCustom)} />
-                </div>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                {/* Edit customizable credentials icon button */}
-                <button
-                  type="button"
-                  onClick={() => handleRequestEdit("facebook", "Facebook Sign-In")}
-                  style={{
-                    background: "none",
-                    border: "none",
-                    padding: "4px",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    cursor: "pointer",
-                    color: expandedKeys.facebook
-                      ? "#166534"
-                      : apiKeys.facebook?.isCustom
-                      ? "#15803d"
-                      : "#64748b",
-                    position: "relative",
-                    transition: "color 0.15s ease",
-                  }}
-                  title={
-                    apiKeys.facebook?.isCustom
-                      ? "Custom Facebook credentials active (Click to edit)"
-                      : "Edit Facebook credentials"
-                  }
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                  </svg>
-                  {apiKeys.facebook?.isCustom && (
-                    <span
-                      style={{
-                        position: "absolute",
-                        top: "1px",
-                        right: "0px",
-                        width: "6px",
-                        height: "6px",
-                        borderRadius: "50%",
-                        background: "#16a34a",
-                        border: "1px solid #ffffff",
-                      }}
-                      title="Custom key active"
-                    />
-                  )}
-                </button>
-                <span
-                  style={{
-                    fontSize: "0.82rem",
-                    fontWeight: 700,
-                    color: settings.facebookLoginEnabled ? "#16a34a" : "#64748b",
-                    minWidth: "55px",
-                    textAlign: "right",
-                  }}
-                >
-                  {settings.facebookLoginEnabled ? "Enabled" : "Disabled"}
-                </span>
-                <label className="wz-switch-toggle">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(settings.facebookLoginEnabled)}
-                    onChange={handleToggleFacebook}
-                  />
-                  <span className="wz-switch-slider" />
-                </label>
-              </div>
-            </div>
-
-            {/* Custom Facebook Keys Expandable Drawer */}
-            {expandedKeys.facebook && (
-              <IntegrationTestPanel
-                state={apiKeys.facebook}
-                onStateChange={(next) => applyIntegrationState("facebook", next)}
                 onReload={fetchSettingsAndKeys}
               />
             )}
@@ -2069,329 +1821,6 @@ export default function AdminIntegrations() {
               />
             )}
 
-            {/* KIMPC Office & Motor Pool Depot Dispatch Origin Section */}
-            <div
-              style={{
-                background: "#f0fdf4",
-                padding: "16px 24px",
-                borderTop: "1px solid #dcfce7",
-                display: "flex",
-                flexDirection: "column",
-                gap: "12px",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "10px" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <div
-                    style={{
-                      width: "32px",
-                      height: "32px",
-                      borderRadius: "8px",
-                      background: "#16a34a",
-                      color: "#ffffff",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      fontSize: "1rem",
-                      flexShrink: 0,
-                    }}
-                  >
-                    📍
-                  </div>
-                  <div>
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                      <span style={{ fontSize: "0.86rem", fontWeight: 700, color: "#14532d" }}>
-                        KIMPC Central Office & Depot Origin
-                      </span>
-                      <span
-                        style={{
-                          fontSize: "0.7rem",
-                          fontWeight: 700,
-                          padding: "2px 8px",
-                          borderRadius: "999px",
-                          background: depotConfig.isCustom ? "#bbf7d0" : "#e2e8f0",
-                          color: depotConfig.isCustom ? "#166534" : "#475569",
-                        }}
-                      >
-                        {depotConfig.isCustom ? "Custom Office Coordinates" : "Default (Kalilangan Poblacion)"}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: "0.75rem", color: "#15803d", marginTop: "2px" }}>
-                      Origin point used to compute delivery routes, highway distance, and ETAs when members book machinery.
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", gap: "8px" }}>
-                  {depotConfig.isCustom && !depotEditing && (
-                    <button
-                      type="button"
-                      onClick={handleResetDepotLocation}
-                      disabled={depotSaving}
-                      style={{
-                        padding: "5px 12px",
-                        background: "#fff1f2",
-                        color: "#be123c",
-                        border: "1px solid #fecdd3",
-                        borderRadius: "7px",
-                        fontSize: "0.76rem",
-                        fontWeight: 700,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Reset Default
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDepotEditing(!depotEditing);
-                      setDepotFeedback(null);
-                    }}
-                    style={{
-                      padding: "5px 14px",
-                      background: depotEditing ? "#e2e8f0" : "#15803d",
-                      color: depotEditing ? "#334155" : "#ffffff",
-                      border: "none",
-                      borderRadius: "7px",
-                      fontSize: "0.76rem",
-                      fontWeight: 700,
-                      cursor: "pointer",
-                    }}
-                  >
-                    {depotEditing ? "Cancel" : "Edit Office Location"}
-                  </button>
-                </div>
-              </div>
-
-              {!depotEditing ? (
-                <div
-                  style={{
-                    background: "#ffffff",
-                    borderRadius: "8px",
-                    border: "1px solid #bbf7d0",
-                    padding: "12px 16px",
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-                    gap: "12px",
-                    fontSize: "0.8rem",
-                  }}
-                >
-                  <div>
-                    <span style={{ color: "#64748b", fontSize: "0.72rem", fontWeight: 600, display: "block" }}>
-                      OFFICE / DEPOT NAME
-                    </span>
-                    <strong style={{ color: "#0f172a" }}>{depotConfig.name}</strong>
-                  </div>
-                  <div>
-                    <span style={{ color: "#64748b", fontSize: "0.72rem", fontWeight: 600, display: "block" }}>
-                      PHYSICAL ADDRESS
-                    </span>
-                    <span style={{ color: "#334155" }}>{depotConfig.address || "Poblacion, Kalilangan, Bukidnon"}</span>
-                  </div>
-                  <div>
-                    <span style={{ color: "#64748b", fontSize: "0.72rem", fontWeight: 600, display: "block" }}>
-                      COORDINATES (LAT, LNG)
-                    </span>
-                    <span style={{ fontFamily: "monospace", color: "#1e293b", fontWeight: 600 }}>
-                      {Number(depotConfig.lat).toFixed(6)}, {Number(depotConfig.lng).toFixed(6)}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <form
-                  onSubmit={handleSaveDepotLocation}
-                  style={{
-                    background: "#ffffff",
-                    borderRadius: "8px",
-                    border: "1px solid #86efac",
-                    padding: "14px 16px",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "10px",
-                  }}
-                >
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "10px" }}>
-                    <div>
-                      <label style={{ fontSize: "0.74rem", fontWeight: 700, color: "#334155", display: "block", marginBottom: "4px" }}>
-                        Office / Depot Name
-                      </label>
-                      <input
-                        type="text"
-                        value={depotForm.name}
-                        onChange={(e) => setDepotForm((p) => ({ ...p, name: e.target.value }))}
-                        placeholder="e.g. KIMPC Motor Pool / Depot (Poblacion, Kalilangan)"
-                        style={{
-                          width: "100%",
-                          padding: "7px 10px",
-                          borderRadius: "6px",
-                          border: "1px solid #cbd5e1",
-                          fontSize: "0.82rem",
-                        }}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: "0.74rem", fontWeight: 700, color: "#334155", display: "block", marginBottom: "4px" }}>
-                        Physical Street Address
-                      </label>
-                      <input
-                        type="text"
-                        value={depotForm.address}
-                        onChange={(e) => setDepotForm((p) => ({ ...p, address: e.target.value }))}
-                        placeholder="e.g. Purok 2, Poblacion, Kalilangan, Bukidnon"
-                        style={{
-                          width: "100%",
-                          padding: "7px 10px",
-                          borderRadius: "6px",
-                          border: "1px solid #cbd5e1",
-                          fontSize: "0.82rem",
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                    <div>
-                      <label style={{ fontSize: "0.74rem", fontWeight: 700, color: "#334155", display: "block", marginBottom: "4px" }}>
-                        Latitude (Decimal)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.000001"
-                        value={depotForm.lat}
-                        onChange={(e) => setDepotForm((p) => ({ ...p, lat: e.target.value }))}
-                        placeholder="7.821100"
-                        style={{
-                          width: "100%",
-                          padding: "7px 10px",
-                          borderRadius: "6px",
-                          border: "1px solid #cbd5e1",
-                          fontSize: "0.82rem",
-                          fontFamily: "monospace",
-                        }}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: "0.74rem", fontWeight: 700, color: "#334155", display: "block", marginBottom: "4px" }}>
-                        Longitude (Decimal)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.000001"
-                        value={depotForm.lng}
-                        onChange={(e) => setDepotForm((p) => ({ ...p, lng: e.target.value }))}
-                        placeholder="124.731400"
-                        style={{
-                          width: "100%",
-                          padding: "7px 10px",
-                          borderRadius: "6px",
-                          border: "1px solid #cbd5e1",
-                          fontSize: "0.82rem",
-                          fontFamily: "monospace",
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginTop: "4px" }}>
-                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                      <button
-                        type="button"
-                        onClick={handleUseCurrentGpsForDepot}
-                        style={{
-                          padding: "5px 10px",
-                          fontSize: "0.74rem",
-                          fontWeight: 600,
-                          background: "#eff6ff",
-                          color: "#1d4ed8",
-                          border: "1px solid #bfdbfe",
-                          borderRadius: "6px",
-                          cursor: "pointer",
-                        }}
-                      >
-                        📍 Use My Current GPS
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDepotForm((p) => ({
-                            ...p,
-                            lat: 7.8211,
-                            lng: 124.7314,
-                            name: "KIMPC Motor Pool / Depot (Poblacion, Kalilangan)",
-                            address: "Poblacion, Kalilangan, Bukidnon",
-                          }))
-                        }
-                        style={{
-                          padding: "5px 10px",
-                          fontSize: "0.74rem",
-                          fontWeight: 600,
-                          background: "#f8fafc",
-                          color: "#475569",
-                          border: "1px solid #cbd5e1",
-                          borderRadius: "6px",
-                          cursor: "pointer",
-                        }}
-                      >
-                        Kalilangan Poblacion Center
-                      </button>
-                    </div>
-
-                    <div style={{ display: "flex", gap: "8px" }}>
-                      <button
-                        type="button"
-                        onClick={() => setDepotEditing(false)}
-                        disabled={depotSaving}
-                        style={{
-                          padding: "6px 14px",
-                          background: "#f1f5f9",
-                          color: "#475569",
-                          border: "none",
-                          borderRadius: "6px",
-                          fontSize: "0.78rem",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={depotSaving}
-                        style={{
-                          padding: "6px 18px",
-                          background: "#15803d",
-                          color: "#ffffff",
-                          border: "none",
-                          borderRadius: "6px",
-                          fontSize: "0.78rem",
-                          fontWeight: 700,
-                          cursor: "pointer",
-                        }}
-                      >
-                        {depotSaving ? "Saving Depot..." : "Save Office Location"}
-                      </button>
-                    </div>
-                  </div>
-                </form>
-              )}
-
-              {depotFeedback && (
-                <div
-                  style={{
-                    fontSize: "0.78rem",
-                    fontWeight: 600,
-                    color: depotFeedback.isError ? "#b91c1c" : "#15803d",
-                    background: depotFeedback.isError ? "#fef2f2" : "#f0fdf4",
-                    padding: "6px 12px",
-                    borderRadius: "6px",
-                    border: `1px solid ${depotFeedback.isError ? "#fca5a5" : "#86efac"}`,
-                  }}
-                >
-                  {depotFeedback.message}
-                </div>
-              )}
-            </div>
           </div>
 
           {/* ================= 10. OCR.space GCash Receipt Scanner ================= */}

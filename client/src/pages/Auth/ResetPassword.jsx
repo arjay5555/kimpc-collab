@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api } from "../../services/api";
+import { PASSWORD_LEVEL_LABELS, PASSWORD_RULES, passwordLevel, validateSignupField } from "../../utils/signupValidation";
 import "../../styles/login-coop.css";
 
 export default function ResetPassword() {
@@ -106,6 +107,10 @@ export default function ResetPassword() {
     return () => clearInterval(interval);
   }, [resetSuccess, navigate]);
 
+  const pwdLevel = passwordLevel(newPassword);
+  const passwordError = newPassword ? validateSignupField("password", newPassword) : "";
+  const confirmError = confirmPassword && confirmPassword !== newPassword ? "Confirmation password does not match." : "";
+
   const handleSubmit = async (e) => {
     e.preventDefault();
 
@@ -114,8 +119,9 @@ export default function ResetPassword() {
       return;
     }
 
-    if (newPassword.length < 6) {
-      setFeedback({ message: "Password must be at least 6 characters.", isError: true });
+    const pwdErr = validateSignupField("password", newPassword);
+    if (pwdErr) {
+      setFeedback({ message: `Password: ${pwdErr}. Must be at least 8 characters and include a letter and a number.`, isError: true });
       return;
     }
 
@@ -162,7 +168,7 @@ export default function ResetPassword() {
       <header className="coop-top-header">
         <div className="coop-header-left">
           <Link className="coop-brand-wrap" to="/">
-            <img src="/images/kimpc logo.png" alt="KIMPC Logo" className="coop-brand-logo" />
+            <img src="/api/public/system-logo" alt="KIMPC Logo" className="coop-brand-logo" />
             <div className="coop-brand-text">
               <span className="coop-brand-name">KIMPC</span>
               <span className="coop-brand-slash">/</span>
@@ -312,10 +318,11 @@ export default function ResetPassword() {
                         name="newPassword"
                         type={showNewPassword ? "text" : "password"}
                         className="coop-pill-input coop-password-input"
-                        placeholder="New Password (at least 6 characters)"
+                        placeholder="New Password (8+ chars, letter & number)"
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
-                        minLength={6}
+                        minLength={8}
+                        maxLength={72}
                         required
                         autoFocus
                         autoComplete="new-password"
@@ -346,6 +353,104 @@ export default function ResetPassword() {
                       </button>
                     </div>
 
+                    {newPassword && (
+                      <div
+                        aria-live="polite"
+                        style={{
+                          background: "#f8fafc",
+                          border: "1px solid #e2e8f0",
+                          borderRadius: "12px",
+                          padding: "10px 12px",
+                          margin: "8px 0 10px",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "8px" }}>
+                          <div style={{ display: "flex", flex: 1, gap: "4px" }} aria-hidden="true">
+                            {[1, 2, 3, 4].map((bar) => {
+                              const colors = { 1: "#ef4444", 2: "#f59e0b", 3: "#84cc16", 4: "#16a34a" };
+                              const active = pwdLevel >= bar;
+                              return (
+                                <span
+                                  key={bar}
+                                  style={{
+                                    height: "4px",
+                                    flex: 1,
+                                    borderRadius: "99px",
+                                    background: active ? colors[pwdLevel] : "#e2e8f0",
+                                    transition: "background 0.2s ease",
+                                  }}
+                                />
+                              );
+                            })}
+                          </div>
+                          <span
+                            style={{
+                              fontSize: "0.72rem",
+                              fontWeight: 700,
+                              color: pwdLevel === 1 ? "#dc2626" : "#166534",
+                              minWidth: "56px",
+                              textAlign: "right",
+                            }}
+                          >
+                            {PASSWORD_LEVEL_LABELS[pwdLevel]}
+                          </span>
+                        </div>
+                        <ul
+                          aria-label="Password requirements"
+                          style={{
+                            listStyle: "none",
+                            margin: 0,
+                            padding: 0,
+                            display: "grid",
+                            gridTemplateColumns: "repeat(3, 1fr)",
+                            gap: "5px 8px",
+                          }}
+                        >
+                          {PASSWORD_RULES.map((r) => {
+                            const met = r.test(newPassword);
+                            return (
+                              <li
+                                key={r.id}
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: "5px",
+                                  fontSize: "0.7rem",
+                                  fontWeight: met ? 600 : 500,
+                                  color: met ? "#15803d" : r.required ? "#334155" : "#64748b",
+                                }}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  style={{
+                                    width: "14px",
+                                    height: "14px",
+                                    borderRadius: "50%",
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    fontSize: "0.58rem",
+                                    fontWeight: 800,
+                                    background: met ? "#16a34a" : "#e2e8f0",
+                                    color: met ? "#ffffff" : "#64748b",
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  {met ? "✓" : "·"}
+                                </span>
+                                {r.label}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        {passwordError && (
+                          <p style={{ margin: "6px 0 0", fontSize: "0.74rem", color: "#dc2626", fontWeight: 600 }} role="alert">
+                            {passwordError}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
                     <div className="coop-pill-input-wrap">
                       <input
                         id="reset-confirm-password"
@@ -355,7 +460,8 @@ export default function ResetPassword() {
                         placeholder="Confirm New Password"
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
-                        minLength={6}
+                        minLength={8}
+                        maxLength={72}
                         required
                         autoComplete="new-password"
                         aria-label="Confirm New Password"
@@ -384,6 +490,12 @@ export default function ResetPassword() {
                         </svg>
                       </button>
                     </div>
+
+                    {confirmError && (
+                      <p style={{ margin: "4px 0 6px", fontSize: "0.74rem", color: "#dc2626", fontWeight: 600 }} role="alert">
+                        {confirmError}
+                      </p>
+                    )}
 
                     <button
                       className="btn-coop-harvest"

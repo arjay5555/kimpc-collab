@@ -75,7 +75,6 @@ function deriveModule(action = "") {
   if (
     a.includes("RECAPTCHA") ||
     a.includes("GOOGLE_LOGIN") ||
-    a.includes("FACEBOOK_LOGIN") ||
     a.includes("CALENDAR") ||
     a.includes("API_KEY") ||
     a.includes("INTEGRATION") ||

@@ -32,7 +32,7 @@ async function optionalAuth(req, res, next) {
     try {
       const token = authorization.slice("Bearer ".length).trim();
       const payload = jwt.verify(token, JWT_SECRET);
-      if (payload.id || payload.email) {
+      if (!payload.passwordChangeOnly && (payload.id || payload.email)) {
         const account = await Account.findOne(
           payload.id ? { _id: payload.id } : { email: String(payload.email).trim().toLowerCase() }
         ).select("_id email fullName role");

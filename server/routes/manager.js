@@ -253,8 +253,10 @@ router.get("/reports/pdf", async (req, res) => {
       req,
     });
 
+    const logo = await require("../services/publicPortalSettings").readUploadedLogo().catch(() => null);
     reportService.generateReportPDF(reportData, res, {
       loggedInManager,
+      logo: logo?.buffer,
     });
   } catch (err) {
     console.error("Report PDF error:", err);

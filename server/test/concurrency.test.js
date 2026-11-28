@@ -38,6 +38,33 @@ beforeEach(async () => {
 
 const auth = (token) => ({ Authorization: `Bearer ${token}` });
 
+test("admin reports filter accounts and count dated payments without voided entries", async () => {
+  const admin = await Account.create({ fullName: "Report Admin", email: "report-admin@test.local", passwordHash: "x", role: "admin", emailVerified: true, verificationStatus: "verified" });
+  const adminToken = require("../routes/routeHelpers").generateUserToken(admin);
+  const accounts = "/api/admin/reports/accounts?status=active";
+  await request(app).get(accounts).set(auth(managerToken)).expect(403);
+  const active = await request(app).get(accounts).set(auth(adminToken)).expect(200);
+  assert.deepEqual(active.body.map((row) => row.email), [admin.email]);
+  assert.equal(active.body[0].passwordHash, undefined);
+  await Application.create({
+    memberEmail: "mem@test.local", memberName: "Member", equipment: "Tractor", machineryUnitId: "TR-1",
+    startDate: "2099-01-01", endDate: "2099-01-02", status: "Approved", totalAmount: 1000,
+    paymentHistory: [{ amount: 300, dateTime: "2099-01-01T00:00:00+08:00" }, { amount: 100, dateTime: "2099-01-01", isVoided: true }],
+  });
+  const report = await request(app).get("/api/admin/reports/operations?start=2099-01-01&end=2099-01-01").set(auth(adminToken)).expect(200);
+  assert.deepEqual(report.body.payments.map(({ unitId, date, amount }) => ({ unitId, date, amount })), [
+    { unitId: "TR-1", date: "2099-01-01", amount: 300 },
+  ]);
+  const pdfPath = "/api/admin/reports/export-pdf";
+  const document = { title: "Income report", scope: ["All machinery"], headers: ["Date", "Amount (PHP)"],
+    rows: Array.from({ length: 100 }, () => ["2099-01-01", 300]), totals: [["Income", 30000]], currencyFrom: 1 };
+  await request(app).post(pdfPath).set(auth(managerToken)).send(document).expect(403);
+  await request(app).post(pdfPath).set(auth(adminToken)).send({ ...document, rows: [[300]] }).expect(400);
+  const exported = await request(app).post(pdfPath).set(auth(adminToken)).send(document).expect("Content-Type", /pdf/).expect(200);
+  assert.ok(exported.body.subarray(0, 5).equals(Buffer.from("%PDF-")));
+  assert.ok((exported.body.toString("latin1").match(/\/Type \/Page\b/g) || []).length > 1);
+});
+
 test("concurrent driver updates with the same version: exactly one 200, one 409, winner persisted", async () => {
   const driver = await Driver.create({ name: "Juan" });
   const send = (phone) =>
@@ -73,6 +100,37 @@ test("concurrent payments on one booking cannot both apply against the same bala
   assert.deepEqual(responses.map((r) => r.status).sort(), [201, 409]);
   const saved = await Application.findById(booking._id);
   assert.equal(saved.paymentHistory.length, 1);
+});
+
+test("admin payment settings persist and govern recorded payments and receipt access", async () => {
+  const admin = await Account.create({ fullName: "Admin", email: "admin@test.local", passwordHash: "x", role: "admin" });
+  const adminToken = require("../routes/routeHelpers").generateUserToken(admin);
+  const path = "/api/admin/payment-settings";
+  const initial = (await request(app).get(path).set(auth(adminToken)).expect(200)).body;
+  const settings = { ...initial, fullPayment: true, receiptPrefix: "TEST", taxRate: 10, taxInclusive: false };
+  await request(app).put(path).set(auth(managerToken)).send(settings).expect(403);
+  await request(app).put(path).set(auth(adminToken)).send({ ...settings, taxRate: -1 }).expect(400);
+  await request(app).put(path).set(auth(adminToken)).send(settings).expect(200);
+  assert.deepEqual((await request(app).get(path).set(auth(adminToken)).expect(200)).body, settings);
+  const { bookingPaymentTerms } = require("../services/paymentSettings");
+  const booking = await Application.create({
+    memberEmail: "mem@test.local", memberName: "Mem", equipment: "Tractor", status: "Approved",
+    startDate: "2099-01-01", endDate: "2099-01-02", totalAmount: 1000,
+    paymentTerms: bookingPaymentTerms(settings, "2099-01-01"),
+  });
+  const bookingPath = `/api/applications/${booking.id}`;
+  const pay = (amount) => request(app).post(bookingPath + "/payments").set(auth(managerToken)).send({ amount });
+  await pay(1000).expect(400);
+  await pay(1100).expect(201);
+  const saved = await Application.findById(booking.id);
+  const receipt = saved.paymentHistory[0];
+  assert.match(receipt.receiptNo, /^TEST-/);
+  assert.equal(receipt.receiptDetails.taxAmount, 100);
+  await request(app).get(bookingPath + "/payment-document?payment=" + receipt.id).set(auth(memberToken))
+    .expect("Content-Type", /pdf/).expect(200);
+  const other = await Account.create({ fullName: "Other", email: "other@test.local", passwordHash: "x", role: "member" });
+  await request(app).get(bookingPath + "/payment-document?type=invoice")
+    .set(auth(require("../routes/routeHelpers").generateUserToken(other))).expect(404);
 });
 
 test("stale version returns 409 with the standardized body", async () => {

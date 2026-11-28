@@ -21,6 +21,7 @@ const memberRoutes = require("./memberRoutes");
 const adminManagementRoutes = require("./adminManagementRoutes");
 const geocodeRoutes = require("./geocodeRoutes");
 const driverRoutes = require("./driverRoutes");
+const adminReportRoutes = require("./adminReportRoutes");
 
 router.use(integrationRoutes);
 router.use(authRoutes);
@@ -32,5 +33,6 @@ router.use(transactionRoutes);
 router.use(memberRoutes);
 router.use(geocodeRoutes);
 router.use(driverRoutes);
+router.use(adminReportRoutes);
 
 module.exports = router;

@@ -696,7 +696,7 @@ export default function EquipmentCatalog() {
         <div className="member-product-detail">
           {/* Gallery */}
           <section className="member-product-gallery">
-            <img className="member-product-main-image" src={selectedImage || "/images/kimpc logo.png"} alt={unit.name} />
+            <img className="member-product-main-image" src={selectedImage || "/api/public/system-logo"} alt={unit.name} />
             {gallery.length > 1 && (
               <div className="member-gallery-thumbs">
                 {gallery.map((image) => (
@@ -845,7 +845,7 @@ export default function EquipmentCatalog() {
               <div className="mb-book-header">
                 <img
                   className="mb-book-thumb"
-                  src={selectedImage || unit.imageUrl || "/images/kimpc logo.png"}
+                  src={selectedImage || unit.imageUrl || "/api/public/system-logo"}
                   alt={unit.name}
                 />
                 <div className="mb-book-head-main">
@@ -1477,7 +1477,7 @@ export default function EquipmentCatalog() {
               >
                 <div className="member-product-image-wrap">
                   <img
-                    src={item.imageUrl || item.photos?.[0] || "/images/kimpc logo.png"}
+                    src={item.imageUrl || item.photos?.[0] || "/api/public/system-logo"}
                     alt={item.name}
                     loading="lazy"
                   />

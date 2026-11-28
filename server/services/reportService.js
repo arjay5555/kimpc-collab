@@ -655,9 +655,9 @@ function generateReportPDF(reportData, stream, options = {}) {
     const printLogoPath = path.join(__dirname, "../public/images/kimpc-logo-print.png");
     const origLogoPath = path.join(__dirname, "../public/images/kimpc logo.png");
     const logoPath = fs.existsSync(printLogoPath) ? printLogoPath : origLogoPath;
-    if (fs.existsSync(logoPath)) {
+    if (options.logo || fs.existsSync(logoPath)) {
       try {
-        doc.image(logoPath, 40, 26, { fit: [50, 50] });
+        doc.image(options.logo || logoPath, 40, 26, { fit: [50, 50] });
       } catch (err) {
         console.warn("PDFKit logo draw notice:", err.message);
       }

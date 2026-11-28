@@ -4,6 +4,8 @@ const Application = require("../models/Application");
 const Notification = require("../models/Notification");
 const { sendMemberNotificationEmail } = require("../services/mailer");
 const oneSignalService = require("../services/oneSignalService");
+const { getPaymentSettings } = require("../services/paymentSettings");
+const { computePaymentSummary, syncApplicationFinancials } = require("../utils/paymentSummary");
 
 const dateInManila = (date) => new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Manila",
@@ -94,8 +96,37 @@ function startBookingReminderWorker() {
     createBookingReminderNotifications().catch((error) => {
       console.error("[BookingReminder] Failed to create booking reminders:", error);
     });
+    processPaymentReminders().catch((error) => console.error("[PaymentReminder]", error.message));
   }, { timezone: "Asia/Manila" });
   console.log('[BookingReminder] Daily reminder worker scheduled → "0 8 * * *" (Asia/Manila)');
 }
 
-module.exports = { createBookingReminderNotifications, startBookingReminderWorker };
+async function processPaymentReminders() {
+  const settings = await getPaymentSettings();
+  const today = dateInManila(new Date());
+  for await (const booking of Application.find({
+    status: { $in: ["Approved", "Checked-Out", "Returned"] },
+    "paymentTerms.dueDate": { $lte: today },
+  }).cursor()) {
+    const { dueDate, latePaymentFee, lateFeeAssessed } = booking.paymentTerms;
+    if (computePaymentSummary(booking).balanceDue <= 0) continue;
+    const overdue = dueDate < today;
+    if (overdue && latePaymentFee > 0 && !lateFeeAssessed) {
+      booking.paymentTerms = { ...booking.paymentTerms, lateFeeAssessed: true };
+      syncApplicationFinancials(booking);
+      try { await booking.save(); } catch (error) {
+        if (error.name === "VersionError") continue;
+        throw error;
+      }
+    }
+    if (!(overdue ? settings.overdueAlerts : settings.dueAlerts)) continue;
+    const dedupeKey = `payment-${overdue ? "overdue" : "due"}:${booking.id}:${dueDate}`;
+    await Notification.updateOne({ dedupeKey }, { $setOnInsert: {
+      dedupeKey, memberEmail: booking.memberEmail, relatedApplicationId: booking._id, type: "reminder",
+      title: overdue ? "Rental payment overdue" : "Rental payment due",
+      message: `Your payment for ${booking.equipment} is ${overdue ? "overdue" : "due today"} (due date ${dueDate}).`,
+    } }, { upsert: true });
+  }
+}
+
+module.exports = { createBookingReminderNotifications, startBookingReminderWorker, processPaymentReminders };

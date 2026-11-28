@@ -1,9 +1,16 @@
 import React, { useState, useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
+import AdminSidebar from "./AdminSidebar";
 import { getCoverPermissions, accessFor } from "../services/coverAccess";
 import { useSidebarDrawerBehavior, SidebarDrawerBackdrop, setSidebarDrawerOpen, SIDEBAR_DRAWER_ID } from "./SidebarDrawer";
 
 export default function ManagerSidebar() {
+  const { user } = useAuth();
+  return user?.role === "admin" ? <AdminSidebar /> : <ManagerNavigation />;
+}
+
+function ManagerNavigation() {
   const location = useLocation();
   const navigate = useNavigate();
   const currentPath = location.pathname;
@@ -68,7 +75,7 @@ export default function ManagerSidebar() {
       {/* Brand Header */}
       <Link to="/manager" className="wz-brand" style={{ display: "flex", alignItems: "center", gap: "8px", textDecoration: "none" }}>
         <img
-          src="/images/kimpc logo.png"
+          src="/api/public/system-logo"
           alt="KIMPC Logo"
           style={{ width: "28px", height: "28px", objectFit: "contain", borderRadius: "6px" }}
         />

@@ -10,6 +10,8 @@ const Notification = require("../models/Notification");
 const authenticate = require("../middleware/authenticate");
 
 const authManager = require("../middleware/authManager");
+const paymentConfig = require("../services/paymentSettings");
+const PDFDocument = require("pdfkit");
 const { logAudit } = require("../services/auditLogger");
 const {
   syncBookingToGoogleCalendar,
@@ -301,6 +303,8 @@ router.post("/applications", authenticate, async (req, res) => {
     const now = new Date();
 
     const paymentMethod = clean(req.body.paymentMethod) === "GCash" ? "GCash" : "Cash";
+    const paymentSettings = await paymentConfig.getPaymentSettings();
+    if (paymentMethod === "Cash" && !paymentSettings.cashEnabled) return fail(res, 400, "Cash payments are disabled.");
     const cashPaymentOption = paymentMethod === "Cash" ? clean(req.body.cashPaymentOption) || "Upon Pickup" : "";
     let gcashProof = paymentMethod === "GCash" ? clean(req.body.gcashProof) : "";
 
@@ -390,6 +394,7 @@ router.post("/applications", authenticate, async (req, res) => {
       hectares,
       ratePerHectare,
       totalAmount,
+      paymentTerms: paymentConfig.bookingPaymentTerms(paymentSettings, startDate),
       farmLocation,
       farmCoordinates,
       farmFormattedAddress,
@@ -469,6 +474,42 @@ router.post("/applications", authenticate, async (req, res) => {
     console.error("Error creating application:", error);
     res.status(500).json({ error: "Failed to create application." });
   }
+});
+
+router.get("/applications/:id/payment-document", authenticate, async (req, res) => {
+  const booking = await findApplicationByAnyId(req.params.id);
+  if (!booking || (!["admin", "manager"].includes(req.user.role) &&
+    cleanEmail(booking.memberEmail) !== cleanEmail(req.user.email))) return fail(res, 404, "Booking not found.");
+  const invoice = req.query.type === "invoice";
+  const payment = !invoice && booking.paymentHistory.find((entry) => String(entry._id) === req.query.payment && !entry.isVoided && entry.receiptNo);
+  if (!invoice && !payment) return fail(res, 404, "Receipt not found.");
+  const summary = computePaymentSummary(booking);
+  const detail = payment?.receiptDetails || paymentConfig.receiptDetails(await paymentConfig.getPaymentSettings(), booking);
+  const money = (value) => `PHP ${Number(value || 0).toLocaleString("en-PH", { minimumFractionDigits: 2 })}`;
+  res.type("pdf").set("Content-Disposition", `inline; filename="${invoice ? "rental-invoice" : "payment-receipt"}.pdf"`);
+  const pdf = new PDFDocument({ margin: 52 });
+  pdf.pipe(res);
+  pdf.fontSize(20).text(detail.businessName || "KIMPC Cooperative Machinery Rental");
+  if (detail.contact) pdf.fontSize(10).text(detail.contact);
+  pdf.moveDown().fontSize(16).text(invoice ? "Rental invoice" : `Payment receipt ${payment.receiptNo}`);
+  pdf.moveDown().fontSize(11).text(`Booking: ${booking.displayId || booking.id}`)
+    .text(`Member: ${booking.memberName}`).text(`Equipment: ${booking.equipment}`)
+    .text(`Rental: ${booking.startDate} to ${booking.endDate}`);
+  if (invoice) {
+    if (booking.paymentTerms?.dueDate) pdf.text(`Payment due: ${booking.paymentTerms.dueDate}`);
+    pdf.text(`Charge: ${money(summary.applicableCharge)}`).text(`Balance: ${money(summary.balanceDue)}`);
+    if (!summary.isClosedBooking && booking.paymentTerms?.securityDeposit) pdf.text(`Security deposit included: ${money(booking.paymentTerms.securityDeposit)}`);
+    if (summary.paymentLateFee) pdf.text(`Late payment fee included: ${money(summary.paymentLateFee)}`);
+  } else {
+    pdf.text(`Received: ${money(payment.amount)} via ${payment.paymentMethod}`)
+      .text(`Date: ${payment.dateTime}`).text(`Received by: ${payment.receivedBy}`);
+    if (payment.referenceNumber) pdf.text(`Reference: ${payment.referenceNumber}`);
+  }
+  pdf.text(`Rental tax (${detail.taxRate}%): ${money(detail.taxAmount)}`);
+  if (detail.terms) pdf.moveDown().text(detail.terms);
+  if (invoice && detail.refundPolicy) pdf.moveDown().text("Refund policy").text(detail.refundPolicy);
+  if (detail.footer) pdf.moveDown().text(detail.footer);
+  pdf.end();
 });
 
 router.get("/applications/:id", authenticate, async (req, res) => {
@@ -588,14 +629,17 @@ async function recordApplicationPayment(existing, req) {
   }
 
   const appliedAmount = Math.min(roundedRequested, payableCap);
-  const paymentMethod = clean(req.body?.paymentMethod) || existing.paymentMethod || "Cash";
+  const paymentMethod = clean(req.body?.paymentMethod) || "Cash";
+  const settings = await paymentConfig.getPaymentSettings();
+  const ruleError = paymentConfig.checkPayment(settings, req, paymentMethod, appliedAmount, payableCap, preSummary.grossPaid);
+  if (ruleError) return { ok: false, status: 400, error: ruleError };
   const referenceNumber = clean(req.body?.referenceNumber || req.body?.paymentReference);
   const dateTime = clean(req.body?.dateTime || req.body?.paymentDateTime || req.body?.paymentDate) || now.toISOString();
   const receiverName = clean(req.user?.fullName || req.user?.email) || "Manager";
   const seqSuffix = String(existing.paymentHistory.length + 1).padStart(2, "0");
   const receiptNo =
-    clean(req.body?.receiptNo) ||
-    `OR-${now.getFullYear()}-${String(existing._id).slice(-4).toUpperCase()}-${seqSuffix}`;
+    (settings.autoReceipt && paymentConfig.receiptNumber(settings, existing._id, seqSuffix, now)) ||
+    clean(req.body?.receiptNo) || "";
 
   // BUG-003: non-cash payments need a verifiable reference, and a reference/OR number may only be used once.
   if (paymentMethod.toLowerCase() !== "cash" && !referenceNumber) {
@@ -618,7 +662,7 @@ async function recordApplicationPayment(existing, req) {
     }
   }
   if (
-    existing.paymentHistory.some(
+    receiptNo && existing.paymentHistory.some(
       (p) => !p.isVoided && clean(p.receiptNo).toLowerCase() === receiptNo.toLowerCase()
     )
   ) {
@@ -641,6 +685,7 @@ async function recordApplicationPayment(existing, req) {
 
   existing.paymentHistory.push({
     receiptNo,
+    receiptDetails: receiptNo ? paymentConfig.receiptDetails(settings, existing) : undefined,
     amount: appliedAmount,
     paymentMethod,
     paymentType,
@@ -700,17 +745,18 @@ async function recordApplicationPayment(existing, req) {
     req,
   });
 
-  try {
+  if (settings.confirmationAlerts) try {
+    const receiptNote = receiptNo ? ` Receipt: ${receiptNo}.` : "";
     await Notification.create({
       memberEmail: existing.memberEmail,
       title:
         postSummary.balanceDue <= 0
-          ? "Payment Confirmed & Receipt Ready"
+          ? (receiptNo ? "Payment Confirmed & Receipt Ready" : "Payment Confirmed")
           : `${paymentType} Recorded`,
       message:
         postSummary.balanceDue <= 0
-          ? `Your payment of ₱${appliedAmount.toLocaleString()} for ${existing.equipment} has been verified and settled (Total Paid: ₱${postSummary.grossPaid.toLocaleString()}). OR #${receiptNo}.`
-          : `${paymentType} of ₱${appliedAmount.toLocaleString()} for ${existing.equipment} has been recorded (Total Paid: ₱${postSummary.grossPaid.toLocaleString()} of ₱${effectiveTarget.toLocaleString()}; Remaining balance: ₱${postSummary.balanceDue.toLocaleString()}). OR #${receiptNo}.`,
+          ? `Your payment of ₱${appliedAmount.toLocaleString()} for ${existing.equipment} has been verified and settled (Total Paid: ₱${postSummary.grossPaid.toLocaleString()}).${receiptNote}`
+          : `${paymentType} of ₱${appliedAmount.toLocaleString()} for ${existing.equipment} has been recorded (Total Paid: ₱${postSummary.grossPaid.toLocaleString()} of ₱${effectiveTarget.toLocaleString()}; Remaining balance: ₱${postSummary.balanceDue.toLocaleString()}).${receiptNote}`,
       type: "booking",
       relatedApplicationId: existing._id,
     });
@@ -874,6 +920,11 @@ const handleApplicationUpdate = async (req, res) => {
         syncApplicationFinancials(existing);
       }
       existing.startDate = newStartDate;
+      if (existing.paymentTerms && !existing.paymentTerms.lateFeeAssessed && Number.isInteger(existing.paymentTerms.dueDaysBefore)) {
+        const due = new Date(newStartDate + "T00:00:00Z");
+        due.setUTCDate(due.getUTCDate() - existing.paymentTerms.dueDaysBefore);
+        existing.paymentTerms = { ...existing.paymentTerms, dueDate: due.toISOString().slice(0, 10) };
+      }
       existing.endDate = newEndDate;
       if (req.body.farmLocation !== undefined) {
         existing.farmLocation = clean(req.body.farmLocation);
@@ -1982,6 +2033,9 @@ router.post("/applications/:id/refunds", authManager, async (req, res) => {
       });
     }
     assertVersion(existing, req.body?.version);
+    const settings = await paymentConfig.getPaymentSettings();
+    if (!settings.refundsEnabled) return fail(res, 403, "Refunds are disabled.");
+    if (settings.adminRefundApproval && req.user.role !== "admin") return fail(res, 403, "An administrator must record and approve this refund.");
 
     const preSummary = computePaymentSummary(existing);
     if (preSummary.grossPaid <= 0) {
@@ -2066,6 +2120,8 @@ router.post("/applications/:id/refunds", authManager, async (req, res) => {
       referenceNumber,
       paymentMethod,
       recordedBy,
+      approvedBy: req.user.role === "admin" ? req.user.email : "",
+      approvedAt: req.user.role === "admin" ? now : null,
       recordedAt: now,
       notes: clean(req.body.notes),
       idempotencyKey,
@@ -2116,7 +2172,7 @@ router.post("/applications/:id/refunds", authManager, async (req, res) => {
       req,
     });
 
-    try {
+    if (settings.refundAlerts) try {
       await Notification.create({
         memberEmail: existing.memberEmail,
         title: "Refund Issued",

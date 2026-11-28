@@ -29,7 +29,7 @@ export default function Header({ activePage }) {
     <header className="page-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 24px", background: "#fff", borderBottom: "1px solid #e2e8f0" }}>
       <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
         <Link to="/" style={{ display: "flex", alignItems: "center", gap: "8px", textDecoration: "none", color: "inherit" }}>
-          <img src="/images/kimpc logo.png" alt="KIMPC Logo" style={{ height: "36px", width: "auto" }} />
+          <img src="/api/public/system-logo" alt="KIMPC Logo" style={{ height: "36px", width: "auto" }} />
           <div style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: "700" }}>
             <span style={{ color: "#166534" }}>KIMPC</span>
             <span style={{ color: "#94a3b8" }}>/</span>

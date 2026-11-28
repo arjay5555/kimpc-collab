@@ -5,6 +5,7 @@ const Account = require("../models/Account");
 const SystemSetting = require("../models/SystemSetting");
 const authenticate = require("../middleware/authenticate");
 const { logAudit } = require("../services/auditLogger");
+const { sendAccountActivation, activateAccountEmail } = require("../services/accountActivation");
 const { withTransaction } = require("../utils/transaction");
 const {
   sendPasswordResetEmail,
@@ -14,8 +15,6 @@ const {
 const {
   getEffectiveGoogleKeys,
   getAcceptedGoogleClientIds,
-  getEffectiveFacebookKeys,
-  getAcceptedFacebookApps,
   getEffectiveRecaptchaKeys,
   getEffectiveOneSignalKeys,
 } = require("../services/apiKeyManager");
@@ -31,6 +30,84 @@ const {
 } = require("./routeHelpers");
 
 const router = express.Router();
+const paymentConfig = require("../services/paymentSettings");
+
+router.get("/admin/payment-settings", requireAdmin, async (_req, res) => {
+  res.json(await paymentConfig.getPaymentSettings());
+});
+
+router.put("/admin/payment-settings", requireAdmin, async (req, res) => {
+  const values = paymentConfig.validatePaymentSettings(req.body);
+  if (!values) return fail(res, 400, "Check payment values, percentages, and receipt prefix.");
+  const prior = await paymentConfig.getPaymentSettings();
+  const changed = Object.keys(values).filter((key) => values[key] !== prior[key]);
+  if (changed.length) {
+    await setSystemSetting(paymentConfig.key, values, "Rental payment settings", req.admin.email);
+    await logAudit({ action: "SETTINGS_UPDATED", module: "Financial Policies",
+      actorEmail: req.admin.email, actorRole: req.admin.role, affectedRecord: "Payment Settings",
+      details: { changed }, req });
+  }
+  res.json(values);
+});
+const { sections: portalSections, settingKey, validateSection, readPublicPortalSettings, readSystemLogo, isImageData } = require("../services/publicPortalSettings");
+
+router.get("/public/portal-content", async (_req, res) => {
+  const content = await readPublicPortalSettings();
+  delete content.branding.loginLogo;
+  delete content.branding.favicon;
+  res.json(content);
+});
+
+router.get("/public/system-logo", async (_req, res) => {
+  res.set("Cache-Control", "no-cache");
+  const logo = await readSystemLogo().catch(() => "");
+  if (!logo) return res.redirect("/images/kimpc%20logo.png");
+  if (!isImageData(logo)) return res.redirect(logo);
+  const [header, payload] = logo.split(",");
+  res.type(header.slice(5, -7)).set("X-Content-Type-Options", "nosniff").send(Buffer.from(payload, "base64"));
+});
+
+router.get("/admin/system-settings/content", requireAdmin, async (_req, res) => {
+  res.json({ sections: portalSections, values: await readPublicPortalSettings() });
+});
+
+router.put("/admin/system-settings/content", requireAdmin, async (req, res) => {
+  const values = Object.fromEntries(Object.keys(portalSections).map((section) => [
+    section, validateSection(section, req.body?.[section]),
+  ]));
+  if (Object.values(values).includes(null)) return fail(res, 400, "Check the required text, contact details, and images.");
+  await withTransaction(async () => {
+    for (const [section, value] of Object.entries(values)) {
+      await setSystemSetting(settingKey(section), value, "Public portal content", req.admin.email);
+    }
+  });
+  await logAudit({
+    action: "SETTINGS_UPDATED", module: "System", actorEmail: req.admin.email, actorRole: req.admin.role,
+    details: "Updated Organization & Website settings.", req,
+  });
+  res.json({ values });
+});
+
+router.put("/admin/system-settings/content/:section", requireAdmin, async (req, res) => {
+  const { section } = req.params;
+  const value = validateSection(section, req.body, { allowMissing: true });
+  if (!value) return fail(res, 400, "Check the field lengths, contact details, and image URLs.");
+  await SystemSetting.updateOne({ key: settingKey(section) }, {
+    $set: {
+      ...Object.fromEntries(Object.entries(value).map(([key, item]) => ["value." + key, item])),
+      description: "Public portal content", updatedBy: req.admin.email,
+    },
+  }, { upsert: true });
+  await logAudit({
+    action: "SETTINGS_UPDATED",
+    module: "System",
+    actorEmail: req.admin.email,
+    actorRole: req.admin.role,
+    details: `Updated public portal settings for ${section}.`,
+    req,
+  });
+  res.json({ value });
+});
 
 // Helper to calculate sequential Cooperative ID.
 // `skip` moves past IDs that were taken concurrently (used by the register retry loop).
@@ -161,7 +238,8 @@ router.post("/register", async (req, res) => {
       req,
     });
 
-    return res.status(201).json(account);
+    const activationEmailSent = await sendAccountActivation(account);
+    return res.status(201).json({ ...account.toJSON(), activationEmailSent });
   } catch (err) {
     console.error("[Register] Failed to create member account:", err);
     if (err && err.name === "ValidationError") {
@@ -176,11 +254,51 @@ router.post("/verify", async (req, res) => {
   return fail(res, 403, "waiting for verification");
 });
 
+router.post("/auth/activate-account", async (req, res, next) => {
+  try {
+    const account = await activateAccountEmail(req.body?.token);
+    if (!account) return fail(res, 400, "This activation link is invalid, expired, or already used. Request a new one if needed.");
+    const active = account.verificationStatus === "verified";
+    await logAudit({
+      action: "ACCOUNT_EMAIL_ACTIVATED",
+      actorEmail: account.email,
+      actorRole: account.role,
+      targetEmail: account.email,
+      targetName: account.fullName,
+      targetRole: account.role,
+      details: active ? "Account email confirmed and account activated." : "Account email confirmed. Admin approval is pending.",
+      req,
+    });
+    return res.json({ ok: true, active });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/auth/resend-activation", async (req, res, next) => {
+  const email = cleanEmail(req.body?.email);
+  if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return fail(res, 400, "Enter a valid email address.");
+  }
+  if (!checkResetRateLimit(`activation:${email}`, 3, 15 * 60_000)) {
+    return fail(res, 429, "Too many activation requests. Try again in 15 minutes.");
+  }
+  try {
+    const account = await Account.findOne({
+      email, emailVerified: { $ne: true }, isArchived: { $ne: true },
+      isSuspended: { $ne: true }, verificationStatus: { $ne: "declined" },
+    });
+    if (account) await sendAccountActivation(account);
+    return res.json({ ok: true, message: "If this account still needs email activation, a new link will be sent to its registered email." });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 // ---------- System Settings & Public Config ----------
 
 router.get(["/config", "/auth/settings", "/settings/public"], async (req, res) => {
   const googleLoginEnabled = await getSystemSetting("googleLoginEnabled", true);
-  const facebookLoginEnabled = await getSystemSetting("facebookLoginEnabled", true);
   const recaptchaEnabled = await getSystemSetting("recaptchaEnabled", process.env.RECAPTCHA_ENABLED !== "false");
   const weatherEnabled = await getSystemSetting("weatherEnabled", true);
   const oneSignalEnabled = await getSystemSetting("oneSignalEnabled", true);
@@ -191,7 +309,6 @@ router.get(["/config", "/auth/settings", "/settings/public"], async (req, res) =
   const ocrSpaceEnabled = await getSystemSetting("ocrSpaceEnabled", true);
 
   const { clientId: googleClientId } = await getEffectiveGoogleKeys();
-  const { appId: facebookAppId } = await getEffectiveFacebookKeys();
   const { siteKey: recaptchaSiteKey } = await getEffectiveRecaptchaKeys();
   const { appId: oneSignalAppId } = await getEffectiveOneSignalKeys();
 
@@ -200,8 +317,6 @@ router.get(["/config", "/auth/settings", "/settings/public"], async (req, res) =
     recaptchaEnabled: Boolean(recaptchaEnabled),
     googleClientId,
     googleLoginEnabled: Boolean(googleLoginEnabled),
-    facebookAppId,
-    facebookLoginEnabled: Boolean(facebookLoginEnabled),
     weatherEnabled: Boolean(weatherEnabled),
     supportEmail: (process.env.SUPPORT_EMAIL || "").trim(),
     supportPhone: (process.env.SUPPORT_PHONE || "").trim(),
@@ -218,7 +333,6 @@ router.get(["/config", "/auth/settings", "/settings/public"], async (req, res) =
 router.get("/admin/settings", requireAdmin, async (req, res) => {
   try {
     const googleLoginEnabled = await getSystemSetting("googleLoginEnabled", true);
-    const facebookLoginEnabled = await getSystemSetting("facebookLoginEnabled", true);
     const recaptchaEnabled = await getSystemSetting("recaptchaEnabled", process.env.RECAPTCHA_ENABLED !== "false");
     const weatherEnabled = await getSystemSetting("weatherEnabled", true);
     const oneSignalEnabled = await getSystemSetting("oneSignalEnabled", true);
@@ -229,7 +343,6 @@ router.get("/admin/settings", requireAdmin, async (req, res) => {
     const ocrSpaceEnabled = await getSystemSetting("ocrSpaceEnabled", true);
     res.json({
       googleLoginEnabled: Boolean(googleLoginEnabled),
-      facebookLoginEnabled: Boolean(facebookLoginEnabled),
       recaptchaEnabled: Boolean(recaptchaEnabled),
       weatherEnabled: Boolean(weatherEnabled),
       oneSignalEnabled: Boolean(oneSignalEnabled),
@@ -250,7 +363,6 @@ router.put("/admin/settings", requireAdmin, async (req, res) => {
     const updatedBy = req.admin?.email || "admin";
     const allowedKeys = [
       "googleLoginEnabled",
-      "facebookLoginEnabled",
       "recaptchaEnabled",
       "weatherEnabled",
       "oneSignalEnabled",
@@ -260,6 +372,9 @@ router.put("/admin/settings", requireAdmin, async (req, res) => {
       "orsEnabled",
       "ocrSpaceEnabled",
     ];
+    if (allowedKeys.some((key) => Object.hasOwn(req.body || {}, key) && typeof req.body[key] !== "boolean")) {
+      return fail(res, 400, "Settings switches must be on or off.");
+    }
 
     // All toggles in one request commit together (snapshot transaction); audit entries are
     // written only after the commit.
@@ -287,7 +402,6 @@ router.put("/admin/settings", requireAdmin, async (req, res) => {
     }
 
     const googleLoginEnabled = await getSystemSetting("googleLoginEnabled", true);
-    const facebookLoginEnabled = await getSystemSetting("facebookLoginEnabled", true);
     const recaptchaEnabled = await getSystemSetting("recaptchaEnabled", process.env.RECAPTCHA_ENABLED !== "false");
     const weatherEnabled = await getSystemSetting("weatherEnabled", true);
     const oneSignalEnabled = await getSystemSetting("oneSignalEnabled", true);
@@ -300,7 +414,6 @@ router.put("/admin/settings", requireAdmin, async (req, res) => {
     res.json({
       ok: true,
       googleLoginEnabled: Boolean(googleLoginEnabled),
-      facebookLoginEnabled: Boolean(facebookLoginEnabled),
       recaptchaEnabled: Boolean(recaptchaEnabled),
       weatherEnabled: Boolean(weatherEnabled),
       oneSignalEnabled: Boolean(oneSignalEnabled),
@@ -344,37 +457,6 @@ router.post("/admin/settings/google-login", requireAdmin, async (req, res) => {
     });
   } catch (err) {
     console.error("Error saving Google login setting:", err);
-    fail(res, 500, "Failed to update setting.");
-  }
-});
-
-router.post("/admin/settings/facebook-login", requireAdmin, async (req, res) => {
-  try {
-    const enabled = Boolean(req.body.enabled);
-    const updatedBy = req.admin?.email || "admin";
-    await setSystemSetting(
-      "facebookLoginEnabled",
-      enabled,
-      "Allow members and staff to authenticate using Facebook Sign-In",
-      updatedBy
-    );
-
-    await logAudit({
-      action: "SETTINGS_UPDATED",
-      actorEmail: updatedBy,
-      actorRole: req.admin?.role || "admin",
-      details: `Administrator ${enabled ? "enabled" : "disabled"} Log in with Facebook`,
-      status: "Success",
-      req,
-    });
-
-    res.json({
-      ok: true,
-      facebookLoginEnabled: enabled,
-      message: `Log in with Facebook has been ${enabled ? "enabled" : "disabled"} successfully.`,
-    });
-  } catch (err) {
-    console.error("Error saving Facebook login setting:", err);
     fail(res, 500, "Failed to update setting.");
   }
 });
@@ -697,7 +779,7 @@ router.post("/login", async (req, res) => {
     );
   }
 
-  if (!account.emailVerified || account.verificationStatus === "pending") {
+  if (!account.emailVerified || account.verificationStatus === "pending" || account.verificationStatus === "declined") {
     const isDeclined = account.verificationStatus === "declined";
     await logAudit({
       action: "LOGIN_FAILED",
@@ -714,7 +796,9 @@ router.post("/login", async (req, res) => {
       403,
       isDeclined
         ? "Your account registration was declined by the cooperative administrator. Please contact the KIMPC office for assistance."
-        : "waiting for verification"
+        : account.emailVerified
+          ? "Your email is confirmed. Your account is waiting for administrator approval."
+          : "Activate your email using the link in your inbox before signing in."
     );
   }
 
@@ -819,6 +903,28 @@ router.post("/login", async (req, res) => {
     );
   }
 
+  if (account.mustChangePassword) {
+    if (account.oneTimePasswordSetAt) {
+      if (account.oneTimePasswordUsedAt || Date.now() - new Date(account.oneTimePasswordSetAt).getTime() >= 15 * 60_000) {
+        return fail(res, 400, "This temporary password has expired or been used. Request password recovery again.");
+      }
+      account.oneTimePasswordUsedAt = new Date();
+    }
+    account.failedLoginAttempts = 0;
+    account.lockoutUntil = null;
+    try {
+      await account.save();
+    } catch (error) {
+      if (error.name === "VersionError") return fail(res, 409, "Sign-in changed. Try again or request password recovery.");
+      throw error;
+    }
+    res.set("Cache-Control", "no-store");
+    return res.json({
+      mustChangePassword: true,
+      token: generateUserToken(account, { passwordChangeOnly: true }, { expiresIn: "10m" }),
+    });
+  }
+
   // Password correct: reset failed login attempts & clear any lockout
   if (account.failedLoginAttempts || account.lockoutUntil) {
     account.failedLoginAttempts = 0;
@@ -869,8 +975,41 @@ setInterval(() => {
   }
 }, 10 * 60 * 1000).unref();
 
-const FORGOT_GENERIC_MESSAGE =
-  "If an account exists for that Cooperative No. ID or email, password reset instructions have been sent to its registered email address.";
+function canRecoverAccount(account) {
+  return account && !account.isSuspended && !account.isArchived &&
+    account.emailVerified && account.verificationStatus === "verified";
+}
+
+async function emailRecoveryLink(account, { requestAdminPassword, req }) {
+  const token = crypto.randomBytes(32).toString("hex");
+  const expiryMinutes = Math.max(1, Number(process.env.PASSWORD_RESET_EXPIRY_MINUTES) || 5);
+  const appBaseUrl = String(process.env.APP_BASE_URL || "http://localhost:5173").trim().replace(/\/+$/, "");
+  const resetLink = new URL(appBaseUrl + "/reset-password");
+  if (!["https:", "http:"].includes(resetLink.protocol)) throw new Error("Invalid password reset URL.");
+  resetLink.searchParams.set("token", token);
+
+  account.resetPasswordToken = crypto.createHash("sha256").update(token).digest("hex");
+  account.resetPasswordExpires = new Date(Date.now() + expiryMinutes * 60_000);
+  if (requestAdminPassword) account.adminPasswordRequested = true;
+  await account.save();
+  const delivery = await sendPasswordResetEmail({
+    toEmail: account.email,
+    fullName: account.fullName,
+    resetLink: resetLink.toString(),
+    expiryMinutes,
+  });
+  await logAudit({
+    action: "PASSWORD_RESET_REQUESTED",
+    actorEmail: account.email,
+    actorRole: account.role,
+    targetEmail: account.email,
+    targetName: account.fullName,
+    details: delivery?.sent ? "Password reset link sent to the registered email." : "Password reset email delivery failed.",
+    status: delivery?.sent ? "Success" : "Failed",
+    req,
+  });
+  return Boolean(delivery?.sent);
+}
 
 /**
  * POST /api/auth/forgot-password & /api/forgot-password
@@ -886,7 +1025,7 @@ router.post(
     const rawIdentifier = clean(req.body.email || req.body.identifier);
 
     if (!rawIdentifier) {
-      return fail(res, 400, "Please enter your Cooperative No. ID or registered email.");
+      return fail(res, 400, "Enter your email, username, or cooperative ID.");
     }
 
     const emailResetEnabled = await getSystemSetting("emailResetEnabled", true);
@@ -920,68 +1059,27 @@ router.post(
       ],
     });
 
+    // Unregistered identifier: stop here so the user can correct it (no reset link is sent).
+    if (!account) {
+      const wait = MIN_DELAY_MS - (Date.now() - startTime);
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      return fail(res, 404, "This account is not registered in the system.");
+    }
+
     // Enforce account eligibility rules
-    const isEligible =
-      account &&
-      !account.isSuspended &&
-      !account.isArchived &&
-      account.emailVerified !== false &&
-      account.verificationStatus !== "declined";
+    const isEligible = canRecoverAccount(account);
 
+    let sent = false;
     if (isEligible) {
-      // Generate unguessable 256-bit cryptographically secure token
-      const rawToken = crypto.randomBytes(32).toString("hex");
-      const hashedToken = crypto.createHash("sha256").update(rawToken).digest("hex");
-
-      const expiryMinutes = Math.max(1, Number(process.env.PASSWORD_RESET_EXPIRY_MINUTES) || 5);
-      const expiresAt = new Date(Date.now() + expiryMinutes * 60 * 1000);
-
-      // Store SHA-256 hash and expiry, replacing any previous token
-      account.resetPasswordToken = hashedToken;
-      account.resetPasswordExpires = expiresAt;
-      account.forgotPasswordRequested = true;
-      await account.save();
-
-      // Build trusted reset link from server configuration only (Origin/Host headers are attacker-controlled)
-      const appBaseUrl = String(process.env.APP_BASE_URL || "http://localhost:5173").trim().replace(/\/+$/, "");
-
-      const resetLink = `${appBaseUrl}/reset-password?token=${rawToken}`;
-
-      console.log(`\n============================================================`);
-      console.log(`🔑 [PASSWORD RESET LINK GENERATED]`);
-      console.log(`   Account: ${account.fullName}`);
-      console.log(`   Cooperative ID: ${account.cooperativeId || 'N/A'}`);
-      console.log(`   Registered Email: ${account.email}`);
-      if (process.env.LOG_RESET_LINKS === "true") console.log(`   Reset URL: ${resetLink}`);
-      console.log(`============================================================\n`);
-
-      // Dispatch email through configured service (Resend or SMTP)
-      await sendPasswordResetEmail({
-        toEmail: account.email,
-        resetLink,
-        fullName: account.fullName,
-        expiryMinutes,
-      });
-
-      await logAudit({
-        action: "PASSWORD_RESET_REQUESTED",
-        actorEmail: account.email,
-        actorRole: account.role,
-        targetEmail: account.email,
-        targetName: account.fullName,
-        details: `Password reset link dispatched via email (valid for ${expiryMinutes} minutes).`,
-        status: "Success",
-        req,
-      });
+      sent = await emailRecoveryLink(account, { requestAdminPassword: req.body.requestAdminPassword === true, req });
     } else {
-      // Audit log attempt for non-existent / ineligible identifier without leaking to client
       await logAudit({
         action: "PASSWORD_RESET_REQUESTED",
         actorEmail: rawIdentifier,
         actorRole: "guest",
         targetEmail: rawIdentifier,
-        details: "Password reset requested for unknown or ineligible account (generic response returned).",
-        status: "Success",
+        details: "Password reset requested for an ineligible account.",
+        status: "Denied",
         req,
       });
     }
@@ -992,10 +1090,17 @@ router.post(
       await new Promise((resolve) => setTimeout(resolve, MIN_DELAY_MS - elapsed));
     }
 
-    // Always return generic success message
+    if (!isEligible) {
+      return fail(res, 403, "This account is registered but can’t reset its password yet. Check that your email is activated and your account is active.");
+    }
+    if (!sent) {
+      return fail(res, 502, req.body.requestAdminPassword === true
+        ? "The reset email could not be sent. Your one-time password request is available to an administrator."
+        : "The reset email could not be sent. Please try again later.");
+    }
     return res.json({
       ok: true,
-      message: FORGOT_GENERIC_MESSAGE,
+      message: "A password reset link will be sent to your registered email.",
     });
   } catch (error) {
     console.error("Forgot password error:", error);
@@ -1003,7 +1108,7 @@ router.post(
     if (elapsed < MIN_DELAY_MS) {
       await new Promise((resolve) => setTimeout(resolve, MIN_DELAY_MS - elapsed));
     }
-    return fail(res, 500, "We couldn't process your password reset request because of a server problem. Please try again in a few minutes.");
+    return fail(res, 500, "We couldn’t process your password reset request. Please try again later.");
   }
 });
 
@@ -1059,9 +1164,15 @@ router.post(["/auth/reset-password", "/reset-password"], async (req, res) => {
       return fail(res, 400, "Confirmation password does not match.");
     }
 
-    // Enforce existing password policy: at least 6 characters
-    if (newPassword.length < 6) {
-      return fail(res, 400, "Password must be at least 6 characters.");
+    // Enforce password policy: 8-72 characters with at least one letter and one number
+    if (newPassword.length < 8) {
+      return fail(res, 400, "Password must be at least 8 characters.");
+    }
+    if (newPassword.length > 72) {
+      return fail(res, 400, "Password must be 72 characters or fewer.");
+    }
+    if (!/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      return fail(res, 400, "Password must include at least one letter and one number.");
     }
 
     const hashedToken = crypto.createHash("sha256").update(rawToken).digest("hex");
@@ -1080,8 +1191,9 @@ router.post(["/auth/reset-password", "/reset-password"], async (req, res) => {
         $set: {
           passwordHash: newPasswordHash,
           mustChangePassword: false,
-          forgotPasswordRequested: false,
+          adminPasswordRequested: false,
           oneTimePasswordSetAt: null,
+          oneTimePasswordUsedAt: null,
         },
         $unset: {
           resetPasswordToken: 1,
@@ -1089,6 +1201,7 @@ router.post(["/auth/reset-password", "/reset-password"], async (req, res) => {
         },
         $inc: {
           tokenVersion: 1, // Invalidates all existing active JWTs and sessions across devices
+          version: 1,
         },
       },
       { new: true }
@@ -1133,7 +1246,6 @@ router.post(["/auth/reset-password", "/reset-password"], async (req, res) => {
 
 
 
-// ---------- Social Authentication (Google & Facebook) ----------
 
 async function verifyGoogleIdentity({ credential, accessToken }) {
   // Active client ID, plus the previous one briefly after a switch so in-flight sign-ins finish.
@@ -1244,14 +1356,17 @@ router.post("/auth/google", async (req, res) => {
         return fail(res, 403, "This account is currently archived. Please contact the administrator.");
       }
 
-      if (!account.emailVerified || account.verificationStatus === "pending") {
+      if (account.mustChangePassword) return fail(res, 403, "Sign in with your temporary password or reset it by email first.");
+      if (!account.emailVerified || account.verificationStatus === "pending" || account.verificationStatus === "declined") {
         const isDeclined = account.verificationStatus === "declined";
         return fail(
           res,
           403,
           isDeclined
             ? "Your account registration was declined by the cooperative administrator."
-            : "waiting for verification"
+            : account.emailVerified
+              ? "Your email is confirmed. Your account is waiting for administrator approval."
+              : "Activate your email using the link in your inbox before signing in."
         );
       }
     } else {
@@ -1278,7 +1393,10 @@ router.post("/auth/google", async (req, res) => {
         req,
       });
 
-      return fail(res, 403, "waiting for verification");
+      const sent = await sendAccountActivation(account);
+      return fail(res, 403, sent
+        ? "Check your email for an activation link. Admin approval follows email confirmation."
+        : "Your account was created. Request a new activation link to confirm your email.");
     }
 
     await logAudit({
@@ -1298,164 +1416,6 @@ router.post("/auth/google", async (req, res) => {
   } catch (error) {
     console.error("Google authentication error:", error);
     res.status(500).json({ error: "Google authentication failed. Please try again." });
-  }
-});
-
-router.post("/auth/facebook", async (req, res) => {
-  try {
-    const facebookLoginEnabled = await getSystemSetting("facebookLoginEnabled", true);
-    if (!facebookLoginEnabled) {
-      await logAudit({
-        action: "LOGIN_FAILED",
-        actorEmail: "facebook-user",
-        actorRole: "guest",
-        details: "Facebook Sign-In rejected: Log in with Facebook has been disabled by the system administrator.",
-        status: "Denied",
-        req,
-      });
-      return fail(res, 403, "Log in with Facebook is currently disabled by the system administrator.");
-    }
-
-    const accessToken = typeof req.body.accessToken === "string" ? req.body.accessToken : "";
-    if (!accessToken) {
-      return fail(res, 401, "Facebook access token is required.");
-    }
-
-    let email = "";
-    let fullName = "";
-    let fbId = "";
-    try {
-      // 1. Confirm the token is valid and was issued to OUR app (prevents token substitution).
-      //    The previous app is accepted briefly after a switch so in-flight sign-ins finish.
-      let debugData = null;
-      for (const { appId, appSecret } of await getAcceptedFacebookApps()) {
-        const debugUrl = `https://graph.facebook.com/debug_token?input_token=${encodeURIComponent(accessToken)}&access_token=${encodeURIComponent(`${appId}|${appSecret}`)}`;
-        const debugRes = await fetch(debugUrl);
-        const data = debugRes.ok ? (await debugRes.json()).data : null;
-        if (data?.is_valid && String(data.app_id) === String(appId)) {
-          debugData = data;
-          break;
-        }
-      }
-      if (!debugData) {
-        return fail(res, 401, "Could not verify your Facebook sign-in. Please try again.");
-      }
-      // 2. Identity comes only from the Graph API.
-      const fbResponse = await fetch(`https://graph.facebook.com/me?fields=id,name,email&access_token=${encodeURIComponent(accessToken)}`);
-      if (!fbResponse.ok) {
-        return fail(res, 401, "Could not verify your Facebook sign-in. Please try again.");
-      }
-      const fbData = await fbResponse.json();
-      fbId = clean(fbData.id);
-      fullName = clean(fbData.name);
-      email = cleanEmail(fbData.email);
-      if (!fbId || String(debugData.user_id) !== fbId) {
-        return fail(res, 401, "Could not verify your Facebook sign-in. Please try again.");
-      }
-    } catch (err) {
-      console.warn("Could not reach Facebook Graph API:", err.message);
-      return fail(res, 502, "Facebook verification is temporarily unavailable. Please try again.");
-    }
-
-    if (!email && fbId) {
-      email = `fb_${fbId}@facebook.member.minders`;
-    }
-
-    if (!email) {
-      return fail(res, 400, "Facebook account email or user ID is required.");
-    }
-
-    let account = await Account.findOne({
-      $or: [{ email }, ...(fbId ? [{ email: `fb_${fbId}@facebook.member.minders` }] : [])],
-    });
-
-    if (account) {
-      if (account.isSuspended) {
-        await logAudit({
-          action: "LOGIN_FAILED",
-          actorEmail: email,
-          actorRole: account.role,
-          targetEmail: email,
-          targetName: account.fullName,
-          details: `Facebook sign-in rejected: account has been suspended (${account.suspensionReason || "Administrative restriction"})`,
-          status: "Denied",
-          req,
-        });
-        return fail(
-          res,
-          403,
-          `This account has been suspended by the administrator.${account.suspensionReason ? ` Reason: ${account.suspensionReason}` : " Please contact the administrator."}`
-        );
-      }
-
-      if (account.isArchived) {
-        await logAudit({
-          action: "LOGIN_FAILED",
-          actorEmail: email,
-          actorRole: account.role,
-          targetEmail: email,
-          targetName: account.fullName,
-          details: "Facebook sign-in rejected: account is currently in the archive folder",
-          status: "Denied",
-          req,
-        });
-        return fail(res, 403, "This account is currently archived. Please contact the administrator.");
-      }
-
-      if (!account.emailVerified || account.verificationStatus === "pending") {
-        const isDeclined = account.verificationStatus === "declined";
-        return fail(
-          res,
-          403,
-          isDeclined
-            ? "Your account registration was declined by the cooperative administrator."
-            : "waiting for verification"
-        );
-      }
-    } else {
-      const cooperativeId = await nextCooperativeId();
-      const randomPassword = crypto.randomBytes(16).toString("hex");
-      account = await Account.create({
-        fullName: fullName || "Facebook Member",
-        email,
-        passwordHash: await bcrypt.hash(randomPassword, 10),
-        role: "member",
-        cooperativeId,
-        emailVerified: false,
-        verificationStatus: "pending",
-      });
-
-      await logAudit({
-        action: "ACCOUNT_CREATED",
-        actorEmail: email,
-        actorRole: "member",
-        targetEmail: email,
-        targetName: account.fullName,
-        targetRole: "member",
-        details: `New member registered via Facebook sign-in (assigned ID: ${cooperativeId}), waiting for admin verification`,
-        req,
-      });
-
-      return fail(res, 403, "waiting for verification");
-    }
-
-    await logAudit({
-      action: "USER_LOGIN",
-      actorEmail: email,
-      actorRole: account.role,
-      targetEmail: email,
-      targetName: account.fullName,
-      details: `User signed in successfully with Facebook to ${account.role} portal`,
-      req,
-    });
-
-    const responseData = account.toJSON ? account.toJSON() : (account.toObject ? account.toObject() : account);
-    responseData.role = Account.effectiveRole(account);
-    responseData.token = generateUserToken(account);
-    res.json(responseData);
-  } catch (error) {
-    console.error("Facebook authentication error:", error);
-    res.status(500).json({ error: "Facebook authentication failed. Please try again." });
   }
 });
 
@@ -1483,11 +1443,17 @@ router.post("/auth/change-password", authenticate, async (req, res) => {
     if (!currentPassword || !newPassword) {
       return fail(res, 400, "Current and new passwords are required.");
     }
-    if (newPassword.length < 6) {
-      return fail(res, 400, "New password must be at least 6 characters.");
+    if (newPassword.length < 8 || Buffer.byteLength(newPassword) > 72) {
+      return fail(res, 400, "New password must be 8 to 72 characters.");
     }
-    if (confirmPassword && newPassword !== confirmPassword) {
+    if (!/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      return fail(res, 400, "New password must include at least one letter and one number.");
+    }
+    if (newPassword !== confirmPassword) {
       return fail(res, 400, "New passwords do not match.");
+    }
+    if (newPassword === currentPassword) {
+      return fail(res, 400, "Choose a new password different from your current password.");
     }
 
     const account = await Account.findById(req.user._id).select("+passwordHash");
@@ -1498,7 +1464,19 @@ router.post("/auth/change-password", authenticate, async (req, res) => {
       return fail(res, 400, "Current password is incorrect.");
     }
 
+    if (req.auth.passwordChangeOnly && (!account.mustChangePassword || newPassword === currentPassword)) {
+      return fail(res, 400, "Choose a new password different from the temporary password.");
+    }
+
     account.passwordHash = await bcrypt.hash(newPassword, 10);
+    if (account.mustChangePassword) {
+      account.tokenVersion = (account.tokenVersion || 0) + 1;
+      account.oneTimePasswordSetAt = null;
+      account.oneTimePasswordUsedAt = null;
+    }
+    account.adminPasswordRequested = false;
+    account.resetPasswordToken = null;
+    account.resetPasswordExpires = null;
     account.mustChangePassword = false;
     await account.save();
 
@@ -1534,6 +1512,31 @@ router.patch("/auth/profile", authenticate, async (req, res) => {
     if (req.body.address !== undefined) account.address = clean(req.body.address);
     if (req.body.city !== undefined) account.city = clean(req.body.city);
 
+    if (account.role === "admin") {
+      for (const field of ["address2", "region", "postalCode", "country"]) {
+        if (req.body[field] === undefined) continue;
+        if (typeof req.body[field] !== "string" || req.body[field].length > 200) {
+          return fail(res, 400, "Profile fields must be 200 characters or fewer.");
+        }
+        account[field] = clean(req.body[field]);
+      }
+      if (req.body.username !== undefined) {
+        const username = clean(req.body.username).toLowerCase();
+        if (!/^[a-z0-9][a-z0-9._-]{3,29}$/.test(username)) {
+          return fail(res, 400, "Use 4–30 letters, numbers, periods, underscores, or hyphens for your username.");
+        }
+        account.username = username;
+      }
+      if (req.body.avatar !== undefined) {
+        const avatar = req.body.avatar;
+        if (typeof avatar !== "string" || avatar.length > 1400000 ||
+            (avatar !== "" && !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(avatar))) {
+          return fail(res, 400, "Choose a JPG, PNG, or WebP profile photo up to 1 MB.");
+        }
+        account.avatar = avatar;
+      }
+    }
+
     await account.save();
 
     await logAudit({
@@ -1551,6 +1554,9 @@ router.patch("/auth/profile", authenticate, async (req, res) => {
     delete responseData.adminPinHash;
     return res.json({ ok: true, user: responseData });
   } catch (error) {
+    if (error?.code === 11000 && error.keyPattern?.username) {
+      return fail(res, 409, "This username is already taken.");
+    }
     console.error("Update profile error:", error);
     return res.status(500).json({ error: "Failed to update profile." });
   }

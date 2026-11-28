@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from "react";
+import AdminTablePagination from "../../components/AdminTablePagination";
+import { useAdminTablePage } from "../../utils/adminTablePagination";
 import { api } from "../../services/api";
 import AdminSidebar from "../../components/AdminSidebar";
 import AdminTopbar from "../../components/AdminTopbar";
@@ -6,6 +8,7 @@ import "../../styles/admin-kimpc.css";
 
 export default function AdminBackups() {
   const [backupData, setBackupData] = useState(null);
+  const snapshotPage = useAdminTablePage(backupData?.snapshots ?? []);
   const [loading, setLoading] = useState(true);
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [restoreLoading, setRestoreLoading] = useState(false);
@@ -321,7 +324,7 @@ export default function AdminBackups() {
                     </td>
                   </tr>
                 ) : (
-                  backupData.snapshots.map((snap) => (
+                  snapshotPage.rows.map((snap) => (
                     <tr key={snap.id}>
                       <td style={{ fontFamily: "monospace", color: "#0f766e", fontWeight: 700, fontSize: "0.84rem" }}>
                         {snap.id}
@@ -371,6 +374,7 @@ export default function AdminBackups() {
               </tbody>
             </table>
           </div>
+          <AdminTablePagination label="Backup snapshots" {...snapshotPage} />
         </div>
       </main>
     </div>

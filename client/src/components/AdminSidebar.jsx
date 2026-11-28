@@ -1,25 +1,61 @@
 import React from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, NavLink, matchPath, useLocation } from "react-router-dom";
+import PremiumIcon from "./PremiumIcon";
+import { systemSettingsBase, systemSettingsPages } from "../pages/Admin/systemSettingsPages";
+import { useAuth } from "../context/AuthContext";
+import { useAdminNotificationPreferences } from "../utils/adminNotificationPreferences";
 import { useSidebarDrawerBehavior, SidebarDrawerBackdrop, setSidebarDrawerOpen, SIDEBAR_DRAWER_ID } from "./SidebarDrawer";
 
-export default function AdminSidebar() {
-  const location = useLocation();
-  const currentPath = location.pathname;
-  const drawerOpen = useSidebarDrawerBehavior();
+const operationsLinks = [
+  { to: "/manager/bookings", label: "Bookings", icon: "steps", aliases: ["/booking-approvals"] },
+  { to: "/manager/units", label: "Machinery Units", icon: "fleet", aliases: ["/units"] },
+  { to: "/manager/calendar", label: "Calendar", icon: "calendar", aliases: ["/calendar"] },
+  { to: "/manager/drivers", label: "Drivers", icon: "drivers", aliases: ["/drivers"] },
+  { to: "/manager/financials/payments", label: "Payments", icon: "tag", aliases: ["/manager/financials", "/financials", "/financials/payments", "/manager/payments"] },
+  { to: "/manager/financials/expenses", label: "Expenses", icon: "layers", aliases: ["/financials/expenses", "/manager/expenses"] },
+];
 
-  const isDashboardActive = currentPath === "/admin";
-  const isAccountsActive = currentPath === "/account-management";
-  const isIntegrationsActive = currentPath === "/admin/integrations";
-  const isReportsActive = currentPath === "/admin/reports";
-  const isBackupsActive = currentPath === "/admin/backups";
-  const isAuditActive = currentPath === "/audit-logs";
+const settingsLinks = [
+  { to: systemSettingsBase + "/organization", label: "Organization & Website", icon: "profile",
+    aliases: ["branding", "website"].map((id) => systemSettingsBase + "/" + id) },
+  ...systemSettingsPages.filter(({ id }) => id === "payment")
+    .map(({ id, label, icon }) => ({ to: systemSettingsBase + "/" + id, label, icon })),
+];
+
+function SidebarSection({ id, label, children }) {
+  return (
+    <section className="wz-admin-nav-section" aria-labelledby={id}>
+      <h2 id={id}>{label}</h2>
+      {children}
+    </section>
+  );
+}
+
+function SidebarLinks({ links }) {
+  const { pathname } = useLocation();
+  return links.map(({ to, label, icon, aliases = [] }) => {
+    const active = [to, ...aliases].some((path) => matchPath(path, pathname));
+    return (
+      <Link key={to} to={to} className={`wz-nav-item ${active ? "active" : ""}`}
+        aria-current={active ? "page" : undefined}>
+        <PremiumIcon name={icon} size={20} strokeWidth={2} />
+        <span>{label}</span>
+      </Link>
+    );
+  });
+}
+
+export default function AdminSidebar() {
+  const { user } = useAuth();
+  const { preferences } = useAdminNotificationPreferences(user?.email);
+  const drawerOpen = useSidebarDrawerBehavior();
 
   return (
     <>
     <SidebarDrawerBackdrop open={drawerOpen} />
     <aside
       id={SIDEBAR_DRAWER_ID}
-      className={`wz-sidebar ${drawerOpen ? "is-open" : ""}`}
+      className={`wz-sidebar ${drawerOpen ? "is-open" : ""} ${preferences.compactSidebar ? "wz-sidebar--compact" : ""}`}
       aria-label="Main navigation"
       onClick={(e) => { if (e.target.closest("a")) setSidebarDrawerOpen(false); }}
     >
@@ -37,7 +73,7 @@ export default function AdminSidebar() {
       {/* Brand Header */}
       <Link to="/admin" className="wz-brand" style={{ display: "flex", alignItems: "center", gap: "8px", textDecoration: "none" }}>
         <img
-          src="/images/kimpc logo.png"
+          src="/api/public/system-logo"
           alt="KIMPC Logo"
           style={{ width: "28px", height: "28px", objectFit: "contain", borderRadius: "6px" }}
         />
@@ -48,86 +84,82 @@ export default function AdminSidebar() {
       </Link>
 
       {/* Navigation Links */}
-      <nav className="wz-nav">
-        {/* Dashboard */}
-        <Link
-          to="/admin"
-          className={`wz-nav-item ${isDashboardActive ? "active" : ""}`}
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="3" y="3" width="7" height="7" rx="1.5" />
-            <rect x="14" y="3" width="7" height="7" rx="1.5" />
-            <rect x="14" y="14" width="7" height="7" rx="1.5" />
-            <rect x="3" y="14" width="7" height="7" rx="1.5" />
-          </svg>
-          <span>Dashboard</span>
-        </Link>
+      <nav className="wz-nav wz-admin-nav">
+        <SidebarSection id="admin-nav-administration" label="Administration">
+          {/* Dashboard */}
+          <NavLink
+            to="/admin"
+            end className="wz-nav-item"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1.5" />
+              <rect x="14" y="3" width="7" height="7" rx="1.5" />
+              <rect x="14" y="14" width="7" height="7" rx="1.5" />
+              <rect x="3" y="14" width="7" height="7" rx="1.5" />
+            </svg>
+            <span>Dashboard</span>
+          </NavLink>
 
-        {/* Account Management & Roles */}
-        <Link
-          to="/account-management"
-          className={`wz-nav-item ${isAccountsActive ? "active" : ""}`}
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-            <circle cx="9" cy="7" r="4" />
-            <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-          </svg>
-          <span>Accounts &amp; Roles</span>
-        </Link>
+          {/* Account Management & Roles */}
+          <NavLink
+            to="/account-management"
+            end className="wz-nav-item"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+              <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+            </svg>
+            <span>Accounts</span>
+          </NavLink>
 
-        {/* Integrations & API Keys */}
-        <Link
-          to="/admin/integrations"
-          className={`wz-nav-item ${isIntegrationsActive ? "active" : ""}`}
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 22v-5" />
-            <path d="M9 8V2" />
-            <path d="M15 2v6" />
-            <path d="M18 8v5a6 6 0 0 1-12 0V8z" />
-          </svg>
-          <span>Integrations</span>
-        </Link>
+          {/* Reports */}
+          <NavLink
+            to="/admin/reports"
+            end className="wz-nav-item"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="18" y1="20" x2="18" y2="10" />
+              <line x1="12" y1="20" x2="12" y2="4" />
+              <line x1="6" y1="20" x2="6" y2="14" />
+            </svg>
+            <span>Reports</span>
+          </NavLink>
 
-        {/* Reports */}
-        <Link
-          to="/admin/reports"
-          className={`wz-nav-item ${isReportsActive ? "active" : ""}`}
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <line x1="18" y1="20" x2="18" y2="10" />
-            <line x1="12" y1="20" x2="12" y2="4" />
-            <line x1="6" y1="20" x2="6" y2="14" />
-          </svg>
-          <span>Reports</span>
-        </Link>
+        </SidebarSection>
+        <SidebarSection id="admin-nav-configuration" label="System Configuration">
+          <SidebarLinks links={settingsLinks} />
+          {/* Integrations & API Keys */}
+          <NavLink
+            to="/admin/integrations"
+            end className="wz-nav-item"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 22v-5" />
+              <path d="M9 8V2" />
+              <path d="M15 2v6" />
+              <path d="M18 8v5a6 6 0 0 1-12 0V8z" />
+            </svg>
+            <span>Integrations</span>
+          </NavLink>
 
-        {/* Database & Backups */}
-        <Link
-          to="/admin/backups"
-          className={`wz-nav-item ${isBackupsActive ? "active" : ""}`}
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <ellipse cx="12" cy="5" rx="9" ry="3" />
-            <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
-            <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
-          </svg>
-          <span>Database &amp; Backups</span>
-        </Link>
+          {/* Audit Logs */}
+          <NavLink
+            to="/audit-logs"
+            end className="wz-nav-item"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <polyline points="9 12 11 14 15 10" />
+            </svg>
+            <span>Audit Logs</span>
+          </NavLink>
 
-        {/* Audit Logs */}
-        <Link
-          to="/audit-logs"
-          className={`wz-nav-item ${isAuditActive ? "active" : ""}`}
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-            <polyline points="9 12 11 14 15 10" />
-          </svg>
-          <span>Audit Logs</span>
-        </Link>
+        </SidebarSection>
+        <SidebarSection id="admin-nav-operations" label="Operations">
+          <SidebarLinks links={operationsLinks} />
+        </SidebarSection>
       </nav>
     </aside>
     </>

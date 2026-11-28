@@ -23,6 +23,11 @@ const BENEFITS = [
   ["bell", "Alerts for every update", "Get notified the moment your booking changes."],
 ];
 
+export const defaultPortalLists = {
+  steps: STEPS.map(([, title, text]) => ({ title, text })),
+  benefits: BENEFITS.map(([icon, title, text]) => ({ icon, title, text })),
+};
+
 function CountUp({ to, active }) {
   const [value, setValue] = useState(0);
   useEffect(() => {
@@ -55,7 +60,8 @@ function IconTile({ name, size = 20, tone = "" }) {
 
 const SLIDE_MS = 3000;
 
-export default function LoginInfoHub({ tab, onTabChange, fleet, support }) {
+export default function LoginInfoHub({ tab, onTabChange, fleet, support, website = {} }) {
+  const officeAddress = support.address || COOP_ADDRESS;
   const [paused, setPaused] = useState(false);
   const meta = HUB_TABS.find((t) => t.id === tab) || HUB_TABS[0];
   const fleetData = fleet.data;
@@ -167,8 +173,8 @@ export default function LoginInfoHub({ tab, onTabChange, fleet, support }) {
 
         {meta.id === "how" && (
           <ol className="hub-list hub-steps-simple">
-            {STEPS.map(([, title, text], i) => (
-              <li key={title} style={{ "--i": i }}>
+            {(website.steps ?? defaultPortalLists.steps).map(({ title, text }, i) => (
+              <li key={i} style={{ "--i": i }}>
                 <span className="hub-step-circle" aria-hidden="true">{i + 1}</span>
                 <div><strong>{title}</strong><p>{text}</p></div>
               </li>
@@ -178,9 +184,9 @@ export default function LoginInfoHub({ tab, onTabChange, fleet, support }) {
 
         {meta.id === "benefits" && (
           <ul className="hub-list">
-            {BENEFITS.map(([icon, title, text], i) => (
-              <li key={title} style={{ "--i": i }}>
-                <IconTile name={icon} />
+            {(website.benefits ?? defaultPortalLists.benefits).map(({ icon, title, text }, i) => (
+              <li key={i} style={{ "--i": i }}>
+                {icon?.startsWith("data:") ? <img className="hub-uploaded-icon" src={icon} alt="" /> : <IconTile name={icon || "badge"} />}
                 <div><strong>{title}</strong><p>{text}</p></div>
               </li>
             ))}
@@ -191,12 +197,12 @@ export default function LoginInfoHub({ tab, onTabChange, fleet, support }) {
           <div className="hub-contact">
             <a
               className="hub-contact-row"
-              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(COOP_ADDRESS)}`}
+              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(officeAddress)}`}
               target="_blank"
               rel="noopener noreferrer"
             >
               <IconTile name="pin" />
-              <span><small>Office</small>{COOP_ADDRESS}</span>
+              <span><small>Office</small>{officeAddress}</span>
               <PremiumIcon name="arrow" size={16} className="hub-go" />
             </a>
             {support.phone && (
@@ -216,6 +222,8 @@ export default function LoginInfoHub({ tab, onTabChange, fleet, support }) {
             {!support.phone && !support.email && (
               <p className="hub-note">Phone and email will appear here once the cooperative publishes them.</p>
             )}
+            {support.hours && <p className="hub-note">Office hours · {support.hours}</p>}
+            {support.cdaRegistration && <p className="hub-note">CDA registration · {support.cdaRegistration}</p>}
           </div>
         )}
       </div>

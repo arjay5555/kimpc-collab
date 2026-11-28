@@ -16,6 +16,10 @@ const accountSchema = new mongoose.Schema(
     username: { type: String, unique: true, sparse: true, lowercase: true, trim: true },
     termsAcceptedAt: { type: Date, default: null },
     emailVerified: { type: Boolean, default: false },
+    emailVerifiedAt: { type: Date, default: null },
+    activateAfterEmailVerification: { type: Boolean, default: false },
+    emailActivationToken: { type: String, select: false, index: true, sparse: true },
+    emailActivationExpiresAt: { type: Date, select: false },
     verificationStatus: { type: String, enum: ["pending", "verified", "declined"], default: "pending" },
     verifiedAt: Date,
     phone: { type: String, default: "" },
@@ -67,8 +71,9 @@ const accountSchema = new mongoose.Schema(
     lockoutUntil: { type: Date, default: null },
     // One-Time Password (OTP) & Forgot Password recovery
     mustChangePassword: { type: Boolean, default: false },
-    forgotPasswordRequested: { type: Boolean, default: false },
+    adminPasswordRequested: { type: Boolean, default: false },
     oneTimePasswordSetAt: { type: Date, default: null },
+    oneTimePasswordUsedAt: { type: Date, default: null },
     // Email Password Reset Link Recovery
     resetPasswordToken: { type: String, default: null, index: true },
     resetPasswordExpires: { type: Date, default: null, index: true },
@@ -100,13 +105,15 @@ const accountSchema = new mongoose.Schema(
         ret.id = String(ret._id);
         ret.hasAdminPin = Boolean(ret.adminPinHash);
         ret.mustChangePassword = Boolean(ret.mustChangePassword);
-        ret.forgotPasswordRequested = Boolean(ret.forgotPasswordRequested);
+        ret.adminPasswordRequested = Boolean(ret.adminPasswordRequested);
         ret.hasGoogleCalendar = Boolean(
           (ret.googleOAuth && ret.googleOAuth.refreshToken) || ret.refreshToken
         );
         delete ret._id;
         delete ret.__v;
         delete ret.passwordHash;
+        delete ret.emailActivationToken;
+        delete ret.emailActivationExpiresAt;
         delete ret.resetPasswordToken; // never send reset token hash
         delete ret.resetPasswordExpires; // never send password hashes to the browser
         delete ret.adminPinHash; // never send PIN hash to the browser

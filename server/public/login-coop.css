@@ -649,14 +649,7 @@ body.coop-login-page::before {
   background: #ffffff;
 }
 
-.coop-circle-btn.btn-facebook {
-  background: #ffffff;
-}
 
-.coop-circle-btn.btn-facebook:hover {
-  border-color: #1877F2;
-  box-shadow: 0 6px 18px rgba(24, 119, 242, 0.28);
-}
 
 .coop-circle-btn.btn-coop-badge {
   background: #1b4332;

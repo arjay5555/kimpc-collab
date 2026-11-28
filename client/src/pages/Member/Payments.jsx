@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api, getCachedApiData } from "../../services/api";
+import PaymentDocuments from "../../components/PaymentDocuments";
 import { getApplicationsUrl, unwrapListResponse } from "../../services/memberPortal";
 import MemberTopbar from "../../components/MemberTopbar";
 
@@ -69,7 +70,7 @@ export default function MemberPayments() {
 
     applications.forEach((app) => {
       const totalAmount = Number(
-        app.totalAmount ||
+        app.financialSummary?.applicableCharge || app.totalAmount ||
           app.financials?.totalPaid ||
           (app.ratePerHectare || app.dailyRate || 2500) * (app.hectares || 1)
       ) || 0;
@@ -394,7 +395,7 @@ export default function MemberPayments() {
                 const isPaid = pStatus === "paid" || pStatus === "settled" || app.isPaid;
                 const isPartial = !isPaid && pStatus === "partial";
                 const totalAmount = Number(
-                  app.totalAmount ||
+                  app.financialSummary?.applicableCharge || app.totalAmount ||
                     app.financials?.totalPaid ||
                     (app.ratePerHectare || app.dailyRate || 2500) * (app.hectares || 1)
                 ) || 0;
@@ -552,7 +553,7 @@ export default function MemberPayments() {
             const isPaid = pStatus === "paid" || pStatus === "settled" || app.isPaid;
             const isPartial = !isPaid && pStatus === "partial";
             const receiptNo = app.receiptNo || (app._id ? `INV-${String(app._id).slice(-6).toUpperCase()}` : "INV-001");
-            const total = Number(app.totalAmount || (app.ratePerHectare || 2500) * (app.hectares || 1));
+            const total = Number(app.financialSummary?.applicableCharge || app.totalAmount || (app.ratePerHectare || 2500) * (app.hectares || 1));
             const paid = isPaid
               ? total
               : isPartial
@@ -812,7 +813,7 @@ export default function MemberPayments() {
                     {receiptApp.hectares ? `${receiptApp.hectares} ha` : "1 ha"} @ ₱{Number(receiptApp.ratePerHectare || 2500).toLocaleString()}/ha
                   </td>
                   <td style={{ padding: "12px", textAlign: "right", fontWeight: 700, color: "#0f172a" }}>
-                    ₱{Number(receiptApp.totalAmount || (receiptApp.ratePerHectare || 2500) * (receiptApp.hectares || 1)).toLocaleString()}
+                    ₱{Number(receiptApp.financialSummary?.applicableCharge || receiptApp.totalAmount || (receiptApp.ratePerHectare || 2500) * (receiptApp.hectares || 1)).toLocaleString()}
                   </td>
                 </tr>
                 <tr style={{ borderBottom: "1px solid #e2e8f0" }}>
@@ -832,7 +833,7 @@ export default function MemberPayments() {
                     Total Rental Fee Due / Paid:
                   </td>
                   <td style={{ padding: "12px", textAlign: "right", color: "#15803d", fontSize: "1.15rem", fontWeight: 900 }}>
-                    ₱{Number(receiptApp.totalAmount || (receiptApp.ratePerHectare || 2500) * (receiptApp.hectares || 1)).toLocaleString()}
+                    ₱{Number(receiptApp.financialSummary?.applicableCharge || receiptApp.totalAmount || (receiptApp.ratePerHectare || 2500) * (receiptApp.hectares || 1)).toLocaleString()}
                   </td>
                 </tr>
               </tfoot>
@@ -857,7 +858,7 @@ export default function MemberPayments() {
                       PARTIAL
                     </span>
                     <span style={{ fontSize: "0.74rem", color: "#92400e", fontWeight: 700 }}>
-                      Paid ₱{Number(receiptApp.financials?.totalPaid ?? receiptApp.paymentAmount ?? 0).toLocaleString()} · Balance ₱{Math.max(0, Number(receiptApp.totalAmount || 0) - Number(receiptApp.financials?.totalPaid ?? receiptApp.paymentAmount ?? 0)).toLocaleString()}
+                      Paid ₱{Number(receiptApp.financials?.totalPaid ?? receiptApp.paymentAmount ?? 0).toLocaleString()} · Balance ₱{Math.max(0, Number(receiptApp.financialSummary?.applicableCharge || receiptApp.totalAmount || 0) - Number(receiptApp.financials?.totalPaid ?? receiptApp.paymentAmount ?? 0)).toLocaleString()}
                     </span>
                   </div>
                 ) : (
@@ -887,6 +888,7 @@ export default function MemberPayments() {
             </div>
 
             {/* Action Buttons */}
+            <PaymentDocuments key={receiptApp._id} bookingId={receiptApp._id || receiptApp.id} history={receiptApp.paymentHistory} />
             <div className="wz-receipt-modal-actions" style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
               <button
                 type="button"

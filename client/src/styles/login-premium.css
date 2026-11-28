@@ -114,6 +114,21 @@ body:has(.coop-premium)::before {
   min-height: 0;
 }
 
+.coop-portal-information {
+  width: 100%;
+  padding: 16px 20px;
+  border-radius: 12px;
+  background: #fff;
+  color: #172620;
+  overflow-wrap: anywhere;
+}
+
+.coop-portal-information p { margin: 4px 0; white-space: pre-line; }
+.coop-portal-information h2 { margin: 4px 0; font-size: 1rem; }
+.coop-portal-information details { margin-top: 8px; }
+.coop-portal-information summary { cursor: pointer; }
+.hub-uploaded-icon { width: 36px; height: 36px; object-fit: contain; flex-shrink: 0; }
+
 .coop-hero-copy {
   max-width: 560px;
   padding-top: 8px;
@@ -498,6 +513,32 @@ body:has(.coop-premium)::before {
   background: rgba(127, 29, 29, 0.45);
   border-color: rgba(248, 113, 113, 0.45);
 }
+/* Readable status message (login / recovery): larger text, left-aligned, solid contrast */
+.coop-premium .coop-login-card:not(.signup-mode) .form-feedback {
+  justify-content: flex-start;
+  text-align: left;
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1.45;
+  padding: 12px 14px;
+  border-radius: 12px;
+}
+.coop-premium .coop-login-card:not(.signup-mode) .form-feedback.is-success {
+  color: #14532d;
+  background: #dcfce7;
+  border: 1px solid #86efac;
+}
+.coop-premium .coop-login-card:not(.signup-mode) .form-feedback.error {
+  color: #7f1d1d;
+  background: #fee2e2;
+  border: 1px solid #fca5a5;
+}
+.coop-premium .coop-login-card:not(.signup-mode) .form-feedback.waiting {
+  color: #78350f;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+}
+
 @keyframes coopShake {
   10%, 90% { transform: translateX(-1px); }
   20%, 80% { transform: translateX(3px); }
@@ -535,7 +576,6 @@ body:has(.coop-premium)::before {
   border-color: rgba(20, 38, 26, 0.28);
   box-shadow: 0 12px 24px -10px rgba(11, 42, 23, 0.35);
 }
-.coop-social-btn.btn-facebook:hover { border-color: #1877f2; box-shadow: 0 12px 24px -10px rgba(24, 119, 242, 0.55); }
 .coop-social-btn:active { transform: scale(0.97); }
 .coop-social-btn:focus-visible { outline: 3px solid rgba(74, 222, 128, 0.6); outline-offset: 2px; }
 

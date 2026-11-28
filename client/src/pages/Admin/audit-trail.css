@@ -1,0 +1,144 @@
+.wz-audit-summary {
+  min-width: 560px;
+}
+
+.wz-audit-summary th:nth-child(1) { width: 17%; }
+.wz-audit-summary th:nth-child(2) { width: 13%; }
+.wz-audit-summary th:nth-child(3) { width: 23%; }
+.wz-audit-summary th:nth-child(4) { width: 32%; }
+.wz-audit-summary th:nth-child(5) { width: 15%; }
+
+.wz-audit-summary td {
+  overflow-wrap: anywhere;
+}
+
+.wz-audit-entry {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wz-audit-entry-row {
+  cursor: pointer;
+}
+
+.wz-audit-entry-row:is(:hover, :focus-within) .wz-audit-entry {
+  text-decoration: underline;
+}
+
+.wz-audit-result {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: .72rem;
+  font-weight: 700;
+}
+
+.wz-audit-dialog {
+  width: min(700px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 1px solid var(--wz-border, #dce5e1);
+  border-radius: 16px;
+  background: var(--wz-card-bg, white);
+  color: var(--wz-text, #172620);
+  box-shadow: 0 24px 70px rgb(15 23 42 / 25%);
+}
+
+.wz-audit-dialog::backdrop {
+  background: rgb(15 23 42 / 52%);
+}
+
+.wz-audit-dialog-header,
+.wz-audit-dialog-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 20px 24px;
+}
+
+.wz-audit-dialog-header {
+  border-bottom: 1px solid var(--wz-border, #dce5e1);
+}
+
+.wz-audit-dialog-header p {
+  margin: 0 0 5px;
+  color: var(--wz-text-muted, #53665d);
+  font-size: .8rem;
+}
+
+.wz-audit-dialog-header h2 {
+  margin: 0;
+  font-size: 1.35rem;
+}
+
+.wz-audit-dialog-body {
+  display: grid;
+  gap: 18px;
+  padding: 20px 24px;
+  overflow-wrap: anywhere;
+}
+
+.wz-audit-event-summary {
+  padding: 14px 16px;
+  border: 1px solid var(--wz-border, #dce5e1);
+  border-radius: 10px;
+}
+
+.wz-audit-event-summary p {
+  margin: 6px 0 0;
+  line-height: 1.5;
+}
+
+.wz-audit-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+  gap: 14px;
+  margin: 0;
+}
+
+.wz-audit-detail-grid div { min-width: 0; }
+.wz-audit-detail-grid dt {
+  color: var(--wz-text-muted, #53665d);
+  font-size: .8rem;
+}
+
+.wz-audit-detail-grid dd {
+  margin: 4px 0 0;
+  font-size: .9rem;
+}
+
+.wz-audit-extra summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.wz-audit-extra .wz-audit-detail-grid {
+  margin-top: 12px;
+}
+
+.wz-audit-extra pre {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.wz-audit-dialog-footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--wz-border, #dce5e1);
+}
+
+.wz-audit-close {
+  padding: 6px 12px;
+  border: 1px solid var(--wz-border, #dce5e1);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}

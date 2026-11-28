@@ -1,11 +1,77 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import AdminTablePagination from "../../components/AdminTablePagination";
+import { useAdminTablePage } from "../../utils/adminTablePagination";
 import { api, getCachedApiData } from "../../services/api";
 import AdminSidebar from "../../components/AdminSidebar";
 import AdminTopbar from "../../components/AdminTopbar";
 import ManagerSidebar from "../../components/ManagerSidebar";
 import ManagerTopbar from "../../components/ManagerTopbar";
 import { useAuth } from "../../context/AuthContext";
+import { auditActionLabel } from "../../utils/auditActionLabel";
 import "../../styles/admin-kimpc.css";
+import "./audit-trail.css";
+
+function AuditEntryDetails({ entry, onClose }) {
+  const dialog = useRef(null);
+  useEffect(() => {
+    dialog.current.showModal();
+  }, []);
+
+  const action = auditActionLabel(entry.action);
+  const date = new Date(entry.createdAt || entry.timestamp || "");
+  const hasDate = !Number.isNaN(date.getTime());
+  const fields = [
+    ["Date", hasDate ? date.toLocaleDateString("en-US", { dateStyle: "long" }) : entry.date],
+    ["Time", hasDate ? date.toLocaleTimeString("en-US", { timeStyle: "medium" }) : null],
+    ["Name", entry.performedBy?.name || entry.actorName || "System"],
+    ["Email", entry.performedBy?.email || entry.actorEmail],
+    ["Role", entry.performedBy?.role || entry.actorRole],
+    ["System area", entry.module],
+    ["Record involved", entry.affectedRecord],
+    ["IP address", entry.ip],
+    ["Original event code", entry.action],
+  ];
+  const rawFields = entry.rawDetails && typeof entry.rawDetails === "object" ? Object.entries(entry.rawDetails) : [];
+
+  return (
+    <dialog ref={dialog} className="wz-audit-dialog" aria-labelledby="audit-entry-title" onClose={onClose}>
+      <header className="wz-audit-dialog-header">
+        <div>
+          <p>Audit entry</p>
+          <h2 id="audit-entry-title">{action}</h2>
+        </div>
+        <button type="button" className="wz-audit-close" aria-label="Close audit entry" onClick={() => dialog.current.close()}>×</button>
+      </header>
+      <div className="wz-audit-dialog-body">
+        <section className="wz-audit-event-summary" aria-label="What happened">
+          <strong>{entry.result || entry.status || "Unknown result"}</strong>
+          <p>{entry.details && entry.details !== "—" ? entry.details : "No additional description was recorded."}</p>
+        </section>
+        <dl className="wz-audit-detail-grid">
+          {fields.map(([label, value]) => (
+            <div key={label}><dt>{label}</dt><dd>{value || "Not recorded"}</dd></div>
+          ))}
+        </dl>
+        {rawFields.length > 0 && (
+          <details className="wz-audit-extra">
+            <summary>Additional recorded information</summary>
+            <dl className="wz-audit-detail-grid">
+              {rawFields.map(([key, value]) => (
+                <div key={key}>
+                  <dt>{key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]/g, " ")}</dt>
+                  <dd>{value !== null && typeof value === "object" ? <pre>{JSON.stringify(value, null, 2)}</pre> : String(value ?? "Not recorded")}</dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        )}
+      </div>
+      <footer className="wz-audit-dialog-footer">
+        <button type="button" className="wz-audit-close" onClick={() => dialog.current.close()}>Close</button>
+      </footer>
+    </dialog>
+  );
+}
 
 export default function AuditLogs() {
   const { user } = useAuth();
@@ -87,7 +153,8 @@ export default function AuditLogs() {
         )
           .toLowerCase()
           .includes(q);
-        const actionMatch = (log.action || "").toLowerCase().includes(q);
+        const actionMatch = (log.action || "").toLowerCase().includes(q) ||
+          (isAdmin && auditActionLabel(log.action).toLowerCase().includes(q));
         const moduleMatch = (log.module || "").toLowerCase().includes(q);
         const recordMatch = (log.affectedRecord || "").toLowerCase().includes(q);
         const detailsMatch = String(log.details || "").toLowerCase().includes(q);
@@ -96,7 +163,7 @@ export default function AuditLogs() {
 
       return true;
     });
-  }, [logs, filterModule, filterResult, searchQuery]);
+  }, [logs, filterModule, filterResult, searchQuery, isAdmin]);
 
   // Metric counts
   const accountEvents = logs.filter((l) => (l.module || "").includes("Account")).length;
@@ -149,6 +216,8 @@ export default function AuditLogs() {
       setFeedback({ message: res.data?.error || "Failed to purge audit logs.", isError: true });
     }
   };
+
+  const auditPage = useAdminTablePage(filtered, JSON.stringify([filterModule, filterResult, searchQuery]));
 
   return (
     <div className="wz-dashboard-container">
@@ -384,10 +453,18 @@ export default function AuditLogs() {
             </div>
           </div>
 
-          <div className="wz-table-responsive" style={{ overflowX: "hidden", width: "100%" }}>
-            <table className="wz-table" style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse" }}>
+          <div className="wz-table-responsive" style={{ overflowX: isAdmin ? "auto" : "hidden", width: "100%" }}>
+            <table className={`wz-table ${isAdmin ? "wz-audit-summary" : ""}`} style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse" }}>
               <thead>
-                <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                {isAdmin ? (
+                  <tr>
+                    <th scope="col">Date</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">Performed by</th>
+                    <th scope="col">Action</th>
+                    <th scope="col">Result</th>
+                  </tr>
+                ) : <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
                   <th style={{ width: "13%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Date &amp; Time</th>
                   <th style={{ width: "21%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Performed By</th>
                   <th style={{ width: "15%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Module</th>
@@ -395,23 +472,23 @@ export default function AuditLogs() {
                   <th style={{ width: "19%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Affected Record</th>
                   <th style={{ width: "8%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 4px", textAlign: "center", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Result</th>
                   <th style={{ width: "6%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 4px", textAlign: "center", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Details</th>
-                </tr>
+                </tr>}
               </thead>
               <tbody>
                 {loading ? (
                   <tr>
-                    <td colSpan="7" style={{ padding: "32px", textAlign: "center", color: "#64748b", fontSize: "0.78rem" }}>
+                    <td colSpan={isAdmin ? 5 : 7} style={{ padding: "32px", textAlign: "center", color: "#64748b", fontSize: "0.78rem" }}>
                       Loading verified audit trail...
                     </td>
                   </tr>
                 ) : filtered.length === 0 ? (
                   <tr>
-                    <td colSpan="7" style={{ padding: "32px", textAlign: "center", color: "#64748b", fontSize: "0.78rem" }}>
+                    <td colSpan={isAdmin ? 5 : 7} style={{ padding: "32px", textAlign: "center", color: "#64748b", fontSize: "0.78rem" }}>
                       No audit records found matching your filters.
                     </td>
                   </tr>
                 ) : (
-                  filtered.map((item, idx) => {
+                  auditPage.rows.map((item, idx) => {
                     const modBadge = getModuleBadgeStyle(item.module);
                     const resBadge = getResultBadgeStyle(item.result || item.status);
                     const actorName = item.performedBy?.name || item.actorName || (item.actorEmail ? item.actorEmail.split("@")[0] : "System");
@@ -426,6 +503,29 @@ export default function AuditLogs() {
                     const timePart = isValid
                       ? d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })
                       : "";
+
+                    if (isAdmin) {
+                      const action = auditActionLabel(item.action);
+                      const result = item.result || item.status || "Unknown";
+                      return (
+                        <tr key={item._id || item.id || idx} className="wz-audit-entry-row" onClick={(event) => {
+                          event.currentTarget.querySelector("button").focus();
+                          setSelectedAuditLog(item);
+                        }}>
+                          <td>{isValid ? datePart : "—"}</td>
+                          <td>{timePart || "—"}</td>
+                          <td>{item.performedBy?.name || item.actorName || item.performedBy?.email || item.actorEmail || "System"}</td>
+                          <td>
+                            <button type="button" className="wz-audit-entry"
+                              aria-label={`View details for ${action}`}
+                              title="View details">
+                              {action}
+                            </button>
+                          </td>
+                          <td><span className="wz-audit-result" style={{ background: resBadge.bg, color: resBadge.text }}>{result}</span></td>
+                        </tr>
+                      );
+                    }
 
                     return (
                       <tr
@@ -599,10 +699,14 @@ export default function AuditLogs() {
               </tbody>
             </table>
           </div>
+          <AdminTablePagination label="Audit logs" {...auditPage} />
         </div>
 
         {/* Audit Log Record Detail Modal */}
-        {selectedAuditLog && (
+        {selectedAuditLog && isAdmin && (
+          <AuditEntryDetails entry={selectedAuditLog} onClose={() => setSelectedAuditLog(null)} />
+        )}
+        {selectedAuditLog && !isAdmin && (
           <div
             className="wz-modal-overlay"
             style={{
@@ -621,11 +725,16 @@ export default function AuditLogs() {
             onClick={() => setSelectedAuditLog(null)}
           >
             <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="audit-event-details-heading"
               style={{
                 background: "#ffffff",
                 borderRadius: "14px",
                 maxWidth: "620px",
                 width: "100%",
+                maxHeight: "calc(100dvh - 32px)",
+                overflowY: "auto",
                 padding: "24px",
                 boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1)",
               }}
@@ -646,12 +755,13 @@ export default function AuditLogs() {
                   >
                     {selectedAuditLog.module || "System"}
                   </span>
-                  <h3 style={{ margin: "8px 0 0", fontSize: "1.2rem", fontWeight: 800, color: "#0f172a" }}>
+                  <h3 id="audit-event-details-heading" style={{ margin: "8px 0 0", fontSize: "1.2rem", fontWeight: 800, color: "#0f172a" }}>
                     Audit Event Details
                   </h3>
                 </div>
                 <button
                   type="button"
+                  aria-label="Close audit event details"
                   onClick={() => setSelectedAuditLog(null)}
                   style={{ background: "none", border: "none", fontSize: "1.4rem", cursor: "pointer", color: "#94a3b8" }}
                 >
@@ -697,7 +807,7 @@ export default function AuditLogs() {
                   ACTION &amp; HUMAN DETAILS
                 </div>
                 <div style={{ padding: "12px", background: "#f1f5f9", borderRadius: "8px", fontSize: "0.86rem", color: "#1e293b", lineHeight: 1.4 }}>
-                  <strong>Action:</strong> <code style={{ fontFamily: "monospace", color: "#0284c7" }}>{selectedAuditLog.action}</code>
+                  <strong>Action:</strong> {selectedAuditLog.action}
                   <div style={{ marginTop: "6px" }}>{selectedAuditLog.details}</div>
                   {selectedAuditLog.ip && (
                     <div style={{ fontSize: "0.74rem", color: "#64748b", marginTop: "6px" }}>

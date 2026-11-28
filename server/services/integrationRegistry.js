@@ -79,18 +79,6 @@ const PROVIDERS = {
         validate: (v) => checkUrl("Callback URL", v, OAUTH_TEST_CALLBACK_PATH) },
     ],
   },
-  facebook: {
-    label: "Facebook Sign-In",
-    enabledKey: "facebookLoginEnabled",
-    testKind: "direct",
-    testSummary: "Requests an app access token with the App ID and App Secret, then inspects it with the Graph API debug_token endpoint (the same check Facebook sign-in uses).",
-    fields: [
-      { name: "appId", label: "App ID", secret: false, required: true, legacyKey: "customFacebookAppId", legacyEnv: "CUSTOM_FACEBOOK_APP_ID",
-        defaultValue: () => envFirst("DEFAULT_FACEBOOK_APP_ID", "FACEBOOK_APP_ID"), validate: re(/^\d{15,17}$/, "App ID", "must be 15-17 digits") },
-      { name: "appSecret", label: "App Secret", secret: true, required: true, legacyKey: "customFacebookAppSecret", legacyEnv: "CUSTOM_FACEBOOK_APP_SECRET",
-        defaultValue: () => envFirst("DEFAULT_FACEBOOK_APP_SECRET", "FACEBOOK_APP_SECRET"), validate: re(/^[a-f0-9]{32}$/i, "App Secret", "must be 32 hexadecimal characters") },
-    ],
-  },
   recaptcha: {
     label: "Google reCAPTCHA v2",
     enabledKey: "recaptchaEnabled",

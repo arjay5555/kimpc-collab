@@ -1012,7 +1012,7 @@ export default function Applications() {
                     selected.imageUrl ||
                     machineryUnitsMap.get(selected.machineryUnitId) ||
                     machineryUnitsMap.get(selected.equipment) ||
-                    "/images/kimpc logo.png"
+                    "/api/public/system-logo"
                   }
                   alt={modelName}
                   style={{
@@ -1025,7 +1025,7 @@ export default function Applications() {
                     flexShrink: 0,
                   }}
                   onError={(e) => {
-                    e.currentTarget.src = "/images/kimpc logo.png";
+                    e.currentTarget.src = "/api/public/system-logo";
                     e.currentTarget.style.objectFit = "contain";
                   }}
                 />
@@ -1797,7 +1797,7 @@ export default function Applications() {
                       app.imageUrl ||
                       machineryUnitsMap.get(app.machineryUnitId) ||
                       machineryUnitsMap.get(app.equipment) ||
-                      "/images/kimpc logo.png"
+                      "/api/public/system-logo"
                     }
                     alt={modelName}
                     style={{
@@ -1810,7 +1810,7 @@ export default function Applications() {
                       flexShrink: 0,
                     }}
                     onError={(e) => {
-                      e.currentTarget.src = "/images/kimpc logo.png";
+                      e.currentTarget.src = "/api/public/system-logo";
                       e.currentTarget.style.objectFit = "contain";
                     }}
                   />
@@ -2152,7 +2152,7 @@ export default function Applications() {
                     display: "block",
                   }}
                   onError={(e) => {
-                    e.currentTarget.src = "/images/kimpc logo.png";
+                    e.currentTarget.src = "/api/public/system-logo";
                     e.currentTarget.style.objectFit = "contain";
                     e.currentTarget.style.padding = "24px";
                     e.currentTarget.style.height = "160px";
@@ -2722,7 +2722,7 @@ function ReceiptModal({ app, onClose, user, operatorInfo }) {
         {/* Receipt Header */}
         <div style={{ textAlign: "center", borderBottom: "1px dashed #cbd5e1", paddingBottom: "14px", marginBottom: "16px" }}>
           <img
-            src="/images/kimpc logo.png"
+            src="/api/public/system-logo"
             alt="KIMPC Logo"
             style={{ width: "48px", height: "48px", margin: "0 auto 8px", display: "block" }}
             onError={(e) => { e.currentTarget.style.display = "none"; }}

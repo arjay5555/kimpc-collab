@@ -42,7 +42,7 @@ export default function MemberSidebar() {
           style={{ display: "flex", alignItems: "center", gap: "8px", textDecoration: "none" }}
         >
           <img
-            src="/images/kimpc logo.png"
+            src="/api/public/system-logo"
             alt="KIMPC Logo"
             style={{ width: "28px", height: "28px", objectFit: "contain", borderRadius: "6px" }}
           />

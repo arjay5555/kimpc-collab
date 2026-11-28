@@ -115,7 +115,7 @@ export function AuthProvider({ children }) {
       email: data.email || "",
       role,
       fullName: data.fullName || "",
-      avatar: data.avatar || localStorage.getItem(`kimpc-avatar-${data.email}`) || "",
+      avatar: role === "admin" ? data.avatar : data.avatar || localStorage.getItem(`kimpc-avatar-${data.email}`) || "",
       token: data.token || "",
     };
     setUser(newUser);
@@ -134,7 +134,7 @@ export function AuthProvider({ children }) {
     }
     setUser((current) => {
       const targetEmail = current?.email || getSignedInEmail() || "current";
-      if (avatar !== undefined) {
+      if (avatar !== undefined && current?.role !== "admin") {
         if (avatar) {
           localStorage.setItem(`kimpc-avatar-${targetEmail}`, avatar);
         } else {

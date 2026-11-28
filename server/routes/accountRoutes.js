@@ -11,6 +11,7 @@ const AuditLog = require("../models/AuditLog");
 const { getSystemSetting, setSystemSetting } = require("../models/SystemSetting");
 
 const { sendDeleteOtpEmail, sendDeveloperIntegrationAuthEmail } = require("../services/mailer");
+const { sendAccountActivation } = require("../services/accountActivation");
 const { logAudit, logSystemEvent, deriveModule, deriveAffectedRecord } = require("../services/auditLogger");
 const authenticate = require("../middleware/authenticate");
 const authorizeRoles = require("../middleware/authorizeRoles");
@@ -99,6 +100,7 @@ router.post("/accounts", ...adminOnly, async (req, res) => {
     const adminActor = cleanEmail(req.body.actorEmail || req.headers["x-actor-email"] || req.user?.email || "admin");
 
     if (!fullName || !email) return fail(res, 400, "Full name and email are required.");
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(res, 400, "Enter a valid email address.");
     if (!ROLES.includes(role)) return fail(res, 400, "Please select a valid role (Member, Staff/Manager, or Admin).");
     if (password.length < 6) return fail(res, 400, "Password must be at least 6 characters.");
     if (await Account.exists({ email })) return fail(res, 409, "An account already exists for this email address.");
@@ -147,9 +149,9 @@ router.post("/accounts", ...adminOnly, async (req, res) => {
       cooperativeId: cooperativeId || undefined,
       passwordHash: await bcrypt.hash(password, 10),
       role,
-      emailVerified: true,
-      verificationStatus: req.body.verificationStatus || "verified",
-      verifiedAt: new Date(),
+      emailVerified: false,
+      verificationStatus: "pending",
+      activateAfterEmailVerification: true,
       adminPinHash,
       mustChangePin,
       mustChangePassword: Boolean(req.body.mustChangePassword),
@@ -162,11 +164,13 @@ router.post("/accounts", ...adminOnly, async (req, res) => {
       targetEmail: email,
       targetName: fullName,
       targetRole: role,
-      details: `Admin provisioned verified ${role} account for "${fullName}" (${email})${cooperativeId ? ` [Coop ID: ${cooperativeId}]` : ""}${role === "admin" ? " (assigned 6-digit Setup PIN)" : ""}`,
+      details: `Admin created a ${role} account pending email activation.`,
       req,
     });
 
     const responseJson = account.toJSON ? account.toJSON() : account;
+    responseJson.activationEmailSent = await sendAccountActivation(account);
+    res.set("Cache-Control", "no-store");
     if (assignedOneTimePin) {
       responseJson.oneTimePin = assignedOneTimePin;
     }
@@ -183,7 +187,7 @@ router.patch("/accounts/:email", ...adminOnly, async (req, res) => {
   try {
     const currentEmail = cleanEmail(req.params.email);
     const adminActor = cleanEmail(req.body.actorEmail || req.headers["x-actor-email"] || "admin");
-    const account = await Account.findOne({ email: currentEmail });
+    const account = await Account.findOne({ email: currentEmail }).select("+emailActivationToken +emailActivationExpiresAt");
     if (!account) return fail(res, 404, "Account not found.");
     assertVersion(account, req.body.version);
 
@@ -193,8 +197,48 @@ router.patch("/accounts/:email", ...adminOnly, async (req, res) => {
     const newEmail = req.body.email ? cleanEmail(req.body.email) : null;
     const newPassword = req.body.password ? String(req.body.password).trim() : null;
     const newRole = req.body.role ? clean(req.body.role) : null;
+    let temporaryPassword = null;
 
     if (newFullName) account.fullName = newFullName;
+    if (req.body.fullName !== undefined && !newFullName) return fail(res, 400, "Full name is required.");
+    if (req.body.email !== undefined && !newEmail) return fail(res, 400, "Email is required.");
+    if (req.body.username !== undefined) {
+      const username = clean(req.body.username).toLowerCase();
+      if (!/^[a-z0-9][a-z0-9._-]{3,29}$/.test(username)) {
+        return fail(res, 400, "Username must be 4–30 characters and use letters, numbers, dots, underscores, or hyphens.");
+      }
+      if (username !== account.username && await Account.exists({ username })) {
+        return fail(res, 409, "This username is already taken.");
+      }
+      account.username = username;
+    }
+    if (req.body.cooperativeId !== undefined) {
+      const cooperativeId = clean(req.body.cooperativeId);
+      if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/.test(cooperativeId)) {
+        return fail(res, 400, "Enter a valid cooperative ID.");
+      }
+      if (cooperativeId !== account.cooperativeId && await Account.exists({ cooperativeId })) {
+        return fail(res, 409, "This cooperative ID is already in use.");
+      }
+      account.cooperativeId = cooperativeId;
+    }
+    if (req.body.defaultFarmLocation !== undefined) {
+      if (typeof req.body.defaultFarmLocation !== "string" || req.body.defaultFarmLocation.length > 500) {
+        return fail(res, 400, "Default farm location must be text of at most 500 characters.");
+      }
+      const farmLocation = clean(req.body.defaultFarmLocation);
+      if (farmLocation !== account.memberSettings?.defaultFarmLocation) {
+        account.set("memberSettings.defaultFarmLocation", farmLocation);
+        account.set("memberSettings.defaultFarmCoordinates", { lat: null, lng: null });
+      }
+    }
+    for (const field of ["address", "address2", "city", "region", "postalCode", "country"]) {
+      if (req.body[field] === undefined) continue;
+      if (typeof req.body[field] !== "string" || req.body[field].length > 500) {
+        return fail(res, 400, "Each address field must be text of at most 500 characters.");
+      }
+      account[field] = clean(req.body[field]);
+    }
 
     if (req.body.phone !== undefined) {
       const phoneCheck = validatePhone(req.body.phone);
@@ -203,35 +247,44 @@ router.patch("/accounts/:email", ...adminOnly, async (req, res) => {
     }
 
     if (newEmail && newEmail !== currentEmail) {
+      if (newEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+        return fail(res, 400, "Enter a valid email address.");
+      }
       if (await Account.exists({ email: newEmail })) {
         return fail(res, 409, "An account already exists for that email address.");
       }
       account.email = newEmail;
+      account.emailActivationToken = undefined;
+      account.emailActivationExpiresAt = undefined;
+      account.resetPasswordToken = null;
+      account.resetPasswordExpires = null;
+      account.adminPasswordRequested = false;
+      account.pendingUpdate = null;
+      account.tokenVersion = (account.tokenVersion || 0) + 1;
     }
 
-    if (req.body.oneTimePassword) {
-      if (!account.forgotPasswordRequested) {
-        return fail(res, 400, "Cannot issue a One-Time Password. This account has not requested password recovery on the login page.");
+    if (req.body.issueRecoveryPassword === true || req.body.oneTimePassword) {
+      if (!account.adminPasswordRequested) {
+        return fail(res, 400, "Cannot issue a One-Time Password. This account has not requested a one-time password on the login page.");
       }
-      const otpStr = String(req.body.oneTimePassword).trim();
-      if (otpStr.length < 6) {
-        return fail(res, 400, "One-Time Password must be at least 6 characters.");
+      if (account.isSuspended || account.isArchived || !account.emailVerified || account.verificationStatus !== "verified") {
+        return fail(res, 400, "Only active, verified accounts can receive a temporary password.");
       }
+      const otpStr = req.body.issueRecoveryPassword === true
+        ? crypto.randomBytes(12).toString("base64url")
+        : String(req.body.oneTimePassword).trim();
+      if (otpStr.length < 6 || Buffer.byteLength(otpStr) > 72) {
+        return fail(res, 400, "Temporary passwords must be at least 6 characters and at most 72 bytes.");
+      }
+      if (req.body.issueRecoveryPassword === true) temporaryPassword = otpStr;
       account.passwordHash = await bcrypt.hash(otpStr, 10);
       account.mustChangePassword = true;
-      account.forgotPasswordRequested = false;
+      account.adminPasswordRequested = false;
       account.oneTimePasswordSetAt = new Date();
-
-      await logAudit({
-        action: "ONE_TIME_PASSWORD_ISSUED",
-        actorEmail: adminActor,
-        actorRole: "admin",
-        targetEmail: account.email,
-        targetName: account.fullName,
-        targetRole: account.role,
-        details: `Administrator issued temporary One-Time Password (OTP) for account "${account.fullName}" (${account.email}) after member requested password recovery on login page.`,
-        req,
-      });
+      account.oneTimePasswordUsedAt = null;
+      account.failedLoginAttempts = 0;
+      account.lockoutUntil = null;
+      account.tokenVersion = (account.tokenVersion || 0) + 1;
     }
 
     if (newRole) {
@@ -249,30 +302,36 @@ router.patch("/accounts/:email", ...adminOnly, async (req, res) => {
       account.pinSetAt = new Date();
     }
 
-    let verifiedChange = null;
-    if (typeof req.body.emailVerified === "boolean") {
-      verifiedChange = req.body.emailVerified;
-      account.emailVerified = req.body.emailVerified;
-      if (req.body.emailVerified && !account.verifiedAt) {
-        account.verifiedAt = new Date();
-      }
+    if (typeof req.body.emailVerified === "boolean" && req.body.emailVerified !== account.emailVerified) {
+      return fail(res, 409, "The account holder must verify their email using the activation link.");
     }
 
     await withTransaction(async (session) => {
       await saveVersioned(account, { session });
 
-      // If email or fullName changed, keep existing equipment applications synced
       if ((newEmail && newEmail !== currentEmail) || newFullName) {
         await Application.updateMany(
           { memberEmail: currentEmail },
-          {
-            memberEmail: account.email,
-            memberName: account.fullName
-          },
+          { memberEmail: account.email, memberName: account.fullName },
           { session }
         );
       }
     });
+
+    if (newEmail && newEmail !== currentEmail && !account.emailVerified) await sendAccountActivation(account);
+
+    if (temporaryPassword || req.body.oneTimePassword) {
+      await logAudit({
+        action: "ONE_TIME_PASSWORD_ISSUED",
+        actorEmail: adminActor,
+        actorRole: "admin",
+        targetEmail: account.email,
+        targetName: account.fullName,
+        targetRole: account.role,
+        details: `Administrator issued temporary One-Time Password (OTP) for account "${account.fullName}" (${account.email}) after member requested password recovery on login page.`,
+        req,
+      });
+    }
 
     await logAudit({
       action: "ACCOUNT_UPDATED",
@@ -281,13 +340,18 @@ router.patch("/accounts/:email", ...adminOnly, async (req, res) => {
       targetEmail: account.email,
       targetName: account.fullName,
       targetRole: account.role,
-      details: `Admin updated account "${oldName}" (${oldRole}) -> Name: "${account.fullName}", Role: ${account.role}${newPassword ? ", Password: reset" : ""}${newEmail && newEmail !== currentEmail ? `, Email changed from ${currentEmail}` : ""}${verifiedChange !== null ? `, Verified: ${verifiedChange}` : ""}`,
+      details: `Admin updated account "${oldName}" (${oldRole}) -> Name: "${account.fullName}", Role: ${account.role}${newPassword ? ", Password: reset" : ""}${newEmail && newEmail !== currentEmail ? `, Email changed from ${currentEmail}` : ""}`,
       req,
     });
 
+    if (temporaryPassword) {
+      res.set("Cache-Control", "no-store");
+      return res.json({ account: account.toJSON(), temporaryPassword });
+    }
     res.json(account);
   } catch (error) {
     rethrowConcurrency(error);
+    if (error.code === 11000) return fail(res, 409, "The email, username, or cooperative ID is already in use.");
     console.error("Error updating account:", error);
     res.status(500).json({ error: "Failed to update account." });
   }
@@ -308,6 +372,7 @@ router.patch("/accounts/:email/suspend", ...adminOnly, async (req, res) => {
     const account = await Account.findOne({ email: targetEmail });
     if (!account) return fail(res, 404, "Account not found.");
 
+    if (!account.emailVerified) return fail(res, 409, "The account holder must activate their email before the status can be changed.");
     account.isSuspended = isSuspended;
     account.suspendedAt = isSuspended ? new Date() : null;
     account.suspensionReason = isSuspended ? (reason || "Suspended by administrator") : "";
@@ -349,6 +414,7 @@ router.patch("/accounts/:email/archive", ...adminOnly, async (req, res) => {
     const account = await Account.findOne({ email: targetEmail });
     if (!account) return fail(res, 404, "Account not found.");
 
+    if (!account.emailVerified) return fail(res, 409, "The account holder must activate their email before the status can be changed.");
     account.isArchived = isArchived;
     account.archivedAt = isArchived ? new Date() : null;
 

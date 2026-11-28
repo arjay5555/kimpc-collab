@@ -8,7 +8,7 @@ const KIMPC_DEPOT = {
   lng: 124.7314,
 };
 
-async function getEffectiveDepot() {
+async function getDepotCoordinates() {
   try {
     const custom = await getSystemSetting("kimpc_depot_location", null);
     if (custom && typeof custom === "object") {
@@ -26,7 +26,8 @@ async function getEffectiveDepot() {
     }
     const envLat = Number(process.env.CUSTOM_DEPOT_LAT);
     const envLng = Number(process.env.CUSTOM_DEPOT_LNG);
-    if (Number.isFinite(envLat) && Number.isFinite(envLng) && Math.abs(envLat) <= 90 && Math.abs(envLng) <= 180) {
+    if (process.env.CUSTOM_DEPOT_LAT?.trim() && process.env.CUSTOM_DEPOT_LNG?.trim() &&
+        Number.isFinite(envLat) && Number.isFinite(envLng) && Math.abs(envLat) <= 90 && Math.abs(envLng) <= 180) {
       return {
         name: String(process.env.CUSTOM_DEPOT_NAME || KIMPC_DEPOT.name).trim(),
         address: String(process.env.CUSTOM_DEPOT_ADDRESS || KIMPC_DEPOT.address || "").trim(),
@@ -41,6 +42,18 @@ async function getEffectiveDepot() {
   return {
     ...KIMPC_DEPOT,
     isCustom: false,
+  };
+}
+
+async function getEffectiveDepot() {
+  const [depot, organization] = await Promise.all([
+    getDepotCoordinates(),
+    getSystemSetting("public_portal_organization", {}),
+  ]);
+  return {
+    ...depot,
+    name: organization?.name?.trim() || KIMPC_DEPOT.name,
+    address: organization?.address?.trim() || KIMPC_DEPOT.address,
   };
 }
 

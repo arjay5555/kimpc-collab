@@ -78,36 +78,6 @@ async function runChecks(fn) {
   }
 }
 
-// ------------------------------------------------------------------ Facebook
-
-function testFacebook(values) {
-  return runChecks(async (checks) => {
-    const tokenRes = await call(
-      "Facebook",
-      `https://graph.facebook.com/oauth/access_token?client_id=${encodeURIComponent(values.appId)}` +
-        `&client_secret=${encodeURIComponent(values.appSecret)}&grant_type=client_credentials`
-    );
-    const appToken = tokenRes.data?.access_token;
-    if (!tokenRes.ok || !appToken) {
-      const msg = tokenRes.data?.error?.message || `HTTP ${tokenRes.status}`;
-      checks.push({ name: "App access token", ok: false, detail: msg });
-      throw new TestStop(tokenRes.status >= 500 ? "provider_error" : "rejected_credentials", `Facebook rejected the App ID or App Secret: ${msg}`);
-    }
-    checks.push({ name: "App access token", ok: true, detail: "Facebook issued an app access token for these credentials." });
-
-    const debugRes = await call(
-      "Facebook",
-      `https://graph.facebook.com/debug_token?input_token=${encodeURIComponent(appToken)}&access_token=${encodeURIComponent(appToken)}`
-    );
-    const d = debugRes.data?.data;
-    if (!debugRes.ok || !d?.is_valid || String(d.app_id) !== String(values.appId)) {
-      checks.push({ name: "Token inspection (debug_token)", ok: false, detail: debugRes.data?.error?.message || "Token not valid for this app." });
-      throw new TestStop("rejected_credentials", "Facebook could not confirm that the token belongs to this App ID.");
-    }
-    checks.push({ name: "Token inspection (debug_token)", ok: true, detail: `Token is valid for app ${d.application || d.app_id}.` });
-    return { message: `Facebook verified App ID ${values.appId}${d.application ? ` (${d.application})` : ""}. Sign-in token checks will work with these credentials.` };
-  });
-}
 
 // ------------------------------------------------------------------ WeatherAPI
 
@@ -522,7 +492,6 @@ function completeCalendar(values, query, oauth) {
 // ------------------------------------------------------------------ dispatch
 
 const DIRECT = {
-  facebook: testFacebook,
   weather: testWeather,
   ors: testOrs,
   ocrSpace: testOcrSpace,

@@ -45,7 +45,7 @@ minders/
 │   │   ├── context/                   # Global state (AuthContext.jsx)
 │   │   ├── pages/                     # Role-based route views
 │   │   │   ├── Admin/                 # AdminDashboard, AccountManagement, AuditLogs
-│   │   │   ├── Auth/                  # Login.jsx (with Google & Facebook auth)
+│   │   │   ├── Auth/                  # Login.jsx (with Google authentication)
 │   │   │   ├── Manager/               # ManagerDashboard, BookingApprovals, Units
 │   │   │   └── Member/                # Dashboard, equipment catalog/booking, applications
 │   │   ├── services/                  # API fetch client wrapper (api.js)
@@ -107,7 +107,7 @@ npm run db:seed
 ## 🚀 How to Run
 
 ### 1. Prerequisites
-- **Node.js** (v18 or newer recommended, current environment: Node v24).
+- **Node.js** (v20.19+ in the v20 release line, or v22.12 and newer. Node v24 is recommended).
 - **MongoDB** (Atlas connection string or local MongoDB instance).
 
 ### 2. Environment Configuration

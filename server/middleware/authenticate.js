@@ -29,12 +29,12 @@ async function authenticate(req, res, next) {
     let account = null;
     if (payload.id && mongoose.Types.ObjectId.isValid(payload.id)) {
       account = await Account.findById(payload.id).select(
-        "_id email fullName role isSuspended isArchived cooperativeId suspensionReason memberSettings tokenVersion managerCover"
+        "_id email fullName role isSuspended isArchived cooperativeId suspensionReason memberSettings tokenVersion managerCover mustChangePassword"
       );
     }
     if (!account && payload.email) {
       account = await Account.findOne({ email: String(payload.email).trim().toLowerCase() }).select(
-        "_id email fullName role isSuspended isArchived cooperativeId suspensionReason memberSettings tokenVersion managerCover"
+        "_id email fullName role isSuspended isArchived cooperativeId suspensionReason memberSettings tokenVersion managerCover mustChangePassword"
       );
     }
 
@@ -52,6 +52,12 @@ async function authenticate(req, res, next) {
 
     if ((Number(payload.tokenVersion) || 0) !== (Number(account.tokenVersion) || 0)) {
       return res.status(401).json({ error: "Your session has expired due to a security update. Please sign in again." });
+    }
+
+    const passwordChangeOnly = payload.passwordChangeOnly === true;
+    if ((passwordChangeOnly || account.mustChangePassword) &&
+        (!passwordChangeOnly || req.method !== "POST" || !/^\/api\/auth\/change-password\/?$/.test(req.originalUrl.split("?")[0]))) {
+      return res.status(403).json({ error: "Change your temporary password before opening the portal." });
     }
 
     // Manager cover granted, changed, revoked or expired since sign-in: force a fresh login so the portal matches.
@@ -74,6 +80,7 @@ async function authenticate(req, res, next) {
     req.auth = {
       isImpersonated: Boolean(payload.isImpersonated),
       impersonatedBy: payload.impersonatedBy || "",
+      passwordChangeOnly,
     };
     return next();
   } catch (error) {

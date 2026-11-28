@@ -4,17 +4,31 @@ import { useAuth } from "../context/AuthContext";
 import { api } from "../services/api";
 import { getStoredTheme, applyTheme } from "../services/theme";
 import { validatePhone, sanitizePhoneInput, PHONE_MAX_LENGTH } from "../utils/phone";
+import PremiumIcon from "./PremiumIcon";
+
+const adminProfileFields = [
+  ["username", "Username", "username"],
+  ["address", "Street address", "address-line1"],
+  ["address2", "Apartment, suite, or unit", "address-line2"],
+  ["city", "City or municipality", "address-level2"],
+  ["region", "Province or region", "address-level1"],
+  ["postalCode", "Postal code", "postal-code"],
+  ["country", "Country", "country-name"],
+];
 
 export default function SettingsModal({
-  isOpen,
+  isOpen: isOpenProp,
   onClose,
+  inline = false, // render as a regular page section instead of a modal
   initialTab = "account", // "account" | "appearance"
 }) {
+  const isOpen = inline || isOpenProp;
   const { user, updateProfile } = useAuth();
   const navigate = useNavigate();
   const isAdmin = user?.role === "admin";
 
   const [activeTab, setActiveTab] = useState(initialTab === "oauth" ? "account" : initialTab);
+  const showAccountSections = !inline && activeTab === "account";
   const [currentTheme, setCurrentTheme] = useState(() => getStoredTheme());
 
   // Edit Profile Form State
@@ -25,6 +39,7 @@ export default function SettingsModal({
     cooperativeId: "",
   });
   const [profileLoading, setProfileLoading] = useState(false);
+  const [photoLoading, setPhotoLoading] = useState(false);
   const [profileFeedback, setProfileFeedback] = useState({ message: "", isError: false });
 
   // Change Password Form State
@@ -120,6 +135,10 @@ export default function SettingsModal({
             phone: data.phone || "",
             email: data.email || user?.email || "",
             cooperativeId: data.cooperativeId || "",
+            avatar: data.avatar || "",
+            savedAvatar: data.avatar || "",
+            savedUsername: data.username || "",
+            ...Object.fromEntries(adminProfileFields.map(([field]) => [field, data[field] || ""])),
           });
         }
       });
@@ -135,6 +154,23 @@ export default function SettingsModal({
   const handleThemeSelect = (mode) => {
     applyTheme(mode);
     setCurrentTheme(mode);
+  };
+
+  const choosePhoto = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 1048576) {
+      setProfileFeedback({ message: "Choose a JPG, PNG, or WebP image up to 1 MB.", isError: true });
+      return;
+    }
+    setPhotoLoading(true);
+    setProfileFeedback({ message: "", isError: false });
+    const reader = new FileReader();
+    reader.onload = () => setProfileData((profile) => ({ ...profile, avatar: reader.result }));
+    reader.onerror = () => setProfileFeedback({ message: "Could not read the photo.", isError: true });
+    reader.onloadend = () => setPhotoLoading(false);
+    reader.readAsDataURL(file);
   };
 
   const handleProfileSubmit = async (e) => {
@@ -156,6 +192,13 @@ export default function SettingsModal({
       body: {
         fullName: profileData.fullName.trim(),
         phone: phoneCheck.value,
+        ...(isAdmin && {
+          ...Object.fromEntries(adminProfileFields.filter(([field]) =>
+            field !== "username" || (profileData.username !== undefined && profileData.username !== profileData.savedUsername))
+            .map(([field]) => [field, profileData[field]])),
+          ...(profileData.avatar !== undefined && profileData.avatar !== profileData.savedAvatar
+            ? { avatar: profileData.avatar } : {}),
+        }),
       },
     });
 
@@ -164,24 +207,32 @@ export default function SettingsModal({
       setProfileFeedback({ message: res.data?.error || "Failed to update profile.", isError: true });
     } else {
       setProfileData((prev) => ({ ...prev, phone: phoneCheck.value }));
-      updateProfile({ fullName: profileData.fullName.trim() });
+      updateProfile({ fullName: res.data.user.fullName, ...(isAdmin && { avatar: res.data.user.avatar || "" }) });
       setProfileFeedback({ message: "Profile details updated successfully!", isError: false });
       setTimeout(() => setProfileFeedback({ message: "", isError: false }), 4000);
     }
   };
 
+  // Live password rules (same policy as account sign-up and the server)
+  const pwNew = passwordData.newPassword;
+  const passwordChecks = [
+    { id: "length", label: "8 to 72 characters", ok: pwNew.length >= 8 && pwNew.length <= 72, error: "New password must be 8 to 72 characters." },
+    { id: "letter", label: "At least one letter", ok: /[A-Za-z]/.test(pwNew), error: "New password must include a letter." },
+    { id: "number", label: "At least one number", ok: /\d/.test(pwNew), error: "New password must include a number." },
+    { id: "different", label: "Different from current password", ok: Boolean(pwNew) && pwNew !== passwordData.currentPassword, error: "Choose a password different from your current one." },
+    { id: "match", label: "Matches confirmation", ok: Boolean(pwNew) && pwNew === passwordData.confirmPassword, error: "New password and confirmation do not match." },
+  ];
+  const passwordValid = Boolean(passwordData.currentPassword) && passwordChecks.every((r) => r.ok);
+
   const handlePasswordSubmit = async (e) => {
     e.preventDefault();
-    if (!passwordData.currentPassword || !passwordData.newPassword) {
-      setPasswordFeedback({ message: "Current and new passwords are required.", isError: true });
+    if (!passwordData.currentPassword) {
+      setPasswordFeedback({ message: "Enter your current password.", isError: true });
       return;
     }
-    if (passwordData.newPassword.length < 6) {
-      setPasswordFeedback({ message: "New password must be at least 6 characters.", isError: true });
-      return;
-    }
-    if (passwordData.newPassword !== passwordData.confirmPassword) {
-      setPasswordFeedback({ message: "New password and confirmation do not match.", isError: true });
+    const firstUnmet = passwordChecks.find((r) => !r.ok);
+    if (firstUnmet) {
+      setPasswordFeedback({ message: firstUnmet.error, isError: true });
       return;
     }
 
@@ -208,8 +259,10 @@ export default function SettingsModal({
   };
 
   return (
-    <div className="wz-modal-overlay" style={{ zIndex: 1300 }}>
-      <div className="wz-settings-modal">
+    <div className={inline ? "wz-settings-page" : "wz-modal-overlay"} style={inline ? undefined : { zIndex: 1300 }}>
+      <div className={inline ? "wz-settings-modal wz-settings-modal--inline" : "wz-settings-modal"}>
+        {!inline && (
+        <>
         {/* Modal Header */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "18px 24px", borderBottom: "1px solid var(--wz-border, #e2e8f0)" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -221,7 +274,7 @@ export default function SettingsModal({
             </div>
             <div>
               <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 800, color: "var(--wz-text, #0f172a)" }}>
-                Cooperative Settings
+                Settings
               </h3>
               <p style={{ margin: 0, fontSize: "0.75rem", color: "var(--wz-text-muted, #64748b)" }}>
                 KIMPC Portal Account &amp; Preferences
@@ -245,7 +298,11 @@ export default function SettingsModal({
           </button>
         </div>
 
+        </>
+        )}
+
         {/* Modal Navigation Tabs */}
+        {!inline && (
         <div className="wz-settings-tabs">
           <button
             type="button"
@@ -278,18 +335,20 @@ export default function SettingsModal({
             <span>Appearance</span>
           </button>
         </div>
+        )}
 
         {/* Tab Contents */}
         <div className="wz-settings-content">
           {/* ================= TAB 1: Account & Security ================= */}
-          {activeTab === "account" && (
+          {(showAccountSections || (inline && ["profile", "password", "pin"].includes(initialTab))) && (
             <div>
               {/* Section 1: Edit Own Profile */}
-              <div style={{ marginBottom: "28px" }}>
+              {(showAccountSections || initialTab === "profile") && (
+              <div className="wz-set-card" style={{ marginBottom: "28px" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px" }}>
                   <div>
                     <h4 style={{ margin: 0, fontSize: "0.95rem", fontWeight: 800, color: "var(--wz-text, #0f172a)" }}>
-                      Edit Own Profile
+                      Profile
                     </h4>
                     <p style={{ margin: "2px 0 0", fontSize: "0.75rem", color: "var(--wz-text-muted, #64748b)" }}>
                       Update your cooperative display name and contact phone.
@@ -314,9 +373,26 @@ export default function SettingsModal({
                 )}
 
                 <form onSubmit={handleProfileSubmit}>
+                  {isAdmin && (
+                    <div className="wz-admin-profile-photo">
+                      <span className="wz-avatar" aria-hidden="true">
+                        {profileData.avatar ? <img src={profileData.avatar} alt="" /> : <PremiumIcon name="profile" size={25} />}
+                      </span>
+                      <div>
+                        <label className="wz-form-label" htmlFor="settings-profile-photo">Profile photo</label>
+                        <input id="settings-profile-photo" type="file" accept="image/jpeg,image/png,image/webp"
+                          disabled={photoLoading || profileLoading} onChange={choosePhoto} />
+                        {profileData.avatar && (
+                          <button type="button" disabled={photoLoading || profileLoading}
+                            onClick={() => setProfileData((profile) => ({ ...profile, avatar: "" }))}>Remove photo</button>
+                        )}
+                        <small>JPG, PNG, or WebP up to 1 MB</small>
+                      </div>
+                    </div>
+                  )}
                   <div className="wz-form-group">
-                    <label className="wz-form-label">Full Name</label>
-                    <input
+                    <label className="wz-form-label" htmlFor="settings-full-name">Full Name</label>
+                    <input id="settings-full-name" autoComplete="name"
                       type="text"
                       className="wz-form-input"
                       value={profileData.fullName}
@@ -328,8 +404,8 @@ export default function SettingsModal({
 
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                     <div className="wz-form-group">
-                      <label className="wz-form-label">Phone Number</label>
-                      <input
+                      <label className="wz-form-label" htmlFor="settings-phone">Phone Number</label>
+                      <input id="settings-phone" autoComplete="tel"
                         type="tel"
                         inputMode="tel"
                         maxLength={PHONE_MAX_LENGTH}
@@ -340,19 +416,19 @@ export default function SettingsModal({
                       />
                     </div>
                     <div className="wz-form-group">
-                      <label className="wz-form-label">Cooperative ID</label>
-                      <input
+                      <label className="wz-form-label" htmlFor="settings-cooperative-id">Cooperative ID</label>
+                      <input id="settings-cooperative-id" autoComplete="off"
                         type="text"
                         className="wz-form-input"
-                        value={profileData.cooperativeId || (isAdmin ? "ADMIN-01" : user?.role === "manager" ? "MGR-01" : "MEM-01")}
+                        value={profileData.cooperativeId || "—"}
                         disabled
                       />
                     </div>
                   </div>
 
                   <div className="wz-form-group">
-                    <label className="wz-form-label">Email Address {isAdmin ? "(Primary Account)" : "(System Account)"}</label>
-                    <input
+                    <label className="wz-form-label" htmlFor="settings-email">Email Address {isAdmin ? "(Primary Account)" : "(System Account)"}</label>
+                    <input id="settings-email" autoComplete="email"
                       type="email"
                       className="wz-form-input"
                       value={profileData.email}
@@ -360,20 +436,36 @@ export default function SettingsModal({
                     />
                   </div>
 
+                  {isAdmin && (
+                    <div className="wz-admin-profile-fields">
+                      {adminProfileFields.map(([field, label, autocomplete]) => (
+                        <div className="wz-form-group" key={field}>
+                          <label className="wz-form-label" htmlFor={`settings-${field}`}>{label}</label>
+                          <input id={`settings-${field}`} className="wz-form-input" autoComplete={autocomplete}
+                            maxLength={field === "username" ? 30 : 200}
+                            value={profileData[field] || ""}
+                            onChange={(event) => setProfileData({ ...profileData, [field]: event.target.value })}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <button
                     type="submit"
                     className="wz-btn-submit"
-                    disabled={profileLoading}
+                    disabled={profileLoading || photoLoading}
                   >
-                    {profileLoading ? "Saving Changes..." : "Save Profile Details"}
+                    {profileLoading ? "Saving changes…" : "Save changes"}
                   </button>
                 </form>
               </div>
+              )}
 
               <hr style={{ border: "none", borderTop: "1px solid var(--wz-border, #e2e8f0)", margin: "24px 0" }} />
 
               {/* Section 2: Change Password */}
-              <div>
+              {(showAccountSections || initialTab === "password") && (
+              <div className="wz-set-card">
                 <div style={{ marginBottom: "14px" }}>
                   <h4 style={{ margin: 0, fontSize: "0.95rem", fontWeight: 800, color: "var(--wz-text, #0f172a)" }}>
                     Change Password
@@ -401,8 +493,8 @@ export default function SettingsModal({
 
                 <form onSubmit={handlePasswordSubmit}>
                   <div className="wz-form-group">
-                    <label className="wz-form-label">Current Password</label>
-                    <input
+                    <label className="wz-form-label" htmlFor="settings-current-password">Current Password</label>
+                    <input id="settings-current-password" autoComplete="current-password"
                       type={showPasswords ? "text" : "password"}
                       className="wz-form-input"
                       value={passwordData.currentPassword}
@@ -414,19 +506,19 @@ export default function SettingsModal({
 
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                     <div className="wz-form-group">
-                      <label className="wz-form-label">New Password</label>
-                      <input
+                      <label className="wz-form-label" htmlFor="settings-new-password">New Password</label>
+                      <input id="settings-new-password" autoComplete="new-password"
                         type={showPasswords ? "text" : "password"}
                         className="wz-form-input"
                         value={passwordData.newPassword}
                         onChange={(e) => setPasswordData({ ...passwordData, newPassword: e.target.value })}
-                        placeholder="At least 6 characters"
+                        placeholder="8+ characters, letter and number"
                         required
                       />
                     </div>
                     <div className="wz-form-group">
-                      <label className="wz-form-label">Confirm New Password</label>
-                      <input
+                      <label className="wz-form-label" htmlFor="settings-confirm-password">Confirm New Password</label>
+                      <input id="settings-confirm-password" autoComplete="new-password"
                         type={showPasswords ? "text" : "password"}
                         className="wz-form-input"
                         value={passwordData.confirmPassword}
@@ -436,6 +528,17 @@ export default function SettingsModal({
                       />
                     </div>
                   </div>
+
+                  <ul className="wz-pw-rules" aria-label="Password requirements">
+                    {passwordChecks.map((r) => (
+                      <li key={r.id} className={r.ok ? "is-ok" : pwNew || passwordData.confirmPassword ? "is-bad" : ""}>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          {r.ok ? <polyline points="20 6 9 17 4 12" /> : <circle cx="12" cy="12" r="8" />}
+                        </svg>
+                        <span>{r.label}</span>
+                      </li>
+                    ))}
+                  </ul>
 
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "4px", marginBottom: "16px" }}>
                     <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.78rem", color: "var(--wz-text-muted, #64748b)", cursor: "pointer" }}>
@@ -451,23 +554,24 @@ export default function SettingsModal({
                   <button
                     type="submit"
                     className="wz-btn-submit"
-                    disabled={passwordLoading}
+                    disabled={passwordLoading || !passwordValid}
                   >
                     {passwordLoading ? "Updating..." : "Update Password"}
                   </button>
                 </form>
               </div>
+              )}
 
               {/* Section 3: Admin 6-Digit Security PIN (Admin Only) */}
-              {isAdmin && (
+              {isAdmin && (showAccountSections || initialTab === "pin") && (
                 <>
                   <hr style={{ border: "none", borderTop: "1px solid var(--wz-border, #e2e8f0)", margin: "24px 0" }} />
-                  <div>
+                  <div className="wz-set-card">
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "14px" }}>
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                           <h4 style={{ margin: 0, fontSize: "0.95rem", fontWeight: 800, color: "var(--wz-text, #0f172a)" }}>
-                            Admin 6-Digit Security PIN
+                            Security PIN
                           </h4>
                           <span
                             style={{
@@ -480,7 +584,7 @@ export default function SettingsModal({
                               border: `1px solid ${adminHasPin ? "#86efac" : "#fde68a"}`,
                             }}
                           >
-                            {adminHasPin ? "● PIN Configured" : "● Using Default (123456)"}
+                            {adminHasPin ? "PIN configured" : "Setup PIN"}
                           </span>
                         </div>
                         <p style={{ margin: "2px 0 0", fontSize: "0.75rem", color: "var(--wz-text-muted, #64748b)" }}>
@@ -508,7 +612,7 @@ export default function SettingsModal({
                     <form onSubmit={handlePinSubmit}>
                       <div className="wz-form-group">
                         <label className="wz-form-label">
-                          Current 6-Digit PIN {adminHasPin ? "" : "(Enter default: 123456)"}
+                          Current 6-digit PIN
                         </label>
                         <input
                           type={showPinForm ? "text" : "password"}
@@ -580,11 +684,11 @@ export default function SettingsModal({
           )}
 
           {/* ================= TAB 2: Appearance ================= */}
-          {activeTab === "appearance" && (
-            <div>
+          {(inline ? initialTab === "appearance" : activeTab === "appearance") && (
+            <div className="wz-set-card wz-set-card--wide">
               <div>
                 <h4 style={{ margin: 0, fontSize: "0.95rem", fontWeight: 800, color: "var(--wz-text, #0f172a)" }}>
-                  Theme Appearance
+                  Appearance
                 </h4>
                 <p style={{ margin: "2px 0 0", fontSize: "0.75rem", color: "var(--wz-text-muted, #64748b)" }}>
                   Select how KIMPC displays across your workspace.
@@ -593,43 +697,43 @@ export default function SettingsModal({
 
               <div className="wz-theme-grid">
                 {/* Light Option */}
-                <div
+                <button type="button" aria-pressed={currentTheme === "light"}
                   className={`wz-theme-card ${currentTheme === "light" ? "active" : ""}`}
                   onClick={() => handleThemeSelect("light")}
                 >
-                  {currentTheme === "light" && <div className="wz-theme-check">✓</div>}
-                  <div className="wz-theme-preview light">
-                    ☀️
-                  </div>
-                  <div className="wz-theme-title">Light</div>
-                  <div className="wz-theme-desc">Crisp, bright daytime contrast</div>
-                </div>
+                  {currentTheme === "light" && <span className="wz-theme-check"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg></span>}
+                  <span className="wz-theme-preview light">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" /></svg>
+                  </span>
+                  <span className="wz-theme-title">Light</span>
+                  <span className="wz-theme-desc">Crisp, bright daytime contrast</span>
+                </button>
 
                 {/* Dark Option */}
-                <div
+                <button type="button" aria-pressed={currentTheme === "dark"}
                   className={`wz-theme-card ${currentTheme === "dark" ? "active" : ""}`}
                   onClick={() => handleThemeSelect("dark")}
                 >
-                  {currentTheme === "dark" && <div className="wz-theme-check">✓</div>}
-                  <div className="wz-theme-preview dark">
-                    🌙
-                  </div>
-                  <div className="wz-theme-title">Dark</div>
-                  <div className="wz-theme-desc">Reduced eye strain in low-light</div>
-                </div>
+                  {currentTheme === "dark" && <span className="wz-theme-check"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg></span>}
+                  <span className="wz-theme-preview dark">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
+                  </span>
+                  <span className="wz-theme-title">Dark</span>
+                  <span className="wz-theme-desc">Reduced eye strain in low-light</span>
+                </button>
 
                 {/* Follow Device Option */}
-                <div
+                <button type="button" aria-pressed={currentTheme === "device"}
                   className={`wz-theme-card ${currentTheme === "device" ? "active" : ""}`}
                   onClick={() => handleThemeSelect("device")}
                 >
-                  {currentTheme === "device" && <div className="wz-theme-check">✓</div>}
-                  <div className="wz-theme-preview device">
-                    💻
-                  </div>
-                  <div className="wz-theme-title">Follow Device</div>
-                  <div className="wz-theme-desc">Sync automatically with system OS</div>
-                </div>
+                  {currentTheme === "device" && <span className="wz-theme-check"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg></span>}
+                  <span className="wz-theme-preview device">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>
+                  </span>
+                  <span className="wz-theme-title">Follow Device</span>
+                  <span className="wz-theme-desc">Sync automatically with system OS</span>
+                </button>
               </div>
 
               <div style={{ marginTop: "24px", padding: "14px 16px", background: "#f8fafc", borderRadius: "10px", border: "1px solid var(--wz-border, #e2e8f0)" }}>
@@ -637,13 +741,15 @@ export default function SettingsModal({
                   Active Mode: <span style={{ color: "var(--wz-text-muted, #166534)", textTransform: "capitalize" }}>{currentTheme}</span>
                 </div>
                 <p style={{ margin: 0, fontSize: "0.74rem", color: "var(--wz-text-muted, #64748b)", lineHeight: 1.4 }}>
-                  Theme preference is stored persistently and seamlessly applies across your entire session.
+                  Your theme is saved in this browser.
                 </p>
               </div>
             </div>
           )}
         </div>
 
+        {!inline && (
+        <>
         {/* Modal Footer */}
         <div style={{ padding: "14px 24px", background: "var(--wz-card-bg, #ffffff)", borderTop: "1px solid var(--wz-border, #e2e8f0)", display: "flex", justifyContent: "flex-end" }}>
           <button
@@ -663,6 +769,8 @@ export default function SettingsModal({
             Close
           </button>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

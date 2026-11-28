@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { useAuth } from "../context/AuthContext";
+import AdminTablePagination from "./AdminTablePagination";
+import { ADMIN_PAGE_SIZE } from "../utils/adminTablePagination";
 import { api, getAuthToken } from "../services/api";
+import { downloadReportCsv } from "../utils/adminReportExport";
 import "../styles/admin-kimpc.css";
 
 const REPORT_TYPES = [
@@ -7,6 +11,18 @@ const REPORT_TYPES = [
   { value: "machinery_usage", label: "Machinery Usage" },
   { value: "financial_summary", label: "Financial Summary" },
 ];
+
+const CSV_COLUMNS = {
+  booking: [["Booking ID", "bookingId"], ["Member", "memberName"], ["Machinery", "equipment"],
+    ["Rental period", "rentalDates"], ["Days", "daysCount"], ["Total fee (PHP)", "totalAmount"], ["Status", "status"], ["Return", "returnStatus"]],
+  machinery_usage: [["Asset code", "unitId"], ["Machinery", "unitName"], ["Category", "category"], ["Rental days", "rentalDays"],
+    ["Meter reading", "engineHours"], ["Completed maintenance", "completedMaintenanceCount"], ["Maintenance cost (PHP)", "maintenanceCost"], ["Unavailable days", "daysUnavailable"]],
+  collections: [["Reference", "id"], ["Date (PHT)", "date"], ["Member", "client"], ["Machinery", "unit"], ["Method", "method"], ["Amount (PHP)", "amount"]],
+  refunds: [["Reference", "id"], ["Date (PHT)", "date"], ["Member", "client"], ["Machinery", "unit"], ["Method", "method"], ["Reason", "reason"], ["Amount (PHP)", "amount"]],
+  expenses: [["Expense ID", "id"], ["Date (PHT)", "date"], ["Category", "category"], ["Machinery", "unit"], ["Notes", "notes"], ["Amount (PHP)", "amount"]],
+  outstanding: [["Booking ID", "bookingId"], ["Member", "client"], ["Machinery", "unit"], ["Due date", "dueDate"],
+    ["Total fee (PHP)", "totalFee"], ["Paid (PHP)", "amountPaid"], ["Balance (PHP)", "balance"], ["Status", "status"]],
+};
 
 const DATE_PRESETS = [
   { id: "this_month", label: "This Month" },
@@ -154,6 +170,7 @@ function rowMatchesSearch(row, needle) {
 }
 
 export default function ReportsWorkspace({ sidebar, topbar }) {
+  const { user } = useAuth();
   const [filters, setFilters] = useState(createInitialFilters);
   const [reportData, setReportData] = useState(null);
   const [unitsOptions, setUnitsOptions] = useState([]);
@@ -164,8 +181,10 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
 
   const [financialTab, setFinancialTab] = useState("collections");
   const [searchQuery, setSearchQuery] = useState("");
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [requestedPage, setCurrentPage] = useState(1);
+  const adminPagination = user?.role === "admin";
+  const [preferredPageSize, setPageSize] = useState(10);
+  const pageSize = adminPagination ? ADMIN_PAGE_SIZE : preferredPageSize;
 
   const hasInvalidDates = Boolean(
     filters.startDate && filters.endDate && filters.startDate > filters.endDate
@@ -323,6 +342,7 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
     return activeRows.filter((row) => rowMatchesSearch(row, needle));
   }, [activeRows, searchQuery]);
 
+  const currentPage = adminPagination ? Math.min(requestedPage, Math.max(1, Math.ceil(filteredRows.length / pageSize))) : requestedPage;
   const paginatedRows = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
     return filteredRows.slice(start, start + pageSize);
@@ -332,6 +352,19 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
   const kpiCards = useMemo(() => buildKpiCards(reportData), [reportData]);
   const isFinancialReport =
     reportData?.reportType === "financial" || reportData?.reportType === "financial_summary";
+
+  function handleDownloadCsv() {
+    const columns = CSV_COLUMNS[isFinancialReport ? financialTab : reportData.reportType];
+    downloadReportCsv({
+      title: "KIMPC " + getSectionHeading(reportData.reportType, financialTab),
+      scope: [reportData.period.label, "Machinery: " + reportData.appliedFilters.unitLabel,
+        ...(filters.status !== "all" ? ["Status: " + filters.status] : []),
+        ...(filters.paymentMethod !== "all" ? ["Payment method: " + filters.paymentMethod] : []),
+        ...(searchQuery.trim() ? ["Search: " + searchQuery.trim()] : [])],
+      headers: columns.map(([label]) => label),
+      rows: filteredRows.map((row) => columns.map(([, key]) => row[key])),
+    });
+  }
 
   return (
     <div className="wz-dashboard-container">
@@ -363,6 +396,9 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
             })}
           </div>
 
+          <div className="wz-admin-report-downloads">
+          {adminPagination && <button type="button" className="wz-rpt-export-btn"
+            disabled={loading || hasInvalidDates || Boolean(error) || !reportData} onClick={handleDownloadCsv}>Download CSV</button>}
           <button
             type="button"
             className="wz-rpt-export-btn"
@@ -375,8 +411,9 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
               <polyline points="7 10 12 15 17 10" />
               <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
-            <span>{downloading ? "Exporting..." : "Export PDF"}</span>
+            <span>{downloading ? "Exporting..." : "Download PDF"}</span>
           </button>
+          </div>
         </div>
 
         {/* Compact Filter Strip */}
@@ -856,66 +893,70 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
           </div>
 
           {!loading && filteredRows.length > 0 && (
-            <div className="wz-table-footer" style={{ padding: "12px 18px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.82rem", color: "var(--wz-text-muted, #64748b)" }}>
-                <span>Rows:</span>
-                <select
-                  className="wz-dropdown-select"
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    setCurrentPage(1);
-                  }}
-                >
-                  <option value="5">5</option>
-                  <option value="10">10</option>
-                  <option value="20">20</option>
-                  <option value="50">50</option>
-                </select>
-                <span style={{ marginLeft: "8px" }}>
-                  {(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, filteredRows.length)} of{" "}
-                  {filteredRows.length}
-                </span>
+            adminPagination ? (
+              <AdminTablePagination label="Reports" page={currentPage} total={filteredRows.length} onPageChange={setCurrentPage} />
+            ) : (
+              <div className="wz-table-footer" style={{ padding: "12px 18px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.82rem", color: "var(--wz-text-muted, #64748b)" }}>
+                  <span>Rows:</span>
+                  <select
+                    className="wz-dropdown-select"
+                    value={pageSize}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value));
+                      setCurrentPage(1);
+                    }}
+                  >
+                    <option value="5">5</option>
+                    <option value="10">10</option>
+                    <option value="20">20</option>
+                    <option value="50">50</option>
+                  </select>
+                  <span style={{ marginLeft: "8px" }}>
+                    {(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, filteredRows.length)} of{" "}
+                    {filteredRows.length}
+                  </span>
+                </div>
+
+                <div className="wz-pagination-btns">
+                  <button
+                    type="button"
+                    className="wz-page-btn"
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    title="Previous Page"
+                  >
+                    &lt;
+                  </button>
+
+                  {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => {
+                    if (totalPages > 7 && Math.abs(p - currentPage) > 3 && p !== 1 && p !== totalPages) {
+                      return null;
+                    }
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
+                        onClick={() => setCurrentPage(p)}
+                      >
+                        {p}
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    className="wz-page-btn"
+                    disabled={currentPage >= totalPages}
+onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    title="Next Page"
+                  >
+                    &gt;
+                  </button>
+                </div>
               </div>
-
-              <div className="wz-pagination-btns">
-                <button
-                  type="button"
-                  className="wz-page-btn"
-                  disabled={currentPage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  title="Previous Page"
-                >
-                  &lt;
-                </button>
-
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => {
-                  if (totalPages > 7 && Math.abs(p - currentPage) > 3 && p !== 1 && p !== totalPages) {
-                    return null;
-                  }
-                  return (
-                    <button
-                      key={p}
-                      type="button"
-                      className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
-                      onClick={() => setCurrentPage(p)}
-                    >
-                      {p}
-                    </button>
-                  );
-                })}
-
-                <button
-                  type="button"
-                  className="wz-page-btn"
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  title="Next Page"
-                >
-                  &gt;
-                </button>
-              </div>
-            </div>
+            )
           )}
         </section>
       </main>

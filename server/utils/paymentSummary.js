@@ -71,7 +71,15 @@ function computePaymentSummary(app) {
   const repairDeduction = Math.max(0, round2(doc.financials?.repairDeduction));
   const fuelCharge = Math.max(0, round2(doc.financials?.fuelCharge));
   const extraFees = round2(lateFee + repairDeduction + fuelCharge);
-  const rentalCharge = round2(baseRentalCharge + extraFees);
+  const terms = doc.paymentTerms;
+  const taxRate = Number(terms?.taxRate || 0) / 100;
+  const taxAmount = round2(terms?.taxInclusive ? baseRentalCharge * taxRate / (1 + taxRate) : baseRentalCharge * taxRate);
+  const overdue = terms?.dueDate && new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" }) > terms.dueDate;
+  const paymentLateFee = !isClosedBooking && overdue && terms.lateFeeAssessed ? terms.latePaymentFee : 0;
+  const depositCredit = terms?.depositSettled ? Math.max(0, (terms.securityDeposit || 0) - (terms.depositRefund?.amount || 0)) : 0;
+  const subtotal = baseRentalCharge + extraFees - depositCredit + (terms?.taxInclusive ? 0 : taxAmount);
+  const rentalCharge = round2((terms?.rounding === "peso" ? Math.round(subtotal) : round2(subtotal)) +
+    (terms?.securityDeposit || 0) + paymentLateFee);
 
   const cancellationFee = isCancelled ? Math.max(0, round2(doc.cancellationFee)) : 0;
   const applicableCharge = isClosedBooking ? cancellationFee : rentalCharge;
@@ -180,6 +188,8 @@ function computePaymentSummary(app) {
     baseRentalCharge,
     extraFees,
     rentalCharge,
+    taxAmount,
+    paymentLateFee,
     cancellationFee,
     applicableCharge,
     grossPaid,
@@ -266,6 +276,9 @@ function syncApplicationFinancials(existing) {
  * - If booking was voided by a manager, flags active payments for manager review.
  */
 function applyCancellationFinancialEffects(existing, { isVoid = false, reason = "", actorName = "Manager", nowTs = new Date() } = {}) {
+  if (existing.paymentTerms?.cancellationFee > 0 && !existing.cancellationFee && !isVoid) {
+    existing.cancellationFee = existing.paymentTerms.cancellationFee;
+  }
   if (!Array.isArray(existing.paymentHistory)) existing.paymentHistory = [];
   if (!Array.isArray(existing.refunds)) existing.refunds = [];
   if (!Array.isArray(existing.timeline)) existing.timeline = [];

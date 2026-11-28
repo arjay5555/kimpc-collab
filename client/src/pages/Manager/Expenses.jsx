@@ -1,7 +1,11 @@
 import React, { useState, useMemo, useEffect } from "react";
+import { useAuth } from "../../context/AuthContext";
+import AdminTablePagination from "../../components/AdminTablePagination";
+import { ADMIN_PAGE_SIZE } from "../../utils/adminTablePagination";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../../services/api";
 import { computePaymentSummary, listCashMovements, toValidDate } from "../../utils/paymentSummary";
+import { EXPENSE_STORAGE_KEY, readStoredExpenses } from "../../utils/expenseStorage";
 import ManagerSidebar from "../../components/ManagerSidebar";
 import ManagerSearchBar from "../../components/ManagerSearchBar";
 import ManagerTopbar from "../../components/ManagerTopbar";
@@ -46,24 +50,26 @@ function formatPesoShort(val) {
 }
 
 export default function Expenses() {
+  const { user } = useAuth();
   const navigate = useNavigate();
 
   // Navigation sub-menu toggle
   const [financialsOpen, setFinancialsOpen] = useState(true);
 
   // Transactions state with localStorage persistence
-  const [transactions, setTransactions] = useState(() => {
-    try {
-      const saved = localStorage.getItem("kimpc_manager_expenses");
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      return [];
-    }
-  });
+  const [transactions, setTransactions] = useState(() => readStoredExpenses() ?? []);
+  const [reportUnits, setReportUnits] = useState([]);
+  useEffect(() => {
+    let active = true;
+    api("/machinery-units").then(({ ok, data }) => {
+      if (active && ok && Array.isArray(data?.data)) setReportUnits(data.data);
+    });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     try {
-      localStorage.setItem("kimpc_manager_expenses", JSON.stringify(transactions));
+      localStorage.setItem(EXPENSE_STORAGE_KEY, JSON.stringify(transactions));
     } catch (e) {}
   }, [transactions]);
 
@@ -114,11 +120,13 @@ export default function Expenses() {
   const [statusFilter, setStatusFilter] = useState("All");
   const [dateRangeFilter, setDateRangeFilter] = useState("All Time");
   const [sortBy, setSortBy] = useState("date_desc");
-  const [pageSize, setPageSize] = useState(() => {
+  const adminPagination = user?.role === "admin";
+  const [preferredPageSize, setPageSize] = useState(() => {
     const saved = localStorage.getItem("kimpc_manager_pageSize");
     return saved ? Number(saved) : 8;
   });
-  const [currentPage, setCurrentPage] = useState(1);
+  const pageSize = adminPagination ? ADMIN_PAGE_SIZE : preferredPageSize;
+  const [requestedPage, setCurrentPage] = useState(1);
 
   // Cashflow chart: selected year & hovered month (defaults to current month)
   const [cashflowYearMode, setCashflowYearMode] = useState("This Year");
@@ -182,6 +190,7 @@ export default function Expenses() {
     return result;
   }, [transactions, searchQuery, statusFilter, dateRangeFilter, sortBy]);
 
+  const currentPage = adminPagination ? Math.min(requestedPage, Math.max(1, Math.ceil(filteredTransactions.length / pageSize))) : requestedPage;
   const totalPages = Math.ceil(filteredTransactions.length / pageSize) || 1;
   const paginatedTransactions = useMemo(() => {
     return filteredTransactions.slice((currentPage - 1) * pageSize, currentPage * pageSize);
@@ -229,6 +238,8 @@ export default function Expenses() {
       amount: item.amount,
       date: item.date,
       status: item.status,
+      unitId: item.unitId || "",
+      driver: item.driver || "",
     });
     setIsModalOpen(true);
   };
@@ -257,6 +268,8 @@ export default function Expenses() {
                 amount: Number(formData.amount) || 0,
                 date: formData.date,
                 status: formData.status,
+                unitId: formData.unitId || "",
+                driver: formData.category === "Driver pay" ? (formData.driver || "").trim() : "",
               }
             : t
         )
@@ -271,6 +284,8 @@ export default function Expenses() {
         amount: Number(formData.amount) || 0,
         date: formData.date,
         status: formData.status,
+        unitId: formData.unitId || "",
+        driver: formData.category === "Driver pay" ? (formData.driver || "").trim() : "",
       };
       setTransactions((prev) => [newExp, ...prev]);
     }
@@ -916,60 +931,64 @@ export default function Expenses() {
             </div>
 
             {/* Pagination Controls */}
-            <div className="wz-table-footer" style={{ padding: "14px 20px", borderTop: "1px solid var(--wz-border)", background: "#ffffff" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "#64748b" }}>
-                <span>Results per page:</span>
-                <select
-                  className="wz-dropdown-select"
-                  value={pageSize}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    setPageSize(val);
-                    setCurrentPage(1);
-                    localStorage.setItem("kimpc_manager_pageSize", String(val));
-                  }}
-                >
-                  <option value="8">8</option>
-                  <option value="16">16</option>
-                  <option value="24">24</option>
-                  <option value="50">50</option>
-                </select>
-                <span style={{ marginLeft: "12px" }}>
-                  Showing {filteredTransactions.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
-                  {Math.min(currentPage * pageSize, filteredTransactions.length)} of {filteredTransactions.length} expenses
-                </span>
-              </div>
-
-              <div className="wz-pagination-btns">
-                <button
-                  className="wz-page-btn"
-                  disabled={currentPage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  title="Previous Page"
-                >
-                  &lt;
-                </button>
-
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-                  <button
-                    key={p}
-                    className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
-                    onClick={() => setCurrentPage(p)}
+            {adminPagination ? (
+              <AdminTablePagination label="Expenses" page={currentPage} total={filteredTransactions.length} onPageChange={setCurrentPage} />
+            ) : (
+              <div className="wz-table-footer" style={{ padding: "14px 20px", borderTop: "1px solid var(--wz-border)", background: "#ffffff" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "#64748b" }}>
+                  <span>Results per page:</span>
+                  <select
+                    className="wz-dropdown-select"
+                    value={pageSize}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setPageSize(val);
+                      setCurrentPage(1);
+                      localStorage.setItem("kimpc_manager_pageSize", String(val));
+                    }}
                   >
-                    {p}
-                  </button>
-                ))}
+                    <option value="8">8</option>
+                    <option value="16">16</option>
+                    <option value="24">24</option>
+                    <option value="50">50</option>
+                  </select>
+                  <span style={{ marginLeft: "12px" }}>
+                    Showing {filteredTransactions.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
+                    {Math.min(currentPage * pageSize, filteredTransactions.length)} of {filteredTransactions.length} expenses
+                  </span>
+                </div>
 
-                <button
-                  className="wz-page-btn"
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  title="Next Page"
-                >
-                  &gt;
-                </button>
+                <div className="wz-pagination-btns">
+                  <button
+                    className="wz-page-btn"
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    title="Previous Page"
+                  >
+                    &lt;
+                  </button>
+
+                  {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+                    <button
+                      key={p}
+                      className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
+                      onClick={() => setCurrentPage(p)}
+                    >
+                      {p}
+                    </button>
+                  ))}
+
+                  <button
+                    className="wz-page-btn"
+                    disabled={currentPage >= totalPages}
+onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    title="Next Page"
+                  >
+                    &gt;
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </section>
         </div>
       </main>
@@ -1064,12 +1083,28 @@ export default function Expenses() {
                 >
                   <option value="Machinery Maintenance">Machinery Maintenance</option>
                   <option value="Staff Salaries">Staff Salaries</option>
+                  <option value="Labor">Labor</option>
+                  <option value="Driver pay">Driver pay</option>
                   <option value="Fuel">Fuel</option>
                   <option value="Insurance">Insurance</option>
                   <option value="Office Supplies">Office Supplies</option>
                   <option value="Marketing">Marketing</option>
                 </select>
               </div>
+
+              <div className="wz-form-group">
+                <label className="wz-form-label" htmlFor="expense-unit">Machinery (optional)</label>
+                <select id="expense-unit" className="wz-form-input" value={formData.unitId || ""} onChange={(e) => setFormData({ ...formData, unitId: e.target.value })}>
+                  <option value="">Unassigned</option>
+                  {formData.unitId && !reportUnits.some(({ unitId }) => unitId === formData.unitId) && <option value={formData.unitId}>{formData.unitId}</option>}
+                  {reportUnits.map(({ unitId, name }) => <option key={unitId} value={unitId}>{unitId} · {name}</option>)}
+                </select>
+              </div>
+              {formData.category === "Driver pay" && <div className="wz-form-group">
+                <label className="wz-form-label" htmlFor="expense-driver">Driver name</label>
+                <input id="expense-driver" className="wz-form-input" maxLength={120} value={formData.driver || ""}
+                  onChange={(e) => setFormData({ ...formData, driver: e.target.value })} />
+              </div>}
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px" }}>
                 <div>

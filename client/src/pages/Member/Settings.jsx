@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../services/api";
+import { applyTheme } from "../../services/theme";
 import MemberTopbar from "../../components/MemberTopbar";
 import FarmLocationPicker from "../../components/FarmLocationPicker";
 import { validatePhone, sanitizePhoneInput, PHONE_MAX_LENGTH } from "../../utils/phone";
@@ -94,6 +95,7 @@ export default function Settings() {
           });
           setSupportContact({ email: value.supportEmail || "", phone: value.supportPhone || "" });
           localStorage.setItem("member-theme", value.theme || "light");
+          if (value.theme) applyTheme(value.theme);
           localStorage.setItem("member-default-location", value.defaultFarmLocation || "");
           window.dispatchEvent(new CustomEvent("member-theme-change", { detail: value.theme || "light" }));
         }
@@ -149,6 +151,7 @@ export default function Settings() {
     setError("");
     if (patch.theme) {
       localStorage.setItem("member-theme", patch.theme);
+      applyTheme(patch.theme);
       window.dispatchEvent(new CustomEvent("member-theme-change", { detail: patch.theme }));
       setPreferences((current) => ({ ...current, theme: patch.theme }));
     }
@@ -1531,7 +1534,7 @@ export default function Settings() {
                   </div>
                   <p style={{ margin: "0 0 8px", fontSize: "0.82rem", color: "#475569" }}>{msg.message}</p>
                   {msg.status === "replied" && msg.reply && (
-                    <div style={{ padding: "10px 12px", background: "#ffffff", borderRadius: "8px", borderLeft: "3px solid #16a34a", marginTop: "8px" }}>
+                    <div style={{ padding: "10px 12px", background: "#f0fdf4", borderRadius: "8px", border: "1px solid #bbf7d0", marginTop: "8px" }}>
                       <div style={{ fontSize: "0.74rem", fontWeight: 700, color: "#166534", marginBottom: "2px" }}>
                         Manager Reply ({msg.repliedBy || "Operations"})
                       </div>

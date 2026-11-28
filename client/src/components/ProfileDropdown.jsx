@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../services/api";
+import PremiumIcon from "./PremiumIcon";
 
 export default function ProfileDropdown({
   isOpen,
@@ -30,6 +31,7 @@ export default function ProfileDropdown({
             role: data.role || user?.role || "",
             cooperativeId: data.cooperativeId || "",
             phone: data.phone || "",
+            avatar: data.avatar || "",
           });
         }
       });
@@ -74,7 +76,11 @@ export default function ProfileDropdown({
             background: isAdmin ? "#0f172a" : isManager ? "#166534" : "#15803d",
           }}
         >
-          {initial}
+          {isAdmin
+            ? ((user?.avatar ?? userDetails.avatar)
+              ? <img src={user?.avatar ?? userDetails.avatar} alt="" />
+              : <PremiumIcon name="profile" size={24} />)
+            : initial}
         </div>
         <div className="wz-profile-info">
           <div className="wz-profile-name" title={userDetails.fullName}>
@@ -137,7 +143,7 @@ export default function ProfileDropdown({
               <circle cx="12" cy="12" r="3" />
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
             </svg>
-            <span>Edit Profile &amp; Settings</span>
+            <span>{isAdmin ? "My Settings" : "Settings"}</span>
           </button>
         </div>
       </div>

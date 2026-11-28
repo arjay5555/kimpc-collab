@@ -9,6 +9,7 @@ import ModalScrollLockWatcher from "./components/ModalScrollLockWatcher";
 
 // Auth
 import Login from "./pages/Auth/Login";
+import ActivateAccount from "./pages/Auth/ActivateAccount";
 import ForgotPassword from "./pages/Auth/ForgotPassword";
 import ResetPassword from "./pages/Auth/ResetPassword";
 
@@ -33,11 +34,15 @@ import ManagerReports from "./pages/Manager/ManagerReports";
 
 // Admin
 import AdminDashboard from "./pages/Admin/AdminDashboard";
+import AdminNotificationsPage from "./pages/Admin/AdminNotificationsPage";
 import AccountManagement from "./pages/Admin/AccountManagement";
 import AdminReports from "./pages/Admin/AdminReports";
 import AdminBackups from "./pages/Admin/AdminBackups";
+import AdminSettings from "./pages/Admin/AdminSettings";
 import AuditLogs from "./pages/Admin/AuditLogs";
 import AdminIntegrations from "./pages/Admin/AdminIntegrations";
+
+import AdminSystemSettings from "./pages/Admin/AdminSystemSettings";
 
 function RootRedirect() {
   const { user, isAuthenticated } = useAuth();
@@ -53,10 +58,16 @@ export default function App() {
     <VersionConflictBanner />
     <ModalScrollLockWatcher />
     <Routes>
+      <Route path="/admin/system-settings/:section?" element={
+        <ProtectedRoute allowedRoles={["admin"]}>
+          <AdminSystemSettings />
+        </ProtectedRoute>
+      } />
       <Route path="/" element={<RootRedirect />} />
       <Route path="/login" element={<Login />} />
-      <Route path="/register" element={<Login />} />
-      <Route path="/registration" element={<Login />} />
+      <Route path="/register" element={<Navigate to="/login#signup" replace />} />
+      <Route path="/registration" element={<Navigate to="/login#signup" replace />} />
+      <Route path="/activate-account" element={<ActivateAccount />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
 
@@ -324,10 +335,26 @@ export default function App() {
         }
       />
       <Route
+        path="/admin/notifications"
+        element={
+          <ProtectedRoute allowedRoles={["admin"]}>
+            <AdminNotificationsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
         path="/admin/reports"
         element={
           <ProtectedRoute allowedRoles={["admin"]}>
             <AdminReports />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/settings"
+        element={
+          <ProtectedRoute allowedRoles={["admin"]}>
+            <AdminSettings />
           </ProtectedRoute>
         }
       />

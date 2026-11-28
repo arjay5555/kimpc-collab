@@ -31,20 +31,19 @@ router.get("/depot", async (req, res) => {
 /**
  * PUT /api/geo/depot
  * Updates the KIMPC Office / Motor Pool Depot location.
- * Body: { name, address, lat, lng }
+ * Body: { lat, lng }
  */
 router.put("/depot", requireAdmin, async (req, res) => {
   try {
-    const { name, address, lat, lng } = req.body || {};
-    const cleanLat = Number(lat);
-    const cleanLng = Number(lng);
+    const { lat, lng } = req.body || {};
+    const parseCoordinate = (value) => typeof value === "number" || (typeof value === "string" && value.trim()) ? Number(value) : NaN;
+    const cleanLat = parseCoordinate(lat);
+    const cleanLng = parseCoordinate(lng);
     if (!Number.isFinite(cleanLat) || !Number.isFinite(cleanLng) || Math.abs(cleanLat) > 90 || Math.abs(cleanLng) > 180) {
       return res.status(400).json({ ok: false, error: "Valid latitude and longitude coordinates are required." });
     }
 
     const depotData = {
-      name: String(name || geoService.KIMPC_DEPOT.name).trim(),
-      address: String(address || geoService.KIMPC_DEPOT.address || "").trim(),
       lat: Number(cleanLat.toFixed(6)),
       lng: Number(cleanLng.toFixed(6)),
     };
@@ -52,21 +51,19 @@ router.put("/depot", requireAdmin, async (req, res) => {
     await setSystemSetting(
       "kimpc_depot_location",
       depotData,
-      "Coordinates and address of KIMPC central office and machinery dispatch depot",
+      "Coordinates of KIMPC central office and machinery dispatch depot",
       req.admin?.email || "admin"
     );
 
     const { updateEnvFile } = require("../services/apiKeyManager");
     updateEnvFile({
-      CUSTOM_DEPOT_NAME: depotData.name.replace(/[\r\n"\\]/g, ""),
-      CUSTOM_DEPOT_ADDRESS: depotData.address.replace(/[\r\n"\\]/g, ""),
       CUSTOM_DEPOT_LAT: String(depotData.lat),
       CUSTOM_DEPOT_LNG: String(depotData.lng),
     });
 
     res.json({
       ok: true,
-      depot: { ...depotData, isCustom: true },
+      depot: await geoService.getEffectiveDepot(),
       message: "KIMPC Office / Motor Pool Depot location updated successfully.",
     });
   } catch (err) {
@@ -97,7 +94,7 @@ router.post("/depot/reset", requireAdmin, async (req, res) => {
 
     res.json({
       ok: true,
-      depot: { ...geoService.KIMPC_DEPOT, isCustom: false },
+      depot: await geoService.getEffectiveDepot(),
       message: "KIMPC Office / Motor Pool Depot reset to system default.",
     });
   } catch (err) {

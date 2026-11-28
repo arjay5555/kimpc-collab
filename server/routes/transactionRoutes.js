@@ -8,6 +8,8 @@ const Transaction = require("../models/Transaction");
 const MachineryMaintenance = require("../models/MachineryMaintenance");
 
 const authManager = require("../middleware/authManager");
+const paymentConfig = require("../services/paymentSettings");
+const { computePaymentSummary } = require("../utils/paymentSummary");
 const { logAudit } = require("../services/auditLogger");
 const { clean, cleanEmail, fail, isSameMachineryMatch } = require("./routeHelpers");
 const { conflictOrNotFound, rethrowConcurrency } = require("../utils/concurrency");
@@ -45,6 +47,9 @@ const handlePosBooking = async (req, res) => {
     if (!farmerName || !equipment || !startDate || !endDate) {
       return fail(res, 400, "Farmer name, machinery, and valid dates are required.");
     }
+    const settings = await paymentConfig.getPaymentSettings();
+    if (paymentMethod.toLowerCase() === "cash" && !settings.cashEnabled) return fail(res, 400, "Cash payments are disabled.");
+    if (isPaidNow && !settings.managerRecording && req.user.role !== "admin") return fail(res, 403, "Manual manager payments are disabled.");
 
     // Date validation: cannot rent if date is in the past ("done")
     const today = new Date().toISOString().slice(0, 10);
@@ -118,17 +123,23 @@ const handlePosBooking = async (req, res) => {
     }
 
     const rentalFee = rentalType === "hour" ? (rate * rentalHours) : (rate * rentalDays);
-    const totalPaid = isPaidNow ? rentalFee : 0;
+    const paymentTerms = paymentConfig.bookingPaymentTerms(settings, startDate);
+    const invoice = { totalAmount: rentalFee, paymentTerms };
+    const totalPaid = isPaidNow ? computePaymentSummary(invoice).rentalCharge : 0;
+    const bookingId = new mongoose.Types.ObjectId();
+    const receiptNo = isPaidNow && settings.autoReceipt ? paymentConfig.receiptNumber(settings, bookingId, 1) : "";
     const txId = isPaidNow ? `TX-${Date.now().toString().slice(-6)}` : "";
     const posReceiver = clean(req.user?.fullName || req.user?.email || managerEmail) || "Manager";
     const initialHistory = isPaidNow
       ? [
           {
-            receiptNo: txId,
+            receiptNo,
+            receiptDetails: receiptNo ? paymentConfig.receiptDetails(settings, invoice) : undefined,
             amount: totalPaid,
             paymentMethod,
             paymentType: "Walk-In POS Full Payment",
             referenceNumber: clean(req.body.referenceNumber),
+            notes: clean(req.body.notes),
             dateTime: new Date().toISOString(),
             receivedBy: posReceiver,
             recordedAt: new Date(),
@@ -145,6 +156,7 @@ const handlePosBooking = async (req, res) => {
     let app;
     await withTransaction(async (session) => {
       [app] = await Application.create([{
+        _id: bookingId,
         memberEmail: `walkin.${Date.now()}@coop.local`,
         memberName: `${farmerName} (${coopId})`,
         equipment,
@@ -152,11 +164,12 @@ const handlePosBooking = async (req, res) => {
         startDate,
         endDate,
         totalAmount: rentalFee,
+        paymentTerms,
         ratePerHectare: rentalType === "day" ? rate : 0,
         paymentStatus: isPaidNow ? "Paid" : "Pending",
         paymentAmount: totalPaid,
         paymentMethod,
-        receiptNo: txId,
+        receiptNo,
         receivedBy: isPaidNow ? posReceiver : "",
         paymentDateTime: isPaidNow ? new Date().toISOString() : "",
         paymentHistory: initialHistory,
@@ -182,7 +195,7 @@ const handlePosBooking = async (req, res) => {
           type: "Rental Fee",
           amount: totalPaid,
           paymentMethod,
-          notes: `Walk-in Rental (${durationLabel}) - Zero Security Deposit`,
+          notes: clean(req.body.notes) || `Walk-in rental (${durationLabel})`,
         }], { session });
       }
     });
@@ -232,7 +245,14 @@ router.post("/manager/pos-booking", authManager, handlePosBooking);
 router.post("/manager/pos-settlement", authManager, async (req, res) => {
   try {
     const rentalId = clean(req.body.rentalId);
-    const initialDeposit = Number(req.body.initialDeposit) || 0;
+    const booking = mongoose.isValidObjectId(rentalId) ? await Application.findById(rentalId) : null;
+    if (mongoose.isValidObjectId(rentalId) && !booking) return fail(res, 404, "Rental not found.");
+    if (booking?.paymentTerms?.depositSettled) return fail(res, 409, "The deposit has already been settled.");
+    const configuredDeposit = booking?.paymentTerms?.securityDeposit || 0;
+    const initialDeposit = configuredDeposit || Number(req.body.initialDeposit) || 0;
+    if (configuredDeposit && computePaymentSummary(booking).balanceDue > 0) {
+      return fail(res, 400, "Collect the outstanding rental balance before settling the security deposit.");
+    }
     const lateDays = Number(req.body.lateDays) || 0;
     const lateFeePerDay = Number(req.body.lateFeePerDay) || 40;
     const repairCost = Number(req.body.repairCost) || 0;
@@ -244,6 +264,16 @@ router.post("/manager/pos-settlement", authManager, async (req, res) => {
     const totalDeductions = totalLateFee + repairCost + fuelCharge;
     const netRefundOrDue = initialDeposit - totalDeductions;
     const isRefund = netRefundOrDue >= 0;
+    const refundAmount = isRefund ? netRefundOrDue : 0;
+    if (refundAmount > 0) {
+      const settings = await paymentConfig.getPaymentSettings();
+      if (!settings.refundsEnabled || (settings.adminRefundApproval && req.user.role !== "admin")) {
+        return fail(res, 403, "This deposit refund requires an authorized administrator and enabled refunds.");
+      }
+      if (configuredDeposit && !clean(req.body.refundReason || deductionNotes)) {
+        return fail(res, 400, "Enter a reason for the security deposit refund.");
+      }
+    }
 
     // Ledger deductions and the booking status flip must land together.
     await withTransaction(async (session) => {
@@ -276,7 +306,14 @@ router.post("/manager/pos-settlement", authManager, async (req, res) => {
 
       // Update application record if valid ObjectId (do not override payment settlement status on return)
       if (mongoose.isValidObjectId(rentalId)) {
-        const versionFilter = req.body.version != null && req.body.version !== "" ? { version: Number(req.body.version) } : {};
+        const versionFilter = req.body.version != null && req.body.version !== "" ? { version: Number(req.body.version) } : { version: booking.version };
+        const depositSettlement = configuredDeposit ? {
+          "paymentTerms.depositSettled": true,
+          "paymentTerms.depositRefund": {
+            amount: refundAmount, date: new Date(), reason: clean(req.body.refundReason || deductionNotes),
+            recordedBy: managerEmail, approvedBy: req.user.role === "admin" ? managerEmail : "",
+          },
+        } : {};
         const updated = await Application.findOneAndUpdate(
           { _id: rentalId, ...versionFilter },
           {
@@ -285,7 +322,8 @@ router.post("/manager/pos-settlement", authManager, async (req, res) => {
               "financials.lateFee": totalLateFee,
               "financials.repairDeduction": repairCost,
               "financials.fuelCharge": fuelCharge,
-              "financials.refundAmount": isRefund ? netRefundOrDue : 0,
+              "financials.refundAmount": configuredDeposit ? 0 : refundAmount,
+              ...depositSettlement,
             },
             $inc: { version: 1 },
           },

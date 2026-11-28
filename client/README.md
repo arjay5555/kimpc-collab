@@ -23,7 +23,7 @@ client/
 │   │   └── AuthContext.jsx     # User authentication state, login, registration, and session management
 │   ├── pages/
 │   │   ├── Admin/              # Admin pages (AdminDashboard.jsx, AccountManagement.jsx, AuditLogs.jsx)
-│   │   ├── Auth/               # Authentication (Login.jsx with Google Identity & Facebook SDK)
+│   │   ├── Auth/               # Authentication (Login.jsx with Google Identity)
 │   │   ├── Manager/            # Manager pages (ManagerDashboard.jsx, BookingApprovals.jsx)
 │   │   └── Member/             # Dashboard, equipment catalog/booking, applications, notifications, and settings
 │   ├── services/
@@ -36,7 +36,7 @@ client/
 │   │   └── styles.css          # Portal base design system
 │   ├── App.jsx                 # Route definitions and access restrictions
 │   └── main.jsx                # Application root mounting
-├── index.html                  # HTML entry point (loads fonts, Google GIS, and Facebook SDK)
+├── index.html                  # HTML entry point (loads fonts and Google GIS)
 ├── package.json                # Dependencies and npm scripts
 └── vite.config.js              # Vite server configuration & API proxy setup
 ```

@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import AdminTablePagination from "../../components/AdminTablePagination";
+import { ADMIN_PAGE_SIZE } from "../../utils/adminTablePagination";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api, getCachedApiData, onReloadLatest } from "../../services/api";
@@ -184,11 +186,13 @@ export default function Units() {
   const [sortBy, setSortBy] = useState("newest");
 
   // Pagination
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(() => {
+  const [requestedPage, setCurrentPage] = useState(1);
+  const adminPagination = user?.role === "admin";
+  const [preferredPageSize, setPageSize] = useState(() => {
     const saved = localStorage.getItem("kimpc_manager_pageSize");
     return saved ? Number(saved) : 8;
   });
+  const pageSize = adminPagination ? ADMIN_PAGE_SIZE : preferredPageSize;
 
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
@@ -427,6 +431,7 @@ export default function Units() {
   }, [availableMachineryTypes, unitForm.category, customTypeMode]);
 
   // Paginated units
+  const currentPage = adminPagination ? Math.min(requestedPage, Math.max(1, Math.ceil(filteredUnits.length / pageSize))) : requestedPage;
   const totalPages = Math.max(1, Math.ceil(filteredUnits.length / pageSize));
   const paginatedUnits = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
@@ -1516,60 +1521,64 @@ export default function Units() {
         )}
 
         {/* ================= Bottom Pagination Footer ================= */}
-        <div className="wz-table-footer" style={{ marginTop: "24px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "var(--wz-text-muted, #64748b)" }}>
-            <span>Results per page:</span>
-            <select
-              className="wz-dropdown-select"
-              value={pageSize}
-              onChange={(e) => {
-                const val = Number(e.target.value);
-                setPageSize(val);
-                setCurrentPage(1);
-                localStorage.setItem("kimpc_manager_pageSize", String(val));
-              }}
-            >
-              <option value="8">8</option>
-              <option value="16">16</option>
-              <option value="24">24</option>
-              <option value="50">50</option>
-            </select>
-            <span style={{ marginLeft: "12px" }}>
-              Showing {filteredUnits.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
-              {Math.min(currentPage * pageSize, filteredUnits.length)} of {filteredUnits.length} units
-            </span>
-          </div>
-
-          <div className="wz-pagination-btns">
-            <button
-              className="wz-page-btn"
-              disabled={currentPage <= 1}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              title="Previous Page"
-            >
-              &lt;
-            </button>
-
-            {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-              <button
-                key={p}
-                className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
-                onClick={() => setCurrentPage(p)}
+        {adminPagination ? (
+          <AdminTablePagination label="Machinery units" page={currentPage} total={filteredUnits.length} onPageChange={setCurrentPage} />
+        ) : (
+          <div className="wz-table-footer" style={{ marginTop: "24px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "var(--wz-text-muted, #64748b)" }}>
+              <span>Results per page:</span>
+              <select
+                className="wz-dropdown-select"
+                value={pageSize}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setPageSize(val);
+                  setCurrentPage(1);
+                  localStorage.setItem("kimpc_manager_pageSize", String(val));
+                }}
               >
-                {p}
-              </button>
-            ))}
+                <option value="8">8</option>
+                <option value="16">16</option>
+                <option value="24">24</option>
+                <option value="50">50</option>
+              </select>
+              <span style={{ marginLeft: "12px" }}>
+                Showing {filteredUnits.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
+                {Math.min(currentPage * pageSize, filteredUnits.length)} of {filteredUnits.length} units
+              </span>
+            </div>
 
-            <button
-              className="wz-page-btn"
-              disabled={currentPage >= totalPages}
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              title="Next Page"
-            >
-              &gt;
-            </button>
+            <div className="wz-pagination-btns">
+              <button
+                className="wz-page-btn"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                title="Previous Page"
+              >
+                &lt;
+              </button>
+
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+                <button
+                  key={p}
+                  className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
+                  onClick={() => setCurrentPage(p)}
+                >
+                  {p}
+                </button>
+              ))}
+
+              <button
+                className="wz-page-btn"
+                disabled={currentPage >= totalPages}
+onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                title="Next Page"
+              >
+                &gt;
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </main>
 
       {/* ================= 1. Add / Edit Unit Modal (Minimalist 3-Tab Layout) ================= */}

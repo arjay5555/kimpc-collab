@@ -3,7 +3,11 @@
  * Catches asynchronous Express route errors, Mongoose validations, and DB duplicate key collisions.
  */
 function errorHandler(err, req, res, next) {
-  console.error(`[API Error] ${req.method} ${req.originalUrl || req.url}:`, err);
+  if (err.name === "VersionConflictError" || err.name === "VersionError") {
+    console.error(`[API Error] ${req.method}: 409 VERSION_CONFLICT`);
+  } else {
+    console.error(`[API Error] ${req.method} ${req.originalUrl || req.url}:`, err);
+  }
 
   // Optimistic concurrency conflict (see utils/concurrency.js)
   if (err.name === "VersionConflictError") {

@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import AdminPasswordOption from "./AdminPasswordOption";
 import { createPortal } from "react-dom";
-import { useNavigate, useLocation } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api, getDashboardForRole } from "../../services/api";
+import TemporaryPasswordForm from "./TemporaryPasswordForm";
 import PremiumIcon from "../../components/PremiumIcon";
 import { PASSWORD_LEVEL_LABELS, PASSWORD_RULES, STEP_FIELDS, normalizePhone, passwordLevel, validateSignup } from "../../utils/signupValidation";
 import LoginInfoHub, { HUB_TABS } from "../../components/LoginInfoHub";
@@ -198,6 +200,17 @@ export default function Login() {
   // Right-hand info card (header nav + card tabs share this)
   const [infoTab, setInfoTab] = useState("fleet");
   const [support, setSupport] = useState({ phone: "", email: "" });
+  const [portalContent, setPortalContent] = useState({});
+  const { organization = {}, branding = {}, website = {} } = portalContent;
+
+  useEffect(() => {
+    let active = true;
+    api("/public/portal-content", { skipCache: true }).then(({ ok, data }) => {
+      if (active && ok) setPortalContent(data);
+    });
+    return () => { active = false; };
+  }, []);
+
   const showInfoTab = useCallback((id) => {
     setInfoTab(id);
     if (window.matchMedia?.("(max-width: 1024px)").matches) {
@@ -224,6 +237,7 @@ export default function Login() {
     () => localStorage.getItem("kimpc-remembered-identifier") || ""
   );
   const [loginPassword, setLoginPassword] = useState("");
+  const [passwordSetup, setPasswordSetup] = useState(null);
   const [rememberMe, setRememberMe] = useState(
     () => Boolean(localStorage.getItem("kimpc-remembered-identifier"))
   );
@@ -253,6 +267,7 @@ export default function Login() {
 
   // Forgot password modal
   const [forgotIdentifier, setForgotIdentifier] = useState("");
+  const [requestAdminPassword, setRequestAdminPassword] = useState(false);
   const [forgotFeedback, setForgotFeedback] = useState({ message: "", isError: false });
   const [isSubmittingForgot, setIsSubmittingForgot] = useState(false);
 
@@ -260,8 +275,6 @@ export default function Login() {
   const DEFAULT_GOOGLE_CLIENT_ID = "1042055157169-ijq2fs7mffqjscvro4eli4928iq0nii4.apps.googleusercontent.com";
   const [googleEnabled, setGoogleEnabled] = useState(true);
   const [googleClientId, setGoogleClientId] = useState(DEFAULT_GOOGLE_CLIENT_ID);
-  const [facebookEnabled, setFacebookEnabled] = useState(true);
-  const [facebookAppId, setFacebookAppId] = useState("4031349940338782");
   const [recaptchaEnabled, setRecaptchaEnabled] = useState(true);
   const [recaptchaSiteKey, setRecaptchaSiteKey] = useState("");
   const [configLoaded, setConfigLoaded] = useState(false);
@@ -300,6 +313,7 @@ export default function Login() {
     }
     setLoginIdentifier(localStorage.getItem("kimpc-remembered-identifier") || "");
     setLoginPassword("");
+    setRequestAdminPassword(false);
   }, [location.hash]);
 
   useEffect(() => {
@@ -309,11 +323,9 @@ export default function Login() {
       if (cancelled) return;
       if (ok && data) {
         setGoogleEnabled(data.googleLoginEnabled !== false);
-        setFacebookEnabled(data.facebookLoginEnabled !== false);
         setRecaptchaEnabled(data.recaptchaEnabled !== false);
         setRecaptchaSiteKey(String(data.recaptchaSiteKey || "").trim());
         if (data.googleClientId) setGoogleClientId(data.googleClientId.trim());
-        if (data.facebookAppId) setFacebookAppId(data.facebookAppId.trim());
         setSupport({ phone: data.supportPhone || "", email: data.supportEmail || "" });
       }
       setConfigLoaded(true);
@@ -456,22 +468,6 @@ export default function Login() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [showTermsModal]);
-
-  useEffect(() => {
-    const initFacebook = () => {
-      if (typeof window.FB !== "undefined") {
-        window.FB.init({
-          appId: facebookAppId,
-          cookie: true,
-          xfbml: true,
-          version: "v20.0",
-        });
-      }
-    };
-    // SDK may load after (fbAsyncInit) or before (call now) this effect runs.
-    window.fbAsyncInit = initFacebook;
-    initFacebook();
-  }, [facebookAppId]);
 
   useEffect(() => {
     if (!googleEnabled || !googleClientId) return;
@@ -624,50 +620,6 @@ export default function Login() {
     }
   };
 
-  const handleQuickFacebook = () => {
-    if (!facebookEnabled) {
-      alert("Log in with Facebook is currently disabled by administrator.");
-      return;
-    }
-
-    setLoginFeedback({ message: "Opening Facebook login...", isError: false });
-
-    if (typeof window.FB === "undefined") {
-      setLoginFeedback({ message: "Facebook SDK loading. Please ensure ad-blocker is disabled or retry in a moment.", isError: true });
-      return;
-    }
-
-    window.FB.login(
-      (response) => {
-        if (response.authResponse) {
-          const { accessToken, userID } = response.authResponse;
-          setLoginFeedback({ message: "Verifying Facebook credentials with KIMPC...", isError: false });
-
-          api("/auth/facebook", {
-            method: "POST",
-            body: { accessToken, userID },
-          }).then(({ ok, data }) => {
-            if (!ok) {
-              const errMsg = data.error || "Facebook sign-in failed.";
-              const isWaiting = errMsg.toLowerCase().includes("waiting for verification");
-              setLoginFeedback({
-                message: isWaiting ? "waiting for verification" : errMsg,
-                isWaitingVerification: isWaiting,
-                isError: true,
-              });
-              return;
-            }
-            const signedInUser = completeSignIn(data, { rememberMe });
-            navigate(getDashboardForRole(signedInUser.role));
-          });
-        } else {
-          setLoginFeedback({ message: "Facebook login was cancelled or not authorized.", isError: true });
-        }
-      },
-      { scope: "public_profile,email" }
-    );
-  };
-
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
     if (!loginIdentifier.trim() || !loginPassword) {
@@ -731,6 +683,13 @@ export default function Login() {
       localStorage.setItem("kimpc-remembered-identifier", trimmedIdentifier);
     } else {
       localStorage.removeItem("kimpc-remembered-identifier");
+    }
+
+    if (data?.mustChangePassword && data.token) {
+      setPasswordSetup({ token: data.token, password: loginPassword });
+      setLoginPassword("");
+      resetRecaptcha();
+      return;
     }
 
     const signedInUser = completeSignIn(data, { rememberMe });
@@ -855,12 +814,12 @@ export default function Login() {
     setSignupStep(1);
     setLoginIdentifier(localStorage.getItem("kimpc-remembered-identifier") || "");
     setLoginPassword("");
+    const idMessage = assignedId ? " Your cooperative ID is " + assignedId + "." : "";
     setLoginFeedback({
-      message: assignedId
-        ? `Account created. Your Cooperative No. ID is ${assignedId}. Your account is waiting for verification by the cooperative office.`
-        : "Account created. Your account is waiting for verification by the cooperative office.",
-      isWaitingVerification: true,
-      isError: true,
+      message: "Account created." + idMessage + (data?.activationEmailSent
+        ? " Confirm the link sent to your email, then wait for administrator approval."
+        : " The activation email could not be sent. Request a new link below."),
+      isError: data?.activationEmailSent === false,
     });
   };
 
@@ -868,7 +827,7 @@ export default function Login() {
     e.preventDefault();
     const cleanId = forgotIdentifier.trim();
     if (!cleanId) {
-      setForgotFeedback({ message: "Please enter your Cooperative No. ID or registered email.", isError: true });
+      setForgotFeedback({ message: "Enter your email, username, or cooperative ID.", isError: true });
       return;
     }
 
@@ -878,15 +837,17 @@ export default function Login() {
     try {
       const res = await api("/auth/forgot-password", {
         method: "POST",
-        body: { identifier: cleanId },
+        body: { identifier: cleanId, requestAdminPassword },
       });
       setIsSubmittingForgot(false);
 
       if (res.ok) {
-        setForgotFeedback({
-          message:
-            res.data?.message ||
-            "If an account exists for that Cooperative No. ID or email, password reset instructions have been sent to its registered email address.",
+        setRequestAdminPassword(false);
+        setForgotIdentifier("");
+        // Back to the login page, with the confirmation shown there.
+        goToMode("login");
+        setLoginFeedback({
+          message: res.data?.message || "A password reset link will be sent to your registered email.",
           isError: false,
         });
       } else {
@@ -933,16 +894,15 @@ export default function Login() {
           <span>Google</span>
         </button>
       )}
-      {facebookEnabled && (
-        <button type="button" className="coop-social-btn btn-facebook" onClick={handleQuickFacebook} aria-label={`${verb} with Facebook`}>
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-            <path fill="#1877F2" d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />
-          </svg>
-          <span>Facebook</span>
-        </button>
-      )}
     </div>
   );
+
+  if (passwordSetup) {
+    return <TemporaryPasswordForm session={passwordSetup} onComplete={() => {
+      setPasswordSetup(null);
+      setLoginFeedback({ message: "Password changed. Sign in with your new password.", isError: false });
+    }} />;
+  }
 
   return (
     <div className="coop-login-page coop-premium" style={{ minHeight: "100vh" }}>
@@ -953,9 +913,9 @@ export default function Login() {
       <header className="coop-top-header">
         <div className="coop-header-left">
           <a className="coop-brand-wrap" href="/">
-            <img src="/images/kimpc logo.png" alt="KIMPC Logo" className="coop-brand-logo" />
+            <img src="/api/public/system-logo" alt="" className="coop-brand-logo" />
             <div className="coop-brand-text">
-              <span className="coop-brand-name">KIMPC</span>
+              <span className="coop-brand-name">{organization.name || branding.systemName || "KIMPC"}</span>
               <span className="coop-brand-slash">/</span>
               <span className="coop-brand-dept">Machinery Rental</span>
             </div>
@@ -995,7 +955,7 @@ export default function Login() {
           {mode === "login" && (
             <div id="login-view" className="coop-auth-view active">
               <div>
-                <h1 className="coop-login-headline">Welcome back</h1>
+                <h1 className="coop-login-headline">{website.heroTitle || "Welcome back"}</h1>
                 <p className="coop-auth-subtext">Sign in to your cooperative machinery rental portal.</p>
 
                 <form id="member-login-form" className="coop-login-form" onSubmit={handleLoginSubmit} autoComplete="off">
@@ -1094,7 +1054,7 @@ export default function Login() {
                   {loginFeedback.message && (
                     <div
                       key={loginFeedback.message}
-                      className={`form-feedback ${loginFeedback.isError ? "error" : ""} ${isWaitingFeedback(loginFeedback) ? "waiting" : ""}`}
+                      className={`form-feedback ${loginFeedback.isError ? "error" : "is-success"} ${isWaitingFeedback(loginFeedback) ? "waiting" : ""}`}
                       role="status"
                     >
                       {isWaitingFeedback(loginFeedback) && (
@@ -1103,12 +1063,24 @@ export default function Login() {
                           <polyline points="12 6 12 12 14 14" />
                         </svg>
                       )}
+                      {!loginFeedback.isError && !isWaitingFeedback(loginFeedback) && (
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">
+                          <circle cx="12" cy="12" r="10" />
+                          <polyline points="8 12 11 15 16 9" />
+                        </svg>
+                      )}
                       <span>{loginFeedback.message}</span>
                     </div>
                   )}
                 </form>
 
-                {(googleEnabled || facebookEnabled) && (
+                {/activate your email|activation (email|link)/i.test(loginFeedback.message || "") && (
+                  <p className="coop-card-footer">
+                    <Link className="coop-join-link" to="/activate-account">Resend activation email</Link>
+                  </p>
+                )}
+
+                {googleEnabled && (
                   <div className="coop-auth-divider" id="login-google-divider">
                     <span>or continue with</span>
                   </div>
@@ -1419,7 +1391,7 @@ export default function Login() {
                   )}
 
                 {signupStep === 1 && (<>
-                {(googleEnabled || facebookEnabled) && (
+                {googleEnabled && (
                   <div className="coop-auth-divider">
                     <span>or sign up with</span>
                   </div>
@@ -1450,7 +1422,7 @@ export default function Login() {
               <div>
                 <h1 className="coop-login-headline">Account recovery</h1>
                 <p className="coop-auth-subtext">
-                  Enter your Cooperative No. ID or registered email address. We will send a secure link to reset your password.
+                  Enter your email, username, or cooperative ID. We’ll send a reset link to the email on your account.
                 </p>
 
                 <form className="coop-login-form" onSubmit={handleForgotSubmit} autoComplete="off">
@@ -1467,6 +1439,9 @@ export default function Login() {
                       autoFocus
                     />
                   </RegField>
+
+                  <AdminPasswordOption checked={requestAdminPassword} disabled={isSubmittingForgot}
+                    onChange={setRequestAdminPassword} />
 
                   <button className="btn-coop-harvest" type="submit" disabled={isSubmittingForgot} id="btn-forgot-submit">
                     {isSubmittingForgot && <span className="coop-spinner" aria-hidden="true" />}
@@ -1504,14 +1479,24 @@ export default function Login() {
 
         {/* Right Column: Info Hub Card */}
         <div className="coop-right-col">
-          <LoginInfoHub tab={infoTab} onTabChange={setInfoTab} fleet={fleet} support={support} />
+          <LoginInfoHub tab={infoTab} onTabChange={setInfoTab} fleet={fleet} website={website}
+            support={{ ...organization, phone: organization.phone || support.phone, email: organization.email || support.email }} />
+          {(website.announcement || organization.name || organization.description || website.bylaws || website.policy) && (
+            <section className="coop-portal-information" aria-label="Cooperative information">
+              {website.announcement && <p>{website.announcement}</p>}
+              {organization.name && <h2>{organization.name}</h2>}
+              {organization.description && <p>{organization.description}</p>}
+              {website.bylaws && <details><summary>Cooperative bylaws</summary><p>{website.bylaws}</p></details>}
+              {website.policy && <details><summary>Cooperative policies</summary><p>{website.policy}</p></details>}
+            </section>
+          )}
         </div>
       </main>
 
       {/* Mobile Copyright Footer */}
       <footer className="coop-mobile-footer">
         <p className="coop-mobile-copy">
-          © {new Date().getFullYear()} KIMPC Cooperative Machinery Rental • All rights reserved
+          {website.footer || `© ${new Date().getFullYear()} KIMPC Cooperative Machinery Rental • All rights reserved`}
         </p>
       </footer>
     </div>

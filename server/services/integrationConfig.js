@@ -23,7 +23,6 @@ const PREVIOUS_GRACE_MS = 15 * 60 * 1000;
 // Legacy process.env names that older code paths read; kept in sync with the active config.
 const ENV_SYNC = {
   google: { clientId: "GOOGLE_CLIENT_ID", clientSecret: "GOOGLE_CLIENT_SECRET" },
-  facebook: { appId: "FACEBOOK_APP_ID", appSecret: "FACEBOOK_APP_SECRET" },
   recaptcha: { siteKey: "RECAPTCHA_SITE_KEY", secretKey: "RECAPTCHA_SECRET_KEY" },
   weather: { apiKey: "WEATHER_API_KEY" },
   ors: { apiKey: "ORS_API_KEY" },

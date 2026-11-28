@@ -78,7 +78,6 @@ function notifyIfAuthRejected(path, status, tokenUsed, data) {
     normalized.startsWith("/register") ||
     normalized.startsWith("/verify") ||
     normalized.startsWith("/auth/google") ||
-    normalized.startsWith("/auth/facebook") ||
     normalized.startsWith("/auth/forgot-password") ||
     normalized.startsWith("/auth/change-temp-password")
   ) {
