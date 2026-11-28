@@ -18,7 +18,7 @@ const cloudinaryService = require("../services/cloudinaryService");
 const { getMachineryUtilization } = require("../controllers/managerAnalyticsController");
 const { clean, fail, isSameMachineryMatch } = require("./routeHelpers");
 
-const JWT_SECRET = process.env.JWT_SECRET || "minders-secret-jwt-key-cooperative-2026";
+const { verifyToken } = require("../config/jwt");
 
 /**
  * Optional authentication helper: identifies user role if Bearer token present.
@@ -29,7 +29,7 @@ async function optionalAuth(req, res, next) {
   if (authorization.startsWith("Bearer ")) {
     try {
       const token = authorization.slice("Bearer ".length).trim();
-      const payload = jwt.verify(token, JWT_SECRET);
+      const payload = verifyToken(token);
       if (payload.id || payload.email) {
         const account = await Account.findOne(
           payload.id ? { _id: payload.id } : { email: String(payload.email).trim().toLowerCase() }
@@ -408,6 +408,14 @@ async function seedDefaultMachineryUnits() {
 /**
  * Normalizes a unit document ensuring all new fields have clean fallbacks.
  */
+// Rental prices must be real, finite numbers strictly greater than zero (rejects "", null, "abc", 0, negatives).
+function isPositivePrice(value) {
+  if (value === null || value === undefined) return false;
+  if (typeof value === "string" && !value.trim()) return false;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0;
+}
+
 function normalizeUnit(unit) {
   const obj = unit.toObject ? unit.toObject() : { ...unit };
   if (obj.brand === "Generic" || obj.model === "Standard") {
@@ -613,7 +621,6 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
     // Auto-seeding disabled so cooperative manager can manage authentic KIMPC machinery units cleanly.
 
     const {
-      search,
       type,
       category,
       condition,
@@ -621,12 +628,15 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
       page = 1,
       limit = 0, // 0 returns all
     } = req.query;
+    // M9: coerce arrays to first value; escape regex special chars; cap length.
+    const rawSearch = Array.isArray(req.query.search) ? req.query.search[0] : req.query.search;
+    const search = String(rawSearch || "").slice(0, 100);
 
     const filter = { isArchived: { $ne: true } };
 
     // Search by asset code (unitId), name, brand, model, or serial number
     if (search && search.trim()) {
-      const q = search.trim();
+      const q = search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       filter.$or = [
         { unitId: { $regex: q, $options: "i" } },
         { name: { $regex: q, $options: "i" } },
@@ -876,8 +886,8 @@ router.post("/machinery-units", authManager, async (req, res) => {
     if (!pricingUnit) {
       return fail(res, 400, "Pricing Unit (Per Hectare, Per Hour, Per Day) is required.");
     }
-    if (isNaN(memberRate) || memberRate < 0) {
-      return fail(res, 400, "Member Rental Rate is required and must be a non-negative number.");
+    if (!isPositivePrice(body.memberRate !== undefined ? body.memberRate : body.ratePerDay)) {
+      return fail(res, 400, "Member Rental Rate is required and must be a number greater than zero.");
     }
     if (!["Operational", "Under Maintenance", "Retired"].includes(operatingCondition)) {
       return fail(res, 400, "Operating condition must be Operational, Under Maintenance, or Retired.");
@@ -888,8 +898,8 @@ router.post("/machinery-units", authManager, async (req, res) => {
       body.nonmemberRate !== undefined && body.nonmemberRate !== "" && body.nonmemberRate !== null
         ? Number(body.nonmemberRate)
         : null;
-    if (nonmemberRate !== null && (isNaN(nonmemberRate) || nonmemberRate < 0)) {
-      return fail(res, 400, "Non-member rate cannot be negative.");
+    if (nonmemberRate !== null && !isPositivePrice(nonmemberRate)) {
+      return fail(res, 400, "Non-member rate must be a number greater than zero.");
     }
 
     const minRentalQuantity = Number(body.minRentalQuantity || 1);
@@ -1201,7 +1211,9 @@ router.put("/machinery-units/:id", authManager, async (req, res) => {
     if (body.pricingUnit) unit.pricingUnit = clean(body.pricingUnit);
     if (body.memberRate !== undefined || body.ratePerDay !== undefined) {
       const rate = Number(body.memberRate !== undefined ? body.memberRate : body.ratePerDay);
-      if (isNaN(rate) || rate < 0) return fail(res, 400, "Member rental rate cannot be negative.");
+      if (!isPositivePrice(body.memberRate !== undefined ? body.memberRate : body.ratePerDay)) {
+        return fail(res, 400, "Member rental rate must be a number greater than zero.");
+      }
       unit.memberRate = rate;
       unit.ratePerDay = rate;
       unit.ratePerHour = unit.pricingUnit === "Per Hour" ? rate : Math.round(rate / 6);
@@ -1209,7 +1221,7 @@ router.put("/machinery-units/:id", authManager, async (req, res) => {
     if (body.nonmemberRate !== undefined) {
       const nmRate =
         body.nonmemberRate === "" || body.nonmemberRate === null ? null : Number(body.nonmemberRate);
-      if (nmRate !== null && (isNaN(nmRate) || nmRate < 0)) return fail(res, 400, "Non-member rate cannot be negative.");
+      if (nmRate !== null && !isPositivePrice(nmRate)) return fail(res, 400, "Non-member rate must be a number greater than zero.");
       unit.nonmemberRate = nmRate;
     }
     if (body.minRentalQuantity !== undefined) {

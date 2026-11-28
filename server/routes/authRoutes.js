@@ -4,6 +4,7 @@ const bcrypt = require("bcryptjs");
 const Account = require("../models/Account");
 const SystemSetting = require("../models/SystemSetting");
 const authenticate = require("../middleware/authenticate");
+const { loginLimiter, registerLimiter, forgotPasswordLimiter, socialAuthLimiter } = require("../middleware/rateLimit");
 const { logAudit } = require("../services/auditLogger");
 const {
   sendPasswordResetEmail,
@@ -73,8 +74,9 @@ async function rejectInvalidIntegration(res, req, provider, credentials, updated
   return true;
 }
 
-// Helper to calculate sequential Cooperative ID
-async function nextCooperativeId() {
+// Helper to calculate sequential Cooperative ID.
+// `skip` moves past IDs that were taken concurrently (used by the register retry loop).
+async function nextCooperativeId(skip = 0) {
   const year = String(new Date().getFullYear()).slice(-2);
   const prefix = `M${year}`;
   const regex = new RegExp(`^${prefix}(\\d{4})$`, "i");
@@ -83,12 +85,12 @@ async function nextCooperativeId() {
     const seq = parseInt(String(a.cooperativeId || "").slice(3), 10);
     return isNaN(seq) ? max : Math.max(max, seq);
   }, 0);
-  return `${prefix}${String(highest + 1).padStart(4, "0")}`;
+  return `${prefix}${String(highest + 1 + Math.max(0, Number(skip) || 0)).padStart(4, "0")}`;
 }
 
 // ---------- Registration & Verification ----------
 
-router.post("/register", async (req, res) => {
+router.post("/register", registerLimiter, async (req, res) => {
   let fullName = clean(req.body.fullName);
   let firstName = clean(req.body.firstName);
   let middleName = clean(req.body.middleName || "");
@@ -106,53 +108,77 @@ router.post("/register", async (req, res) => {
 
   const email = cleanEmail(req.body.email);
   const password = String(req.body.password ?? "");
-  let coopId = clean(req.body.cooperativeId);
+  // NOTE: req.body.cooperativeId is intentionally ignored. The Cooperative No. ID (Member ID)
+  // is always generated server-side so members cannot pick, guess, or collide with existing IDs.
 
-  if (!fullName || !email) return fail(res, 400, "Full name and email are required.");
+  if (!fullName) return fail(res, 400, "Please enter your full name.");
+  if (!email) return fail(res, 400, "Please enter your email address.");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(res, 400, "Please enter a valid email address.");
   if (password.length < 6) return fail(res, 400, "Password must be at least 6 characters.");
-  if (await Account.exists({ email })) return fail(res, 409, "An account already exists for this email address.");
 
-  const coopIdFormat = /^M\d{2}\d{4}$/i;
-  if (coopId) {
-    coopId = coopId.trim().toUpperCase();
-    if (!coopIdFormat.test(coopId)) {
-      return fail(res, 400, "Cooperative No ID must follow the format M(Year)(Sequence), for example M260001.");
+  try {
+    if (await Account.exists({ email })) {
+      return fail(res, 409, "An account already exists for this email address. Please sign in or use Forgot Password.");
     }
-    const coopIdExists = await Account.exists({
-      cooperativeId: { $regex: new RegExp(`^${coopId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") },
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    let account = null;
+    let coopId = "";
+    const MAX_ID_ATTEMPTS = 6;
+
+    for (let attempt = 0; attempt < MAX_ID_ATTEMPTS && !account; attempt++) {
+      // Concurrent registrations can compute the same "next" ID; the unique index rejects the
+      // loser, so step past the collision and retry with the following sequence number.
+      coopId = await nextCooperativeId(attempt);
+      try {
+        account = await Account.create({
+          firstName: firstName || "",
+          middleName: middleName || "",
+          lastName: lastName || "",
+          fullName,
+          email,
+          passwordHash,
+          role: "member",
+          cooperativeId: coopId,
+          emailVerified: false,
+          verificationStatus: "pending",
+        });
+      } catch (createErr) {
+        if (createErr && createErr.code === 11000) {
+          const dupField = Object.keys(createErr.keyPattern || createErr.keyValue || {})[0] || "";
+          if (dupField === "email") {
+            return fail(res, 409, "An account already exists for this email address. Please sign in or use Forgot Password.");
+          }
+          if (dupField === "cooperativeId") continue;
+        }
+        throw createErr;
+      }
+    }
+
+    if (!account) {
+      return fail(res, 503, "We could not assign a Cooperative No. ID right now. Please try again in a moment.");
+    }
+
+    await logAudit({
+      action: "USER_REGISTERED",
+      actorEmail: email,
+      actorRole: "member",
+      targetEmail: email,
+      targetName: fullName,
+      targetRole: "member",
+      details: `New member account created with ID ${coopId}`,
+      req,
     });
-    if (coopIdExists) {
-      return fail(res, 409, "This Cooperative No ID is already registered.");
+
+    return res.status(201).json(account);
+  } catch (err) {
+    console.error("[Register] Failed to create member account:", err);
+    if (err && err.name === "ValidationError") {
+      const details = Object.values(err.errors || {}).map((e) => e.message).join(", ");
+      return fail(res, 400, details || "Some registration details are invalid.");
     }
-  } else {
-    coopId = await nextCooperativeId();
+    return fail(res, 500, "We could not create your account because of a server problem. Please try again in a moment.");
   }
-
-  const account = await Account.create({
-    firstName: firstName || "",
-    middleName: middleName || "",
-    lastName: lastName || "",
-    fullName,
-    email,
-    passwordHash: await bcrypt.hash(password, 10),
-    role: "member",
-    cooperativeId: coopId,
-    emailVerified: false,
-    verificationStatus: "pending",
-  });
-
-  await logAudit({
-    action: "USER_REGISTERED",
-    actorEmail: email,
-    actorRole: "member",
-    targetEmail: email,
-    targetName: fullName,
-    targetRole: "member",
-    details: `New member account created with ID ${coopId}`,
-    req,
-  });
-
-  res.status(201).json(account);
 });
 
 router.post("/verify", async (req, res) => {
@@ -1466,9 +1492,35 @@ router.post(["/admin/api-keys/calendar", "/admin/integrations/keys/calendar", "/
 
 // ---------- Core Login & Password Recovery ----------
 
-router.post("/login", async (req, res) => {
-  const isHuman = await verifyRecaptcha(req.body.recaptchaToken);
-  if (!isHuman) return fail(res, 400, "reCAPTCHA verification failed. Please check the 'I'm not a robot' box.");
+// Server-side reCAPTCHA gate for password sign-in. When reCAPTCHA is enabled, a request without a
+// real token is rejected regardless of what the client does. The development shortcut tokens
+// ("test"/"bypass") are only honoured when explicitly opted in via RECAPTCHA_ALLOW_TEST_TOKENS=true,
+// so a browser cannot skip verification simply by sending a magic string.
+const RECAPTCHA_TEST_TOKENS = new Set(["test", "bypass"]);
+async function verifyLoginRecaptcha(rawToken) {
+  const token = typeof rawToken === "string" ? rawToken.trim() : "";
+  if (process.env.RECAPTCHA_ENABLED === "false") return { ok: true };
+  const enabled = await getSystemSetting("recaptchaEnabled", true);
+  if (enabled === false) return { ok: true };
+  if (!token) {
+    return { ok: false, error: "Please complete the 'I'm not a robot' reCAPTCHA verification before signing in." };
+  }
+  if (RECAPTCHA_TEST_TOKENS.has(token)) {
+    const allowTest = process.env.NODE_ENV !== "production" && process.env.RECAPTCHA_ALLOW_TEST_TOKENS === "true";
+    if (!allowTest) {
+      return { ok: false, error: "reCAPTCHA verification failed. Please check the 'I'm not a robot' box." };
+    }
+    return { ok: true };
+  }
+  const isHuman = await verifyRecaptcha(token);
+  return isHuman
+    ? { ok: true }
+    : { ok: false, error: "reCAPTCHA verification failed or expired. Please check the 'I'm not a robot' box again." };
+}
+
+router.post("/login", loginLimiter, async (req, res) => {
+  const captcha = await verifyLoginRecaptcha(req.body.recaptchaToken);
+  if (!captcha.ok) return fail(res, 400, captcha.error);
 
   const identifier = clean(req.body.email || req.body.identifier);
   const password = String(req.body.password ?? "");
@@ -1677,7 +1729,7 @@ setInterval(() => {
 }, 10 * 60 * 1000).unref();
 
 const FORGOT_GENERIC_MESSAGE =
-  "If an eligible account exists for this Cooperative No. ID or email, we’ll send a password reset link to the registered email address.";
+  "If an account exists for that Cooperative No. ID or email, password reset instructions have been sent to its registered email address.";
 
 /**
  * POST /api/auth/forgot-password & /api/forgot-password
@@ -1685,6 +1737,7 @@ const FORGOT_GENERIC_MESSAGE =
  */
 router.post(
   ["/auth/forgot-password", "/forgot-password", "/auth/forgot-password-request"],
+  forgotPasswordLimiter,
   async (req, res) => {
   const startTime = Date.now();
   const MIN_DELAY_MS = 380; // Mitigate timing-based email enumeration
@@ -1748,22 +1801,16 @@ router.post(
       account.forgotPasswordRequested = true;
       await account.save();
 
-      // Build trusted reset link (prioritizing current browser origin if available, then APP_BASE_URL)
+      // H4: Build the reset link ONLY from the trusted server-side base URL.
+      // Never use the request Origin header — an attacker can set it to redirect the token.
       const appBaseUrl = (
-        req.get("origin") ||
         process.env.APP_BASE_URL ||
         `${req.protocol}://${req.get("host")}`
       ).trim().replace(/\/+$/, "");
 
       const resetLink = `${appBaseUrl}/reset-password?token=${rawToken}`;
 
-      console.log(`\n============================================================`);
-      console.log(`🔑 [PASSWORD RESET LINK GENERATED]`);
-      console.log(`   Account: ${account.fullName}`);
-      console.log(`   Cooperative ID: ${account.cooperativeId || 'N/A'}`);
-      console.log(`   Registered Email: ${account.email}`);
-      console.log(`   Reset URL: ${resetLink}`);
-      console.log(`============================================================\n`);
+      console.log(`[Password Reset] Reset link generated for account ${account.cooperativeId || account._id} (token not logged).`);
 
       // Dispatch email through configured service (Resend or SMTP)
       await sendPasswordResetEmail({
@@ -1813,7 +1860,7 @@ router.post(
     if (elapsed < MIN_DELAY_MS) {
       await new Promise((resolve) => setTimeout(resolve, MIN_DELAY_MS - elapsed));
     }
-    return fail(res, 500, "Could not process password reset request at this time.");
+    return fail(res, 500, "We couldn't process your password reset request because of a server problem. Please try again in a few minutes.");
   }
 });
 
@@ -1945,26 +1992,66 @@ router.post(["/auth/reset-password", "/reset-password"], async (req, res) => {
 
 // ---------- Social Authentication (Google & Facebook) ----------
 
-router.post("/auth/google", async (req, res) => {
+router.post("/auth/google", socialAuthLimiter, async (req, res) => {
   try {
-    let email = cleanEmail(req.body.email);
-    let fullName = clean(req.body.fullName);
-    const credential = req.body.credential;
+    // C2: Verify the Google token server-side — never trust client-supplied email.
+    const accessToken = req.body.accessToken ? String(req.body.accessToken).trim() : null;
+    const credential  = req.body.credential  ? String(req.body.credential).trim()  : null;
 
-    if (credential && typeof credential === "string") {
+    let email = "";
+    let fullName = clean(req.body.fullName); // display hint only
+
+    if (accessToken) {
+      // OAuth2 access_token path (google.accounts.oauth2.initTokenClient)
       try {
-        const parts = credential.split(".");
-        if (parts.length === 3) {
-          const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf-8"));
-          if (payload.email) {
-            email = cleanEmail(payload.email);
-            fullName = clean(payload.name || payload.given_name || fullName || "Google Member");
-          }
+        const tiRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`);
+        const ti = await tiRes.json();
+        if (!tiRes.ok || ti.error) return fail(res, 401, "Google sign-in could not be verified. Please try again.");
+        const { clientId: expectedAud } = await getEffectiveGoogleKeys();
+        if (expectedAud && ti.aud !== expectedAud && ti.azp !== expectedAud) {
+          return fail(res, 401, "Google sign-in token does not match this application.");
+        }
+        if (ti.email_verified !== "true" && ti.email_verified !== true) {
+          return fail(res, 401, "Google account email is not verified.");
+        }
+        email = cleanEmail(ti.email || "");
+        if (!fullName && ti.name) fullName = clean(ti.name);
+        // Fetch display name if not available
+        if (!fullName || !email) {
+          try {
+            const uiRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", { headers: { Authorization: `Bearer ${accessToken}` } });
+            const ui = await uiRes.json();
+            if (!email && ui.email) email = cleanEmail(ui.email);
+            if (!fullName && ui.name) fullName = clean(ui.name);
+          } catch { /* non-critical */ }
         }
       } catch (err) {
-        console.warn("Could not parse Google credential JWT:", err);
+        console.warn("[Google auth] token verification error:", err.message);
+        return fail(res, 401, "Google sign-in verification failed. Please try again.");
       }
+    } else if (credential) {
+      // One Tap ID token path
+      try {
+        const tiRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
+        const ti = await tiRes.json();
+        if (!tiRes.ok || ti.error) return fail(res, 401, "Google sign-in could not be verified. Please try again.");
+        const { clientId: expectedAud } = await getEffectiveGoogleKeys();
+        if (expectedAud && ti.aud !== expectedAud) return fail(res, 401, "Google sign-in token does not match this application.");
+        const validIssuers = ["accounts.google.com", "https://accounts.google.com"];
+        if (!validIssuers.includes(ti.iss)) return fail(res, 401, "Google sign-in token issuer is invalid.");
+        if (Number(ti.exp) < Math.floor(Date.now() / 1000)) return fail(res, 401, "Google sign-in token has expired.");
+        if (ti.email_verified !== "true" && ti.email_verified !== true) return fail(res, 401, "Google account email is not verified.");
+        email = cleanEmail(ti.email || "");
+        if (!fullName && ti.name) fullName = clean(ti.name);
+      } catch (err) {
+        console.warn("[Google auth] credential verification error:", err.message);
+        return fail(res, 401, "Google sign-in verification failed. Please try again.");
+      }
+    } else {
+      return fail(res, 400, "Google sign-in requires a valid token.");
     }
+
+    if (!email) return fail(res, 400, "Could not retrieve email from Google account.");
 
     const googleLoginEnabled = await getSystemSetting("googleLoginEnabled", true);
     if (!googleLoginEnabled) {
@@ -2074,7 +2161,7 @@ router.post("/auth/google", async (req, res) => {
   }
 });
 
-router.post("/auth/facebook", async (req, res) => {
+router.post("/auth/facebook", socialAuthLimiter, async (req, res) => {
   try {
     const facebookLoginEnabled = await getSystemSetting("facebookLoginEnabled", true);
     if (!facebookLoginEnabled) {
@@ -2089,26 +2176,42 @@ router.post("/auth/facebook", async (req, res) => {
       return fail(res, 403, "Log in with Facebook is currently disabled by the system administrator.");
     }
 
-    const { accessToken, userID } = req.body;
-    let email = cleanEmail(req.body.email);
-    let fullName = clean(req.body.name || req.body.fullName);
-    let fbId = clean(userID || req.body.id);
+    // C2: Require a valid server-verified access token — never trust client-supplied email.
+    const accessToken = req.body.accessToken ? String(req.body.accessToken).trim() : null;
+    if (!accessToken) return fail(res, 400, "Facebook sign-in requires an access token.");
 
-    if (accessToken) {
-      try {
-        const fbUrl = `https://graph.facebook.com/me?fields=id,name,email,picture&access_token=${encodeURIComponent(accessToken)}`;
-        const fbResponse = await fetch(fbUrl);
-        if (fbResponse.ok) {
-          const fbData = await fbResponse.json();
-          if (fbData.id) fbId = fbData.id;
-          if (fbData.name) fullName = clean(fbData.name);
-          if (fbData.email) email = cleanEmail(fbData.email);
-        } else {
-          console.warn("Facebook Graph API validation returned warning:", await fbResponse.text());
-        }
-      } catch (err) {
-        console.warn("Could not reach Facebook Graph API:", err);
+    const { appId, appSecret } = await getEffectiveFacebookKeys();
+    if (!appId || !appSecret) {
+      return fail(res, 503, "Facebook login is not configured on this server.");
+    }
+
+    // 1. Validate the token belongs to our app via debug_token
+    try {
+      const appToken = `${appId}|${appSecret}`;
+      const dtRes = await fetch(`https://graph.facebook.com/debug_token?input_token=${encodeURIComponent(accessToken)}&access_token=${encodeURIComponent(appToken)}`);
+      const dt = await dtRes.json();
+      if (!dtRes.ok || !dt.data?.is_valid || String(dt.data?.app_id) !== String(appId)) {
+        return fail(res, 401, "Facebook sign-in could not be verified. Please try again.");
       }
+    } catch (err) {
+      console.warn("[Facebook auth] debug_token error:", err.message);
+      return fail(res, 401, "Facebook sign-in verification failed. Please try again.");
+    }
+
+    // 2. Fetch the verified identity from the Graph API
+    let email = "";
+    let fullName = "";
+    let fbId = "";
+    try {
+      const fbRes = await fetch(`https://graph.facebook.com/me?fields=id,name,email&access_token=${encodeURIComponent(accessToken)}`);
+      if (!fbRes.ok) return fail(res, 401, "Could not retrieve your Facebook profile.");
+      const fbData = await fbRes.json();
+      fbId = clean(fbData.id || "");
+      fullName = clean(fbData.name || "");
+      email = cleanEmail(fbData.email || "");
+    } catch (err) {
+      console.warn("[Facebook auth] Graph API error:", err.message);
+      return fail(res, 401, "Could not retrieve your Facebook profile.");
     }
 
     if (!email && fbId) {
@@ -2116,7 +2219,7 @@ router.post("/auth/facebook", async (req, res) => {
     }
 
     if (!email) {
-      return fail(res, 400, "Facebook account email or user ID is required.");
+      return fail(res, 400, "Could not retrieve email from Facebook account.");
     }
 
     let account = await Account.findOne({
@@ -2217,12 +2320,25 @@ router.post("/auth/facebook", async (req, res) => {
 // Get current authenticated user's profile information
 router.get("/auth/me", authenticate, async (req, res) => {
   try {
-    const account = await Account.findById(req.user._id).select("-passwordHash -adminPinHash").lean();
+    // Exclude all sensitive internal fields (L1 / M1)
+    const account = await Account.findById(req.user._id)
+      .select("-passwordHash -adminPinHash -resetPasswordToken -resetPasswordExpires -failedLoginAttempts -tokenVersion -lockoutUntil -lockedUntil -googleOAuth -pendingUpdate -oneTimePasswordSetAt");
     if (!account) return fail(res, 404, "Account not found.");
-    res.json(account);
+    res.json(account.toJSON ? account.toJSON() : account);
   } catch (error) {
     console.error("Fetch current profile error:", error);
     res.status(500).json({ error: "Failed to fetch profile information." });
+  }
+});
+
+// POST /api/auth/logout — revoke the server-side session (M1)
+router.post("/auth/logout", authenticate, async (req, res) => {
+  try {
+    await Account.updateOne({ _id: req.user._id }, { $inc: { tokenVersion: 1 } });
+    res.json({ ok: true, message: "Logged out successfully." });
+  } catch (error) {
+    console.error("Logout error:", error);
+    res.status(500).json({ error: "Logout failed." });
   }
 });
 
@@ -2248,11 +2364,13 @@ router.post("/auth/change-password", authenticate, async (req, res) => {
 
     const match = await bcrypt.compare(currentPassword, account.passwordHash);
     if (!match) {
-      return fail(res, 401, "Current password is incorrect.");
+      return fail(res, 400, "Current password is incorrect.");
     }
 
     account.passwordHash = await bcrypt.hash(newPassword, 10);
     account.mustChangePassword = false;
+    // M1: Bump tokenVersion so all other sessions are revoked.
+    account.tokenVersion = (typeof account.tokenVersion === "number" ? account.tokenVersion : 0) + 1;
     await account.save();
 
     await logAudit({
@@ -2265,7 +2383,8 @@ router.post("/auth/change-password", authenticate, async (req, res) => {
       req,
     });
 
-    return res.json({ ok: true, message: "Password updated successfully." });
+    // Return a fresh token so the current session continues uninterrupted.
+    return res.json({ ok: true, message: "Password updated successfully.", token: generateUserToken(account) });
   } catch (error) {
     console.error("Change password error:", error);
     return res.status(500).json({ error: "Failed to update password." });
@@ -2279,7 +2398,11 @@ router.patch("/auth/profile", authenticate, async (req, res) => {
     if (!account) return fail(res, 404, "Account not found.");
 
     if (req.body.fullName) account.fullName = clean(req.body.fullName);
-    if (req.body.phone !== undefined) account.phone = clean(req.body.phone);
+    if (req.body.phone !== undefined) {
+      const phoneCheck = require("../utils/phone").validatePhone(req.body.phone);
+      if (!phoneCheck.ok) return fail(res, 400, phoneCheck.error);
+      account.phone = phoneCheck.value;
+    }
     if (req.body.address !== undefined) account.address = clean(req.body.address);
     if (req.body.city !== undefined) account.city = clean(req.body.city);
 

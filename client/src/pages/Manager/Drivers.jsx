@@ -5,6 +5,7 @@ import { api, getCachedApiData } from "../../services/api";
 import ManagerSidebar from "../../components/ManagerSidebar";
 import ManagerSearchBar from "../../components/ManagerSearchBar";
 import ManagerTopbar from "../../components/ManagerTopbar";
+import { validatePhone, sanitizePhoneInput, PHONE_PLACEHOLDER, PHONE_MAX_LENGTH } from "../../utils/phone";
 import "../../styles/admin-kimpc.css";
 
 // Initial drivers list modeled for KIMPC
@@ -13,7 +14,7 @@ const INITIAL_DRIVERS = [
     id: "d1",
     name: "John Adams",
     email: "john.adams@example.com",
-    phone: "111-222-3333",
+    phone: "09171230001",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=150&q=80",
     address: "742 Evergreen Terrace",
@@ -31,7 +32,7 @@ const INITIAL_DRIVERS = [
     id: "d2",
     name: "Emily Brown",
     email: "emily.brown@example.com",
-    phone: "222-333-4444",
+    phone: "09171230002",
     status: "Sick Leave",
     avatar: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=150&q=80",
     address: "512 Pinecrest Blvd",
@@ -47,7 +48,7 @@ const INITIAL_DRIVERS = [
     id: "d3",
     name: "Michael Clark",
     email: "michael.clark@example.com",
-    phone: "333-444-5555",
+    phone: "09171230003",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=150&q=80",
     address: "88 Market St, Suite 4B",
@@ -64,7 +65,7 @@ const INITIAL_DRIVERS = [
     id: "d4",
     name: "Sarah Davis",
     email: "sarah.davis@example.com",
-    phone: "444-555-6666",
+    phone: "09171230004",
     status: "Half-Day Leave",
     avatar: "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=150&q=80",
     address: "204 Oak Ridge Way",
@@ -80,7 +81,7 @@ const INITIAL_DRIVERS = [
     id: "d5",
     name: "James Evans",
     email: "james.evans@example.com",
-    phone: "555-666-7777",
+    phone: "09171230005",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=crop&w=150&q=80",
     address: "310 Meadow Lane",
@@ -96,7 +97,7 @@ const INITIAL_DRIVERS = [
     id: "d6",
     name: "Laura Fisher",
     email: "laura.fisher@example.com",
-    phone: "666-777-8888",
+    phone: "09171230006",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80",
     address: "95 Westwood Blvd",
@@ -112,7 +113,7 @@ const INITIAL_DRIVERS = [
     id: "d7",
     name: "Robert Gray",
     email: "robert.gray@example.com",
-    phone: "777-888-9999",
+    phone: "09171230007",
     status: "Sick Leave",
     avatar: "https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=150&q=80",
     address: "109 Lakeview Court",
@@ -128,7 +129,7 @@ const INITIAL_DRIVERS = [
     id: "d8",
     name: "Jessica Harris",
     email: "jessica.harris@example.com",
-    phone: "888-999-0000",
+    phone: "09171230008",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=150&q=80",
     address: "420 Maple Drive",
@@ -144,7 +145,7 @@ const INITIAL_DRIVERS = [
     id: "d9",
     name: "Daniel Jackson", // DEFAULT SELECTED IN SCREENSHOT
     email: "daniel.jackson@example.com",
-    phone: "999-000-1111",
+    phone: "09171230009",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=150&q=80",
     address: "123 Elm Street",
@@ -163,7 +164,7 @@ const INITIAL_DRIVERS = [
     id: "d10",
     name: "Olivia King",
     email: "olivia.king@example.com",
-    phone: "000-111-2222",
+    phone: "09171230010",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=150&q=80",
     address: "67 Beacon Street",
@@ -179,7 +180,7 @@ const INITIAL_DRIVERS = [
     id: "d11",
     name: "David Lee",
     email: "david.lee@example.com",
-    phone: "111-222-3334",
+    phone: "09171230011",
     status: "Half-Day Leave",
     avatar: "https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?auto=format&fit=crop&w=150&q=80",
     address: "802 Highland Ave",
@@ -603,6 +604,7 @@ export default function Drivers() {
   const [editingDriver, setEditingDriver] = useState(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const avatarInputRef = useRef(null);
+  const [phoneError, setPhoneError] = useState("");
   const [driverForm, setDriverForm] = useState({
     name: "",
     email: "",
@@ -691,6 +693,21 @@ export default function Drivers() {
       return;
     }
 
+    // Validate PH mobile number (required on create; on edit only when it was changed,
+    // so legacy records with old-format numbers can still be edited).
+    const rawPhone = driverForm.phone.trim();
+    const phoneUnchanged = Boolean(editingDriver) && rawPhone === String(editingDriver.phone || "").trim();
+    let phoneToSave = rawPhone;
+    if (!phoneUnchanged) {
+      const phoneCheck = validatePhone(rawPhone, { required: true });
+      if (!phoneCheck.ok) {
+        setPhoneError(phoneCheck.error);
+        return;
+      }
+      phoneToSave = phoneCheck.value;
+    }
+    setPhoneError("");
+
     if (editingDriver) {
       const targetId = editingDriver._id || editingDriver.id;
       try {
@@ -699,7 +716,7 @@ export default function Drivers() {
           body: {
             name: driverForm.name.trim(),
             email: driverForm.email.trim(),
-            phone: driverForm.phone.trim(),
+            phone: phoneToSave,
             status: driverForm.status,
             address: driverForm.address.trim(),
             avatar: driverForm.avatar.trim() || editingDriver.avatar || "",
@@ -730,7 +747,7 @@ export default function Drivers() {
       const newD = {
         name: driverForm.name.trim(),
         email: driverForm.email.trim(),
-        phone: driverForm.phone.trim() || "555-000-1234",
+        phone: phoneToSave,
         status: driverForm.status,
         avatar: driverForm.avatar.trim() || "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80",
         address: driverForm.address.trim() || "Kalilangan, Bukidnon",
@@ -854,6 +871,7 @@ export default function Drivers() {
                 address: "Kalilangan, Bukidnon",
                 avatar: "",
               });
+              setPhoneError("");
               setShowAddModal(true);
             }}
           >
@@ -1032,6 +1050,7 @@ export default function Drivers() {
                         address: selectedDriver.address || "Kalilangan, Bukidnon",
                         avatar: selectedDriver.avatar || "",
                       });
+                      setPhoneError("");
                       setShowAddModal(true);
                     }}
                   >
@@ -1413,12 +1432,22 @@ export default function Drivers() {
                     Phone Number
                   </label>
                   <input
-                    type="text"
-                    placeholder="999-000-1111"
+                    type="tel"
+                    inputMode="tel"
+                    required
+                    maxLength={PHONE_MAX_LENGTH}
+                    placeholder={PHONE_PLACEHOLDER}
                     value={driverForm.phone}
-                    onChange={(e) => setDriverForm({ ...driverForm, phone: e.target.value })}
-                    style={{ width: "100%", padding: "9px 12px", border: "1px solid #cbd5e1", borderRadius: "8px", fontSize: "0.86rem" }}
+                    onChange={(e) => {
+                      setDriverForm({ ...driverForm, phone: sanitizePhoneInput(e.target.value) });
+                      if (phoneError) setPhoneError("");
+                    }}
+                    aria-invalid={Boolean(phoneError)}
+                    style={{ width: "100%", padding: "9px 12px", border: `1px solid ${phoneError ? "#dc2626" : "#cbd5e1"}`, borderRadius: "8px", fontSize: "0.86rem" }}
                   />
+                  {phoneError && (
+                    <div style={{ marginTop: "4px", fontSize: "0.75rem", color: "#dc2626" }}>{phoneError}</div>
+                  )}
                 </div>
               </div>
 

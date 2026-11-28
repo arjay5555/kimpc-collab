@@ -1,9 +1,11 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
-import { api } from "../../services/api";
+import { api, replaceAuthToken } from "../../services/api";
 import MemberTopbar from "../../components/MemberTopbar";
 import FarmLocationPicker from "../../components/FarmLocationPicker";
+import { validatePhone, sanitizePhoneInput, PHONE_MAX_LENGTH } from "../../utils/phone";
+import { ADDRESS_RULES, validateAddressField } from "../../utils/address";
 import { setPushEnabled, getPushStatus, isPushSupported } from "../../services/oneSignal";
 
 const initialPreferences = {
@@ -28,6 +30,11 @@ export default function Settings() {
     avatar: "",
     cooperativeId: "",
   });
+  const [fieldErrors, setFieldErrors] = useState({});
+  const updateProfileField = (field, value) => {
+    setProfile((prev) => ({ ...prev, [field]: value }));
+    if (fieldErrors[field]) setFieldErrors((prev) => ({ ...prev, [field]: "" }));
+  };
   const [passwords, setPasswords] = useState({ currentPassword: "", newPassword: "", confirmPassword: "" });
   const [language, setLanguage] = useState(localStorage.getItem("member-language") || "en");
   const [timezone, setTimezone] = useState(localStorage.getItem("member-timezone") || "Asia/Manila");
@@ -176,11 +183,30 @@ export default function Settings() {
   // Save Personal Information
   const saveProfile = async (event) => {
     event.preventDefault();
-    setIsSavingProfile(true);
     setFeedback("");
     setError("");
+
+    // Client-side validation for phone and address fields (mirrors server rules)
+    const nextErrors = {};
+    const cleaned = { ...profile };
+    const phoneCheck = validatePhone(profile.phone);
+    if (phoneCheck.ok) cleaned.phone = phoneCheck.value;
+    else nextErrors.phone = phoneCheck.error;
+    for (const field of ["address", "city", "region"]) {
+      const check = validateAddressField(field, profile[field]);
+      if (check.ok) cleaned[field] = check.value;
+      else nextErrors[field] = check.error;
+    }
+    setFieldErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) {
+      setError(Object.values(nextErrors)[0]);
+      return;
+    }
+
+    setIsSavingProfile(true);
     try {
-      const response = await api("/member/profile", { method: "PATCH", body: profile });
+      setProfile(cleaned);
+      const response = await api("/member/profile", { method: "PATCH", body: cleaned });
       if (!response.ok) {
         setError(response.data?.error || "Could not update your profile.");
         setIsSavingProfile(false);
@@ -318,6 +344,7 @@ export default function Settings() {
         setIsSavingPassword(false);
         return;
       }
+      if (response.data?.token) replaceAuthToken(response.data.token);
       setPasswords({ currentPassword: "", newPassword: "", confirmPassword: "" });
       setFeedback("Password updated successfully.");
     } catch {
@@ -780,20 +807,26 @@ export default function Settings() {
               </label>
               <input
                 type="tel"
+                inputMode="tel"
+                maxLength={PHONE_MAX_LENGTH}
                 value={profile.phone}
-                onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
-                placeholder="e.g. 0917 123 4567"
+                onChange={(e) => updateProfileField("phone", sanitizePhoneInput(e.target.value))}
+                placeholder="e.g. 09171234567"
+                aria-invalid={Boolean(fieldErrors.phone)}
                 style={{
                   width: "100%",
                   padding: "10px 14px",
                   borderRadius: "9px",
-                  border: "1px solid #cbd5e1",
+                  border: `1px solid ${fieldErrors.phone ? "#dc2626" : "#cbd5e1"}`,
                   fontSize: "0.88rem",
                   background: "#ffffff",
                   color: "#0f172a",
                   boxSizing: "border-box",
                 }}
               />
+              {fieldErrors.phone && (
+                <div style={{ marginTop: "4px", fontSize: "0.75rem", color: "#dc2626" }}>{fieldErrors.phone}</div>
+              )}
             </div>
 
             {/* Street / Purok Address */}
@@ -803,20 +836,25 @@ export default function Settings() {
               </label>
               <input
                 type="text"
+                maxLength={ADDRESS_RULES.address.max}
                 value={profile.address}
-                onChange={(e) => setProfile({ ...profile, address: e.target.value })}
+                onChange={(e) => updateProfileField("address", e.target.value)}
                 placeholder="e.g. Purok 4, Barangay Poblacion"
+                aria-invalid={Boolean(fieldErrors.address)}
                 style={{
                   width: "100%",
                   padding: "10px 14px",
                   borderRadius: "9px",
-                  border: "1px solid #cbd5e1",
+                  border: `1px solid ${fieldErrors.address ? "#dc2626" : "#cbd5e1"}`,
                   fontSize: "0.88rem",
                   background: "#ffffff",
                   color: "#0f172a",
                   boxSizing: "border-box",
                 }}
               />
+              {fieldErrors.address && (
+                <div style={{ marginTop: "4px", fontSize: "0.75rem", color: "#dc2626" }}>{fieldErrors.address}</div>
+              )}
             </div>
 
             {/* Municipality / City */}
@@ -826,20 +864,25 @@ export default function Settings() {
               </label>
               <input
                 type="text"
+                maxLength={ADDRESS_RULES.city.max}
                 value={profile.city}
-                onChange={(e) => setProfile({ ...profile, city: e.target.value })}
+                onChange={(e) => updateProfileField("city", e.target.value)}
                 placeholder="e.g. Kalilangan"
+                aria-invalid={Boolean(fieldErrors.city)}
                 style={{
                   width: "100%",
                   padding: "10px 14px",
                   borderRadius: "9px",
-                  border: "1px solid #cbd5e1",
+                  border: `1px solid ${fieldErrors.city ? "#dc2626" : "#cbd5e1"}`,
                   fontSize: "0.88rem",
                   background: "#ffffff",
                   color: "#0f172a",
                   boxSizing: "border-box",
                 }}
               />
+              {fieldErrors.city && (
+                <div style={{ marginTop: "4px", fontSize: "0.75rem", color: "#dc2626" }}>{fieldErrors.city}</div>
+              )}
             </div>
 
             {/* Province / Region */}
@@ -849,20 +892,25 @@ export default function Settings() {
               </label>
               <input
                 type="text"
+                maxLength={ADDRESS_RULES.region.max}
                 value={profile.region}
-                onChange={(e) => setProfile({ ...profile, region: e.target.value })}
+                onChange={(e) => updateProfileField("region", e.target.value)}
                 placeholder="e.g. Bukidnon, Region X"
+                aria-invalid={Boolean(fieldErrors.region)}
                 style={{
                   width: "100%",
                   padding: "10px 14px",
                   borderRadius: "9px",
-                  border: "1px solid #cbd5e1",
+                  border: `1px solid ${fieldErrors.region ? "#dc2626" : "#cbd5e1"}`,
                   fontSize: "0.88rem",
                   background: "#ffffff",
                   color: "#0f172a",
                   boxSizing: "border-box",
                 }}
               />
+              {fieldErrors.region && (
+                <div style={{ marginTop: "4px", fontSize: "0.75rem", color: "#dc2626" }}>{fieldErrors.region}</div>
+              )}
             </div>
           </div>
 
@@ -971,7 +1019,7 @@ export default function Settings() {
             </button>
           </div>
           <FarmLocationPicker
-            height={230}
+            height="clamp(320px, 50vh, 420px)"
             value={{
               location: preferences.defaultFarmLocation,
               coordinates: preferences.defaultFarmCoordinates,

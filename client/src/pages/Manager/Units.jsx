@@ -1002,11 +1002,14 @@ export default function Units() {
     if (!unitForm.name.trim()) errs.name = "Required";
     if (!unitForm.pricingUnit) errs.pricingUnit = "Required";
 
-    const rate = Number(unitForm.memberRate);
-    if (unitForm.memberRate === "" || isNaN(rate) || rate < 0) errs.memberRate = "Required";
+    const rawRate = String(unitForm.memberRate ?? "").trim();
+    const rate = Number(rawRate);
+    if (rawRate === "") errs.memberRate = "Required";
+    else if (!Number.isFinite(rate) || rate <= 0) errs.memberRate = "Price must be greater than 0";
 
-    if (unitForm.nonmemberRate !== "" && (isNaN(Number(unitForm.nonmemberRate)) || Number(unitForm.nonmemberRate) < 0)) {
-      errs.nonmemberRate = "Invalid rate";
+    const rawNonmember = String(unitForm.nonmemberRate ?? "").trim();
+    if (rawNonmember !== "" && (!Number.isFinite(Number(rawNonmember)) || Number(rawNonmember) <= 0)) {
+      errs.nonmemberRate = "Price must be greater than 0";
     }
 
     if (
@@ -1956,7 +1959,7 @@ export default function Units() {
                           </label>
                           <input
                             type="number"
-                            min="0"
+                            min="1"
                             step="1"
                             placeholder="2800"
                             value={unitForm.memberRate}
@@ -1970,7 +1973,7 @@ export default function Units() {
                           <label className="wz-unit-label">Non-Member (₱)</label>
                           <input
                             type="number"
-                            min="0"
+                            min="1"
                             step="1"
                             placeholder="Optional"
                             value={unitForm.nonmemberRate}

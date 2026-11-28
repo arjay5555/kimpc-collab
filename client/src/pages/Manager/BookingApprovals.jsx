@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api, getCachedApiData } from "../../services/api";
 import { computePaymentSummary } from "../../utils/paymentSummary";
@@ -8,6 +8,8 @@ import ManagerSearchBar from "../../components/ManagerSearchBar";
 import ManagerTopbar from "../../components/ManagerTopbar";
 import FarmLocationPicker from "../../components/FarmLocationPicker";
 import GcashOcrBadge from "../../components/GcashOcrBadge";
+import useBodyScrollLock from "../../hooks/useBodyScrollLock";
+import "../../styles/booking-approvals-fixes.css";
 import "../../styles/admin-kimpc.css";
 
 const CURRENT_MOCK_YEAR = new Date().getFullYear();
@@ -188,6 +190,11 @@ export default function BookingApprovals() {
   const [modalStatus, setModalStatus] = useState("");
   const [modalRejectionReason, setModalRejectionReason] = useState("");
   const [modalVoidReason, setModalVoidReason] = useState("");
+  // BUG-031: explicit manager override for approving despite failed GCash verification
+  const [modalPaymentOverride, setModalPaymentOverride] = useState(false);
+  const [modalPaymentOverrideReason, setModalPaymentOverrideReason] = useState("");
+  const [modalSaveError, setModalSaveError] = useState("");
+  const [modalSaving, setModalSaving] = useState(false);
   const [modalStartDate, setModalStartDate] = useState("2028-08-01");
   const [modalEndDate, setModalEndDate] = useState("2028-08-05");
   const [mountNow] = useState(() => new Date());
@@ -403,23 +410,37 @@ export default function BookingApprovals() {
       updatedFields.paymentAmount = `₱${totalAmount.toLocaleString()}`;
     }
 
-    // Save in local overrides
-    setStatusOverrides((prev) => ({
-      ...prev,
-      [currentId]: targetStatus,
-      ...(currentRawId ? { [currentRawId]: targetStatus } : {}),
-    }));
+    const needsOverride =
+      targetStatus === "Approved" &&
+      viewingBooking.status !== "Approved" &&
+      viewingPaymentRisk.flags.length > 0;
+    if (needsOverride && !(modalPaymentOverride && modalPaymentOverrideReason.trim().length >= 5)) {
+      setModalSaveError(
+        "Approval blocked: payment verification failed. Tick \"I have manually verified this payment\" and enter a reason to override."
+      );
+      return;
+    }
 
-    setBookingOverrides((prev) => ({
-      ...prev,
-      [currentId]: { ...(prev[currentId] || {}), ...updatedFields },
-      ...(currentRawId ? { [currentRawId]: { ...(prev[currentRawId] || {}), ...updatedFields } } : {}),
-    }));
+    const applyLocalOverrides = () => {
+      setStatusOverrides((prev) => ({
+        ...prev,
+        [currentId]: targetStatus,
+        ...(currentRawId ? { [currentRawId]: targetStatus } : {}),
+      }));
+      setBookingOverrides((prev) => ({
+        ...prev,
+        [currentId]: { ...(prev[currentId] || {}), ...updatedFields },
+        ...(currentRawId ? { [currentRawId]: { ...(prev[currentRawId] || {}), ...updatedFields } } : {}),
+      }));
+    };
 
     if (currentRawId) {
+      setModalSaveError("");
+      setModalSaving(true);
       setFeedback({ message: `Updating booking ${currentId} to ${targetStatus}...`, isError: false });
+      let res;
       try {
-        const res = await api(`/applications/${currentRawId}`, {
+        res = await api(`/applications/${currentRawId}`, {
           method: "PATCH",
           body: {
             status: targetStatus === "Voided" ? "Cancelled" : targetStatus,
@@ -428,18 +449,46 @@ export default function BookingApprovals() {
             startDate: updatedFields.startDateISO,
             endDate: updatedFields.endDateISO,
             isVoid: targetStatus === "Voided",
+            ...(needsOverride
+              ? {
+                  paymentVerificationOverride: true,
+                  paymentVerificationOverrideReason: modalPaymentOverrideReason.trim(),
+                }
+              : {}),
           },
         });
-        if (!res.ok) {
-          setFeedback({ message: res.data?.error || `Failed to update status.`, isError: true });
-        } else {
-          setFeedback({ message: `Booking ${currentId} updated to ${targetStatus}!`, isError: false });
-          fetchData();
-        }
       } catch (err) {
-        setFeedback({ message: `Booking ${currentId} updated locally to ${targetStatus}!`, isError: false });
+        res = { ok: false, data: { error: err?.message || "Network error while updating booking." } };
       }
+      setModalSaving(false);
+      if (!res.ok) {
+        // Keep the modal open so the manager can see why (e.g. server-side payment verification block)
+        const message = res.data?.error || `Failed to update status.`;
+        const serverRisk = res.data?.code === "PAYMENT_VERIFICATION_REQUIRED" ? res.data?.paymentRisk : null;
+        if (serverRisk) {
+          // Server recomputed flags (e.g. a newer duplicate) — sync them so the override controls appear
+          setViewingBooking((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  gcashOcr: {
+                    ...(prev.gcashOcr || {}),
+                    isDuplicateReference: Boolean(serverRisk.isDuplicateReference),
+                    amountMatchesExpected: serverRisk.amountMismatch ? false : prev.gcashOcr?.amountMatchesExpected ?? null,
+                  },
+                }
+              : prev
+          );
+        }
+        setModalSaveError(message);
+        setFeedback({ message, isError: true });
+        return;
+      }
+      applyLocalOverrides();
+      setFeedback({ message: `Booking ${currentId} updated to ${targetStatus}!`, isError: false });
+      fetchData();
     } else {
+      applyLocalOverrides();
       setFeedback({ message: `Booking ${currentId} updated to ${targetStatus}!`, isError: false });
     }
 
@@ -464,6 +513,45 @@ export default function BookingApprovals() {
     const rate = viewingBooking?.dailyRate || 2800;
     return `₱${(rescheduleDays * rate).toLocaleString()}`;
   }, [rescheduleDays, viewingBooking]);
+
+  // Reset per-booking override/save state whenever a different booking is opened or the modal closes
+  useEffect(() => {
+    setModalPaymentOverride(false);
+    setModalPaymentOverrideReason("");
+    setModalSaveError("");
+    setModalSaving(false);
+  }, [viewingBooking?.rawId, viewingBooking?.id]);
+
+  // BUG-031: GCash receipt verification state for the booking being viewed
+  const viewingPaymentRisk = useMemo(() => {
+    const ocr = viewingBooking?.gcashOcr;
+    const hasScan = Boolean(ocr && (ocr.referenceNumber || ocr.amount != null || ocr.rawText));
+    if (!hasScan) return { hasScan: false, flags: [], isDuplicateReference: false, amountMismatch: false };
+    const expected = Number(viewingBooking?.totalAmountNum);
+    const detected = ocr.amount != null && Number.isFinite(Number(ocr.amount)) ? Number(ocr.amount) : null;
+    const amountMismatch =
+      detected !== null && Number.isFinite(expected) && expected > 0
+        ? Math.abs(detected - expected) >= 1
+        : ocr.amountMatchesExpected === false;
+    const isDuplicateReference = Boolean(ocr.isDuplicateReference);
+    const flags = [];
+    if (isDuplicateReference) flags.push(`Duplicate reference number ${ocr.referenceNumber || ""} is already used by another booking`.trim());
+    if (amountMismatch) {
+      flags.push(
+        detected !== null && Number.isFinite(expected) && expected > 0
+          ? `Receipt amount ₱${detected.toLocaleString()} differs from amount payable ₱${expected.toLocaleString()}`
+          : "Receipt amount differs from amount payable"
+      );
+    }
+    return { hasScan, flags, isDuplicateReference, amountMismatch, detected, expected };
+  }, [viewingBooking]);
+
+  const isApprovalTransition =
+    modalStatus === "Approved" && viewingBooking && viewingBooking.status !== "Approved";
+  const approvalNeedsOverride = Boolean(isApprovalTransition && viewingPaymentRisk.flags.length > 0);
+  const approvalOverrideValid =
+    modalPaymentOverride && modalPaymentOverrideReason.trim().length >= 5;
+  const isSaveBlocked = modalSaving || (approvalNeedsOverride && !approvalOverrideValid);
 
   // Dynamic confirmation label and style based on selected status
   const getConfirmationButtonDetails = () => {
@@ -539,6 +627,9 @@ export default function BookingApprovals() {
   const [addDateError, setAddDateError] = useState("");
   const [addFormError, setAddFormError] = useState("");
   const [addSubmitting, setAddSubmitting] = useState(false);
+
+  // BUG-027: lock background scroll while any booking modal is open
+  useBodyScrollLock(Boolean(showAddModal || viewingBooking || previewGcashImage));
 
   // Fetch live applications, machinery units, and registered member accounts from backend
   const fetchData = async () => {
@@ -979,6 +1070,29 @@ export default function BookingApprovals() {
   useEffect(() => {
     setCurrentPage(1);
   }, [searchQuery, filterType, filterStatus, sortBy, isHistoryView, historyScope]);
+
+  // Deep links from topbar notifications: ?status=Pending and/or ?booking=<id>
+  const location = useLocation();
+  const handledDeepLinkRef = useRef("");
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const statusParam = params.get("status");
+    const bookingParam = params.get("booking");
+    if ((!statusParam && !bookingParam) || handledDeepLinkRef.current === location.search) return;
+    if (statusParam) {
+      setIsHistoryView(false);
+      setFilterStatus(statusParam);
+    }
+    if (bookingParam) {
+      const match = mergedBookings.find(
+        (b) => String(b.rawId) === bookingParam || String(b.id) === bookingParam
+      );
+      if (!match) return; // wait until bookings load
+      handleOpenViewModal(match);
+    }
+    handledDeepLinkRef.current = location.search;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.search, mergedBookings]);
 
   // ================= Dynamic KPI Counts directly derived from Machinery Bookings =================
   // 1. Pending Bookings: Pending manager confirmation/review
@@ -1906,8 +2020,9 @@ export default function BookingApprovals() {
 
         {/* ================= Bookings Toolbar & Action Bar (Outside Table Card, matching Units & Drivers) ================= */}
         <div className="wz-units-toolbar" style={{ marginBottom: "14px" }}>
-          <div className="wz-units-left-filters">
+          <div className="wz-units-left-filters wz-bookings-left-filters">
             <ManagerSearchBar
+              className="wz-bookings-search"
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
               placeholder={
@@ -3178,8 +3293,9 @@ export default function BookingApprovals() {
                   <span
                     className={`wz-status-pill wz-status-${viewingBooking.status.toLowerCase().replace(/\s+/g, "-")}`}
                     style={{ fontSize: "0.74rem" }}
+                    title="Booking status"
                   >
-                    {viewingBooking.status}
+                    Booking: {viewingBooking.status}
                   </span>
                   <span
                     className={
@@ -3190,8 +3306,9 @@ export default function BookingApprovals() {
                         : "wz-payment-badge-pending"
                     }
                     style={{ fontSize: "0.72rem", padding: "3px 8px" }}
+                    title="Payment status"
                   >
-                    {viewingBooking.paymentStatus}
+                    Payment: {viewingBooking.paymentStatus}
                   </span>
                 </div>
                 <div style={{ fontSize: "0.78rem", color: "var(--wz-text-muted, #64748b)", marginTop: "3px" }}>
@@ -3530,6 +3647,52 @@ export default function BookingApprovals() {
                     </div>
                   </div>
 
+                  {/* BUG-020: Compact payment snapshot next to the status decision controls */}
+                  <div className="wz-decision-payment-strip">
+                    <div>
+                      <span className="wz-clean-kv-label">Payment Status</span>
+                      <span className="wz-clean-kv-value">{viewingBooking.paymentStatus || "Unpaid"}</span>
+                    </div>
+                    <div>
+                      <span className="wz-clean-kv-label">Amount Due</span>
+                      <span className="wz-clean-kv-value">₱{Number(viewingBooking.totalAmountNum || 0).toLocaleString()}</span>
+                    </div>
+                    <div>
+                      <span className="wz-clean-kv-label">Paid</span>
+                      <span className="wz-clean-kv-value" style={{ color: "#059669" }}>₱{Number(viewingBooking.paidAmountNum || 0).toLocaleString()}</span>
+                    </div>
+                    <div>
+                      <span className="wz-clean-kv-label">Balance</span>
+                      <span className="wz-clean-kv-value" style={{ color: Number(viewingBooking.balanceAmountNum || 0) > 0 ? "#b45309" : "#059669" }}>
+                        ₱{Number(viewingBooking.balanceAmountNum || 0).toLocaleString()}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="wz-clean-kv-label">Receipt Check ({viewingBooking.paymentMethod || "Cash"})</span>
+                      {viewingBooking.proofOfPayment || viewingBooking.gcashProof ? (
+                        viewingPaymentRisk.hasScan ? (
+                          viewingPaymentRisk.flags.length > 0 ? (
+                            <span className="wz-clean-kv-value wz-verify-bad">
+                              {[
+                                viewingPaymentRisk.isDuplicateReference ? "Duplicate ref." : null,
+                                viewingPaymentRisk.amountMismatch ? "Amount mismatch" : null,
+                              ].filter(Boolean).join(" · ")}
+                            </span>
+                          ) : (
+                            <span className="wz-clean-kv-value wz-verify-ok">OCR verified</span>
+                          )
+                        ) : (
+                          <span className="wz-clean-kv-value wz-verify-pending">Not scanned</span>
+                        )
+                      ) : (
+                        <span className="wz-clean-kv-value wz-verify-pending">No receipt attached</span>
+                      )}
+                      <button type="button" className="wz-decision-link" onClick={() => setViewModalTab("payment")}>
+                        View payment details
+                      </button>
+                    </div>
+                  </div>
+
                   {/* Clean Status Switcher Toolbar */}
                   <div className="wz-clean-card" style={{ background: "#f8fafc", padding: "14px 16px" }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
@@ -3668,6 +3831,42 @@ export default function BookingApprovals() {
                           onChange={(e) => setModalVoidReason(e.target.value)}
                           rows={2}
                         />
+                      </div>
+                    )}
+
+                    {/* BUG-031: Approval gate when GCash receipt verification failed */}
+                    {approvalNeedsOverride && (
+                      <div className="wz-modal-subpanel wz-payment-override-panel" role="alert">
+                        <div className="wz-subpanel-title" style={{ color: "#991b1b" }}>
+                          Approval blocked: payment verification failed
+                        </div>
+                        <ul className="wz-payment-override-flags">
+                          {viewingPaymentRisk.flags.map((f) => (
+                            <li key={f}>{f}</li>
+                          ))}
+                        </ul>
+                        <label className="wz-payment-override-check">
+                          <input
+                            type="checkbox"
+                            checked={modalPaymentOverride}
+                            onChange={(e) => setModalPaymentOverride(e.target.checked)}
+                          />
+                          <span>I have manually verified this payment</span>
+                        </label>
+                        {modalPaymentOverride && (
+                          <textarea
+                            className="wz-modal-textarea"
+                            placeholder="Required: explain how the payment was verified (e.g. confirmed full amount received in the KIMPC GCash app)"
+                            value={modalPaymentOverrideReason}
+                            onChange={(e) => setModalPaymentOverrideReason(e.target.value)}
+                            rows={2}
+                          />
+                        )}
+                        {modalPaymentOverride && modalPaymentOverrideReason.trim().length < 5 && (
+                          <div style={{ fontSize: "0.74rem", color: "#b45309" }}>
+                            Enter an override reason (at least 5 characters). It is recorded in the booking timeline and audit log.
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -3884,6 +4083,12 @@ export default function BookingApprovals() {
               )}
             </div>
 
+            {modalSaveError && (
+              <div className="wz-modal-save-error" role="alert">
+                {modalSaveError}
+              </div>
+            )}
+
             {/* Modal Footer: Save and Close */}
             <div className="wz-booking-modal-footer" style={{ justifyContent: "flex-end" }}>
               <div className="wz-modal-footer-actions">
@@ -3902,7 +4107,13 @@ export default function BookingApprovals() {
                     backgroundColor: getConfirmationButtonDetails().bg,
                   }}
                   onClick={handleSaveModalStatus}
-                  title={`${getConfirmationButtonDetails().label} for booking ${viewingBooking?.id || ""}`}
+                  disabled={isSaveBlocked}
+                  aria-disabled={isSaveBlocked}
+                  title={
+                    approvalNeedsOverride && !approvalOverrideValid
+                      ? "Payment verification failed: confirm manual verification and enter a reason to approve"
+                      : `${getConfirmationButtonDetails().label} for booking ${viewingBooking?.id || ""}`
+                  }
                 >
                   {modalStatus === "Approved" && (
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">

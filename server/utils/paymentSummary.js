@@ -348,8 +348,35 @@ function findLinkedRefundsForPayment(existing, paymentEntry) {
   });
 }
 
+/**
+ * Dated cash movements for bookings (active payments positive, refunds negative), consistent with
+ * computePaymentSummary. Used for period revenue figures (manager dashboard metrics).
+ */
+function listCashMovements(apps) {
+  const out = [];
+  (Array.isArray(apps) ? apps : []).forEach((app) => {
+    const history = Array.isArray(app?.paymentHistory) ? app.paymentHistory : [];
+    if (history.length > 0) {
+      history.forEach((entry) => {
+        if (entry?.isVoided) return;
+        const amount = Math.max(0, round2(entry?.amount));
+        if (amount > 0) out.push({ date: entry.dateTime || entry.recordedAt || app.createdAt || "", amount });
+      });
+    } else if (hasConfirmedLegacyPayment(app)) {
+      const amount = computePaymentSummary(app).grossPaid;
+      if (amount > 0) out.push({ date: app.paymentDateTime || app.createdAt || "", amount });
+    }
+    (Array.isArray(app?.refunds) ? app.refunds : []).forEach((r) => {
+      const amount = Math.max(0, round2(r?.amount));
+      if (amount > 0) out.push({ date: r.refundDate || r.recordedAt || "", amount: -amount });
+    });
+  });
+  return out;
+}
+
 module.exports = {
   round2,
+  listCashMovements,
   hasConfirmedLegacyPayment,
   computePaymentSummary,
   getPersistedPaymentStatus,

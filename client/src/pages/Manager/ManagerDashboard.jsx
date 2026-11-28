@@ -105,6 +105,12 @@ export default function ManagerDashboard() {
   const [equipmentRequestsError, setEquipmentRequestsError] = useState("");
   const [processingRequestId, setProcessingRequestId] = useState("");
   const [approvalConfirmationRequest, setApprovalConfirmationRequest] = useState(null);
+  const [machineryUnits, setMachineryUnits] = useState([]);
+  const [selectedMachineryType, setSelectedMachineryType] = useState("");
+  const [selectedAvailabilityDate, setSelectedAvailabilityDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [availabilityLoading, setAvailabilityLoading] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState("");
+  const [availabilityResult, setAvailabilityResult] = useState(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -157,6 +163,42 @@ export default function ManagerDashboard() {
     return () => {
       isMounted = false;
       window.clearInterval(refreshTimer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const loadMachineryUnits = async () => {
+      try {
+        const response = await api("/machinery-units");
+        if (!isMounted) return;
+        if (!response.ok) {
+          setAvailabilityError(response.data?.error || "Could not load machinery units.");
+          return;
+        }
+
+        const units = Array.isArray(response.data)
+          ? response.data
+          : Array.isArray(response.data?.data)
+            ? response.data.data
+            : null;
+        if (!units) {
+          setAvailabilityError("Machinery unit data is unavailable.");
+          return;
+        }
+
+        setMachineryUnits(units);
+        setAvailabilityError("");
+      } catch (error) {
+        console.error("Could not load machinery units:", error);
+        if (isMounted) setAvailabilityError("Could not load machinery units. Please try again.");
+      }
+    };
+
+    loadMachineryUnits();
+    return () => {
+      isMounted = false;
     };
   }, []);
 
@@ -256,6 +298,65 @@ export default function ManagerDashboard() {
       setEquipmentRequestsError(`Could not ${status.toLowerCase()} this request. Please try again.`);
     } finally {
       setProcessingRequestId("");
+    }
+  };
+
+  const checkMachineryAvailability = async () => {
+    if (!selectedAvailabilityDate) {
+      setAvailabilityError("Select a date to check machinery availability.");
+      return;
+    }
+
+    setAvailabilityLoading(true);
+    setAvailabilityError("");
+    setAvailabilityResult(null);
+    try {
+      const query = new URLSearchParams({
+        startDate: selectedAvailabilityDate,
+        endDate: selectedAvailabilityDate,
+      });
+      const response = await api(`/machinery-availability?${query.toString()}`, { skipCache: true });
+      if (!response.ok) {
+        setAvailabilityError(response.data?.error || "Could not check machinery availability.");
+        return;
+      }
+
+      const bookings = response.data?.bookedUnits;
+      const maintenance = response.data?.maintenanceUnits;
+      const unavailableConditions = response.data?.unavailableConditionUnits;
+      if (!Array.isArray(bookings) || !Array.isArray(maintenance) || !Array.isArray(unavailableConditions)) {
+        setAvailabilityError("Machinery availability data is incomplete.");
+        return;
+      }
+
+      const blockedUnitIds = new Set(
+        [...bookings, ...maintenance, ...unavailableConditions]
+          .map((item) => String(item.unitId || "").trim())
+          .filter(Boolean)
+      );
+      const normalize = (value) => String(value || "").trim().toLowerCase();
+      const availableUnits = machineryUnits.filter((unit) => {
+        if (selectedMachineryType && unit.category !== selectedMachineryType) return false;
+        if (unit.unitId && blockedUnitIds.has(String(unit.unitId).trim())) return false;
+
+        const blockedWithoutUnit = [...bookings, ...maintenance].some((item) => {
+          if (item.unitId) return false;
+          const equipment = normalize(item.equipment);
+          return equipment && [unit.name, unit.category].some((value) => normalize(value) === equipment);
+        });
+        return !blockedWithoutUnit;
+      });
+
+      setAvailabilityResult({
+        date: selectedAvailabilityDate,
+        category: selectedMachineryType || "All machinery",
+        units: availableUnits,
+      });
+    } catch (error) {
+      console.error("Could not check machinery availability:", error);
+      setAvailabilityError("Could not check machinery availability. Please try again.");
+    } finally {
+      setAvailabilityLoading(false);
     }
   };
 
@@ -765,6 +866,56 @@ export default function ManagerDashboard() {
             </div>
           </div>
         </div>
+
+        <section className="wz-card" aria-labelledby="machinery-availability-title" style={{ marginBottom: "20px" }}>
+          <div className="wz-card-header">
+            <h2 className="wz-card-title" id="machinery-availability-title">Machinery Availability</h2>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "end", gap: "12px" }}>
+            <label style={{ display: "grid", gap: "6px", color: "var(--wz-text-muted, #64748b)", fontSize: "0.8rem" }}>
+              Machinery type
+              <select
+                value={selectedMachineryType}
+                onChange={(event) => setSelectedMachineryType(event.target.value)}
+                style={{ minWidth: "200px", padding: "9px 12px", border: "1px solid var(--wz-border, #e2e8f0)", borderRadius: "8px" }}
+              >
+                <option value="">All machinery types</option>
+                {[...new Set(machineryUnits.map((unit) => unit.category).filter(Boolean))]
+                  .sort()
+                  .map((category) => <option key={category} value={category}>{category}</option>)}
+              </select>
+            </label>
+            <label style={{ display: "grid", gap: "6px", color: "var(--wz-text-muted, #64748b)", fontSize: "0.8rem" }}>
+              Date
+              <input
+                type="date"
+                value={selectedAvailabilityDate}
+                min={new Date().toISOString().slice(0, 10)}
+                onChange={(event) => setSelectedAvailabilityDate(event.target.value)}
+                style={{ padding: "8px 12px", border: "1px solid var(--wz-border, #e2e8f0)", borderRadius: "8px" }}
+              />
+            </label>
+            <button type="button" className="wz-btn-check" onClick={checkMachineryAvailability} disabled={availabilityLoading}>
+              {availabilityLoading ? "Checking..." : "Check availability"}
+            </button>
+          </div>
+          {availabilityError && <p role="alert" style={{ color: "#b91c1c", fontSize: "0.82rem", marginBottom: 0 }}>{availabilityError}</p>}
+          {availabilityResult && (
+            <div role="status" style={{ marginTop: "14px", color: "var(--wz-text-main, #0f172a)", fontSize: "0.84rem" }}>
+              <strong>{availabilityResult.units.length} {availabilityResult.category} unit{availabilityResult.units.length === 1 ? "" : "s"}</strong>
+              {" "}available on {availabilityResult.date}.
+              {availabilityResult.units.length > 0 && (
+                <ul style={{ margin: "6px 0 0", paddingLeft: "20px" }}>
+                  {availabilityResult.units.slice(0, 5).map((unit) => (
+                    <li key={unit.unitId || unit._id || unit.name}>
+                      {unit.unitId || "Unit"}{unit.name ? ` (${unit.name})` : ""}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </section>
 
         <section className="wz-card wz-machinery-types-section">
           <div className="wz-card-header">

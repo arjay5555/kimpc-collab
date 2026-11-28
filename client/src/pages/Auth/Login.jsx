@@ -25,11 +25,10 @@ export default function Login() {
 
   // Sign up form states
   const [regFullName, setRegFullName] = useState("");
-  const [regCoopId, setRegCoopId] = useState("");
   const [regEmail, setRegEmail] = useState("");
   const [regPassword, setRegPassword] = useState("");
   const [regConfirmPassword, setRegConfirmPassword] = useState("");
-  const [regTerms, setRegTerms] = useState(true);
+  const [regTerms, setRegTerms] = useState(false);
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [showRegConfirmPassword, setShowRegConfirmPassword] = useState(false);
   const [signupFeedback, setSignupFeedback] = useState({ message: "", isError: false });
@@ -54,7 +53,13 @@ export default function Login() {
   const [facebookAppId, setFacebookAppId] = useState("4031349940338782");
   const [recaptchaEnabled, setRecaptchaEnabled] = useState(true);
   const [recaptchaSiteKey, setRecaptchaSiteKey] = useState("");
+  const [configLoaded, setConfigLoaded] = useState(false);
+  // reCAPTCHA v2 widget state. The token comes from the widget's own callback so it always
+  // belongs to the widget currently on screen (never a stale widget from a previous mount).
+  const [recaptchaToken, setRecaptchaToken] = useState("");
+  const [recaptchaStatus, setRecaptchaStatus] = useState("loading"); // loading | ready | error
   const recaptchaWidgetRef = useRef(null);
+  const recaptchaContainerRef = useRef(null);
 
   // Set body class for background image styling
   useEffect(() => {
@@ -83,51 +88,142 @@ export default function Login() {
   }, [location.hash]);
 
   useEffect(() => {
-    api("/config").then(({ ok, data }) => {
+    let cancelled = false;
+    // Always fetch fresh public config (never a cached copy, e.g. one inherited by a new window).
+    api("/config", { skipCache: true }).then(({ ok, data }) => {
+      if (cancelled) return;
       if (ok && data) {
         setGoogleEnabled(data.googleLoginEnabled !== false);
         setFacebookEnabled(data.facebookLoginEnabled !== false);
         setRecaptchaEnabled(data.recaptchaEnabled !== false);
-        if (data.recaptchaSiteKey) setRecaptchaSiteKey(data.recaptchaSiteKey);
+        setRecaptchaSiteKey(String(data.recaptchaSiteKey || "").trim());
         if (data.googleClientId) setGoogleClientId(data.googleClientId.trim());
         if (data.facebookAppId) setFacebookAppId(data.facebookAppId.trim());
       }
+      setConfigLoaded(true);
     });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // Dynamically render reCAPTCHA v2 widget
-  useEffect(() => {
-    if (mode !== "login" || !recaptchaEnabled || !recaptchaSiteKey) return;
+  const resetRecaptcha = () => {
+    setRecaptchaToken("");
+    const widgetId = recaptchaWidgetRef.current;
+    if (widgetId !== null && window.grecaptcha && typeof window.grecaptcha.reset === "function") {
+      try {
+        window.grecaptcha.reset(widgetId);
+      } catch {
+        // Widget no longer exists; it will be re-rendered on next mount
+      }
+    }
+  };
 
-    let timer;
-    const tryRender = () => {
-      const container = document.getElementById("login-recaptcha");
-      if (container && window.grecaptcha && typeof window.grecaptcha.render === "function") {
-        if (!container.hasChildNodes()) {
-          try {
-            recaptchaWidgetRef.current = window.grecaptcha.render("login-recaptcha", {
-              sitekey: recaptchaSiteKey,
-            });
-          } catch {
-            // Already rendered or in progress
-          }
-        }
+  // Load (if needed) and explicitly render the reCAPTCHA v2 widget into the container
+  // that is mounted right now. Re-runs whenever the login view (re)mounts, so a fresh
+  // widget is created after logout, in a second browser window, or after tab switches.
+  useEffect(() => {
+    if (mode !== "login" || !recaptchaEnabled) return undefined;
+    if (!configLoaded) {
+      setRecaptchaStatus("loading");
+      return undefined;
+    }
+    if (!recaptchaSiteKey) {
+      setRecaptchaStatus("error");
+      return undefined;
+    }
+
+    let cancelled = false;
+    let pollTimer = null;
+    const startedAt = Date.now();
+    const LOAD_TIMEOUT_MS = 15000;
+    setRecaptchaStatus("loading");
+    setRecaptchaToken("");
+    recaptchaWidgetRef.current = null;
+
+    // Make sure the reCAPTCHA script is present (it may have been blocked/failed in index.html).
+    const hasScript = Array.from(document.scripts).some((s) => (s.src || "").includes("recaptcha/api.js"));
+    if (!window.grecaptcha && !hasScript) {
+      const script = document.createElement("script");
+      script.src = "https://www.google.com/recaptcha/api.js?render=explicit";
+      script.async = true;
+      script.defer = true;
+      document.head.appendChild(script);
+    }
+
+    const renderWidget = () => {
+      if (cancelled) return;
+      const container = recaptchaContainerRef.current;
+      if (!container || !window.grecaptcha || typeof window.grecaptcha.render !== "function") {
+        scheduleRetry();
+        return;
+      }
+      if (recaptchaWidgetRef.current !== null) return;
+      try {
+        // Render into a fresh child element so a previous (failed/partial) render can never
+        // block this one with "already rendered in this element".
+        container.innerHTML = "";
+        const target = document.createElement("div");
+        container.appendChild(target);
+        recaptchaWidgetRef.current = window.grecaptcha.render(target, {
+          sitekey: recaptchaSiteKey,
+          callback: (token) => {
+            if (!cancelled) setRecaptchaToken(token || "");
+          },
+          "expired-callback": () => {
+            if (!cancelled) setRecaptchaToken("");
+          },
+          "error-callback": () => {
+            if (!cancelled) setRecaptchaToken("");
+          },
+        });
+        setRecaptchaStatus("ready");
+      } catch (err) {
+        console.warn("reCAPTCHA render failed, retrying", err);
+        recaptchaWidgetRef.current = null;
+        scheduleRetry();
       }
     };
 
-    timer = setInterval(tryRender, 200);
-    return () => clearInterval(timer);
-  }, [mode, recaptchaEnabled, recaptchaSiteKey]);
-
-  useEffect(() => {
-    if (mode === "signup" && !regCoopId) {
-      api("/cooperative-id/next").then((res) => {
-        if (res.ok && res.data?.cooperativeId) {
-          setRegCoopId(res.data.cooperativeId);
+    function scheduleRetry() {
+      if (cancelled) return;
+      if (Date.now() - startedAt > LOAD_TIMEOUT_MS) {
+        setRecaptchaStatus("error");
+        return;
+      }
+      pollTimer = setTimeout(() => {
+        if (window.grecaptcha && typeof window.grecaptcha.ready === "function") {
+          window.grecaptcha.ready(renderWidget);
+        } else {
+          renderWidget();
         }
-      }).catch(() => {});
+      }, 200);
     }
-  }, [mode, regCoopId]);
+
+    if (window.grecaptcha && typeof window.grecaptcha.ready === "function") {
+      window.grecaptcha.ready(renderWidget);
+    } else {
+      scheduleRetry();
+    }
+
+    return () => {
+      cancelled = true;
+      if (pollTimer) clearTimeout(pollTimer);
+      recaptchaWidgetRef.current = null;
+      setRecaptchaToken("");
+    };
+  }, [mode, recaptchaEnabled, recaptchaSiteKey, configLoaded]);
+
+  const resetRegisterForm = () => {
+    setRegFullName("");
+    setRegEmail("");
+    setRegPassword("");
+    setRegConfirmPassword("");
+    setRegTerms(false);
+    setShowRegPassword(false);
+    setShowRegConfirmPassword(false);
+    setSignupFeedback({ message: "", isError: false });
+  };
 
   useEffect(() => {
     window.fbAsyncInit = function () {
@@ -251,10 +347,11 @@ export default function Login() {
                 return;
               }
 
+              // C2: send the access token; the server verifies it with Google.
               const { ok, data } = await api("/auth/google", {
                 method: "POST",
                 body: {
-                  email: profile.email,
+                  accessToken: tokenResponse.access_token,
                   fullName: profile.name || profile.given_name || "Google Member",
                 },
               });
@@ -351,20 +448,28 @@ export default function Login() {
       return;
     }
 
-    let recaptchaToken = "";
+    let submittedRecaptchaToken = "";
     if (recaptchaEnabled) {
-      if (typeof window.grecaptcha !== "undefined" && window.grecaptcha.getResponse) {
+      if (recaptchaStatus === "error") {
+        setLoginFeedback({
+          message: "The 'I'm not a robot' verification could not be loaded. Please check your connection and reload the page.",
+          isError: true,
+        });
+        return;
+      }
+      // Only ever read the token of the widget rendered in THIS view.
+      const widgetId = recaptchaWidgetRef.current;
+      let widgetToken = "";
+      if (widgetId !== null && window.grecaptcha && typeof window.grecaptcha.getResponse === "function") {
         try {
-          recaptchaToken =
-            (recaptchaWidgetRef.current !== null
-              ? window.grecaptcha.getResponse(recaptchaWidgetRef.current)
-              : "") || window.grecaptcha.getResponse();
+          widgetToken = window.grecaptcha.getResponse(widgetId) || "";
         } catch {
-          recaptchaToken = window.grecaptcha.getResponse();
+          widgetToken = "";
         }
       }
-      if (!recaptchaToken) {
-        setLoginFeedback({ message: "Please check the 'I\'m not a robot' reCAPTCHA box.", isError: true });
+      submittedRecaptchaToken = widgetToken || recaptchaToken;
+      if (!submittedRecaptchaToken) {
+        setLoginFeedback({ message: "Please check the 'I'm not a robot' reCAPTCHA box.", isError: true });
         return;
       }
     }
@@ -373,22 +478,27 @@ export default function Login() {
     setLoginFeedback({ message: "Signing in...", isError: false });
 
     const trimmedIdentifier = loginIdentifier.trim();
-    const { ok, data } = await login(trimmedIdentifier, loginPassword, recaptchaToken, rememberMe);
+    const { ok, status, data } = await login(trimmedIdentifier, loginPassword, submittedRecaptchaToken, rememberMe);
     setIsLoggingIn(false);
 
+    // A reCAPTCHA token is single-use: always clear it after a submit attempt so the
+    // next attempt requires a fresh verification of the widget on screen.
     if (!ok) {
-      const errMsg = data.error || "Could not sign in.";
+      const errMsg =
+        data?.error ||
+        (status >= 500
+          ? "The server encountered a problem while signing you in. Please try again in a moment."
+          : "Could not sign in. Please check your credentials and try again.");
       const isWaiting = errMsg.toLowerCase().includes("waiting for verification");
       setLoginFeedback({
         message: isWaiting ? "waiting for verification" : errMsg,
         isWaitingVerification: isWaiting,
         isError: true,
       });
-      if (typeof window.grecaptcha !== "undefined" && window.grecaptcha.reset) {
-        window.grecaptcha.reset();
-      }
+      resetRecaptcha();
       return;
     }
+    setRecaptchaToken("");
 
     if (rememberMe) {
       localStorage.setItem("kimpc-remembered-identifier", trimmedIdentifier);
@@ -406,15 +516,12 @@ export default function Login() {
       setSignupFeedback({ message: "Please enter your full name.", isError: true });
       return;
     }
-    if (!regCoopId.trim() || !/^M\d{2}\d{4}$/i.test(regCoopId.trim())) {
-      setSignupFeedback({
-        message: "Cooperative No ID must follow the format M(Year)(Sequence), for example M260001.",
-        isError: true,
-      });
-      return;
-    }
     if (!regEmail.trim()) {
       setSignupFeedback({ message: "Please enter your email address.", isError: true });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(regEmail.trim())) {
+      setSignupFeedback({ message: "Please enter a valid email address.", isError: true });
       return;
     }
     if (regPassword.length < 6) {
@@ -425,13 +532,16 @@ export default function Login() {
       setSignupFeedback({ message: "Passwords do not match.", isError: true });
       return;
     }
+    if (!regTerms) {
+      setSignupFeedback({ message: "Please agree to the terms to create your account.", isError: true });
+      return;
+    }
 
     setIsRegistering(true);
     setSignupFeedback({ message: "Creating your member account...", isError: false });
 
-    const { ok, data } = await register({
+    const { ok, status, data } = await register({
       fullName: regFullName.trim(),
-      cooperativeId: regCoopId.trim(),
       email: regEmail.trim().toLowerCase(),
       password: regPassword,
     });
@@ -439,15 +549,27 @@ export default function Login() {
     setIsRegistering(false);
 
     if (!ok) {
-      setSignupFeedback({ message: data.error || "Could not create account.", isError: true });
+      setSignupFeedback({
+        message:
+          data?.error ||
+          (status >= 500
+            ? "The server encountered a problem while creating your account. Please try again in a moment."
+            : "Could not create account. Please review your details and try again."),
+        isError: true,
+      });
       return;
     }
 
+    const assignedId = data?.cooperativeId || "";
+    // Clear every registration field so switching back to Register shows an empty form.
+    resetRegisterForm();
     setMode("login");
     setLoginIdentifier(localStorage.getItem("kimpc-remembered-identifier") || "");
     setLoginPassword("");
     setLoginFeedback({
-      message: "waiting for verification",
+      message: assignedId
+        ? `Account created. Your Cooperative No. ID is ${assignedId}. Your account is waiting for verification by the cooperative office.`
+        : "Account created. Your account is waiting for verification by the cooperative office.",
       isWaitingVerification: true,
       isError: true,
     });
@@ -502,12 +624,18 @@ export default function Login() {
 
       if (res.ok) {
         setForgotFeedback({
-          message: res.data?.message || "If an eligible account exists for this Cooperative No. ID or email, we’ll send a password reset link to the registered email address.",
+          message:
+            res.data?.message ||
+            "If an account exists for that Cooperative No. ID or email, password reset instructions have been sent to its registered email address.",
           isError: false,
         });
       } else {
         setForgotFeedback({
-          message: res.data?.error || "Could not process request. Please try again.",
+          message:
+            res.data?.error ||
+            (res.status >= 500
+              ? "We couldn't process your request because of a server problem. Please try again in a few minutes."
+              : "We couldn't process your request. Please check what you entered and try again."),
           isError: true,
         });
       }
@@ -682,12 +810,28 @@ export default function Login() {
                   </div>
 
                   {recaptchaEnabled && (
-                    <div className="coop-recaptcha-wrap" key={recaptchaSiteKey || "recaptcha"}>
-                      <div id="login-recaptcha" data-sitekey={recaptchaSiteKey}></div>
+                    <div className="coop-recaptcha-wrap">
+                      <div id="login-recaptcha" ref={recaptchaContainerRef}></div>
+                      {recaptchaStatus === "loading" && (
+                        <p className="form-feedback" role="status" style={{ margin: "4px 0 0" }}>
+                          Loading "I'm not a robot" verification...
+                        </p>
+                      )}
+                      {recaptchaStatus === "error" && (
+                        <p className="form-feedback error" role="alert" style={{ margin: "4px 0 0" }}>
+                          The "I'm not a robot" verification could not be loaded. Please check your connection and reload the page.
+                        </p>
+                      )}
                     </div>
                   )}
 
-                  <button className="btn-coop-harvest" type="submit" disabled={isLoggingIn} id="btn-login-submit">
+                  <button
+                    className="btn-coop-harvest"
+                    type="submit"
+                    disabled={isLoggingIn || (recaptchaEnabled && !recaptchaToken)}
+                    title={recaptchaEnabled && !recaptchaToken ? "Complete the 'I'm not a robot' verification first" : undefined}
+                    id="btn-login-submit"
+                  >
                     <span>{isLoggingIn ? "Logging in..." : "Log In"}</span>
                   </button>
 
@@ -791,20 +935,9 @@ export default function Login() {
                     />
                   </div>
 
-                  <div className="coop-pill-input-wrap">
-                    <input
-                      id="reg-coop-id"
-                      name="cooperativeId"
-                      type="text"
-                      className="coop-pill-input"
-                      placeholder="Cooperative No ID (e.g. M260001)"
-                      value={regCoopId}
-                      onChange={(e) => setRegCoopId(e.target.value)}
-                      pattern="^[Mm]\d{6}$"
-                      title="Format: M followed by 2-digit year and 4-digit sequence, e.g. M260001"
-                      required
-                    />
-                  </div>
+                  <p className="coop-auth-subtext" style={{ margin: "0 0 4px", fontSize: "0.82rem" }}>
+                    Your Cooperative No. ID will be assigned automatically when your account is created.
+                  </p>
 
                   <div className="coop-pill-input-wrap">
                     <input

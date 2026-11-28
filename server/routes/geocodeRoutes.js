@@ -28,7 +28,7 @@ const BUKIDNON_FARM_LOCALITIES = [
  * Graceful fallback: OpenStreetMap Nominatim or Kalilangan local database.
  */
 router.get("/geocode", async (req, res) => {
-  const query = (req.query.query || req.query.address || "").trim();
+  const query = String(Array.isArray(req.query.query) ? req.query.query[0] : req.query.query || req.query.address || "").trim();
   if (!query) {
     return res.status(400).json({ ok: false, error: "Address query is required." });
   }

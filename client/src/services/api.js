@@ -59,6 +59,23 @@ export function getAuthToken() {
   return "";
 }
 
+/**
+ * Replaces the stored session token wherever one currently exists.
+ * Used after a password change: the server revokes old tokens and returns a fresh one.
+ */
+export function replaceAuthToken(newToken) {
+  if (!newToken) return;
+  for (const store of [sessionStorage, localStorage]) {
+    for (const key of ["kimpc-jwt-token", "minders-jwt-token", "token"]) {
+      try {
+        if (store.getItem(key)) store.setItem(key, newToken);
+      } catch {
+        /* storage unavailable */
+      }
+    }
+  }
+}
+
 export function isAuthenticated() {
   const hasFlag =
     sessionStorage.getItem("kimpc-member-auth") === "true" ||
@@ -71,7 +88,11 @@ export function isAuthenticated() {
 }
 
 function notifyIfAuthRejected(path, status, tokenUsed, data) {
-  if (status !== 401 || !tokenUsed) return;
+  // H7: also end the session when the stored token expired (request went out without one).
+  // M18: a 403 for a suspended/archived account ends the session too.
+  const accountDisabled = status === 403 && /suspended|archived/i.test(String(data?.error || ""));
+  const sessionRejected = status === 401 && (tokenUsed || getRawAuthTokens().length > 0);
+  if (!sessionRejected && !accountDisabled) return;
   const normalized = String(path || "").toLowerCase();
   if (
     normalized.startsWith("/login") ||
@@ -336,7 +357,19 @@ export async function api(path, { method = "GET", body, skipCache = false, ttl =
         body: body ? JSON.stringify(body) : undefined,
       });
 
-      const data = await response.json().catch(() => ({}));
+      let data = await response.json().catch(() => null);
+      if (data === null || typeof data !== "object") {
+        // Non-JSON body (e.g. dev proxy error page while the API server is down/restarting,
+        // or an HTML gateway error). Surface a meaningful message instead of an empty object.
+        data = response.ok
+          ? {}
+          : {
+              error:
+                response.status >= 500
+                  ? `The server is unavailable or encountered an error (HTTP ${response.status}). Please try again in a moment.`
+                  : `Request failed (HTTP ${response.status}).`,
+            };
+      }
       notifyIfAuthRejected(path, response.status, token, data);
       const result = { ok: response.ok, status: response.status, data };
 
@@ -367,7 +400,7 @@ export async function api(path, { method = "GET", body, skipCache = false, ttl =
       return {
         ok: false,
         status: 0,
-        data: { error: "Cannot reach the server. Is it running? (npm start)" },
+        data: { error: "Cannot reach the server. Please check your connection and try again." },
       };
     } finally {
       pendingRequests.delete(cacheKey);

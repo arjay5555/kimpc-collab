@@ -1,0 +1,15 @@
+{
+  "name": "kimpc-member-portal-qa",
+  "private": true,
+  "type": "module",
+  "description": "QA suite for the KIMPC Member Portal (unit, API integration, E2E)",
+  "scripts": {
+    "test:unit": "node --test \"unit/**/*.test.mjs\"",
+    "test:api": "node --test --test-concurrency=1 \"api/**/*.test.mjs\"",
+    "test:e2e": "playwright test",
+    "test": "npm run test:unit && npm run test:api && npm run test:e2e"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.52.0"
+  }
+}

@@ -1,0 +1,258 @@
+
+Running 25 tests using 1 worker
+
+  ✓  1 [desktop] › e2e\member-portal.spec.mjs:16:3 › Authentication › login page renders with reCAPTCHA and gated submit (2.7s)
+  ✓  2 [desktop] › e2e\member-portal.spec.mjs:24:3 › Authentication › member logs in and lands on the dashboard (3.3s)
+  ✓  3 [desktop] › e2e\member-portal.spec.mjs:31:3 › Authentication › wrong password shows an error and stays on login (3.7s)
+  ✓  4 [desktop] › e2e\member-portal.spec.mjs:40:3 › Authentication › logout then log back in works (BUG-001 regression) (8.3s)
+  ✓  5 [desktop] › e2e\member-portal.spec.mjs:50:3 › Authentication › unauthenticated visit to /member redirects to login (1.8s)
+  ✓  6 [desktop] › e2e\member-portal.spec.mjs:55:3 › Authentication › member cannot open manager or admin pages (6.8s)
+  ✘  7 [desktop] › e2e\member-portal.spec.mjs:63:3 › Authentication › expired session redirects to login (frontend H1) (22.9s)
+  ✓  8 [desktop] › e2e\member-portal.spec.mjs:82:3 › Registration › register form has no editable Member ID and clears after success (BUG-015/028) (3.9s)
+  ✓  9 [desktop] › e2e\member-portal.spec.mjs:100:3 › Registration › duplicate email shows a clear error (2.8s)
+  ✓  10 [desktop] › e2e\member-portal.spec.mjs:112:3 › Registration › forgot password with unknown email shows friendly message (BUG-029) (2.8s)
+  ✓  11 [desktop] › e2e\member-portal.spec.mjs:121:3 › Member pages › every member page loads without console errors or 5xx API calls (20.9s)
+  ✓  12 [desktop] › e2e\member-portal.spec.mjs:137:3 › Member pages › sidebar links navigate to real pages (no broken links) (7.9s)
+  ✘  13 [desktop] › e2e\member-portal.spec.mjs:151:3 › Member pages › new member dashboard does not invent approvals or fake IDs (frontend M5) (16.7s)
+  ✘  14 [desktop] › e2e\member-portal.spec.mjs:158:3 › Member pages › booking history does not show placeholder bookings (frontend L1) (8.0s)
+  ✓  15 [desktop] › e2e\member-portal.spec.mjs:177:3 › Browse & book › rental over 30 days disables Confirm Booking (BUG-017) (7.3s)
+  ✘  16 [desktop] › e2e\member-portal.spec.mjs:185:3 › Browse & book › hectares field accepts typing 0.5 (frontend M3) (18.0s)
+  ✘  17 [desktop] › e2e\member-portal.spec.mjs:194:3 › Browse & book › quoted price matches the unit's member rate (frontend H3) (16.7s)
+  ✓  18 [desktop] › e2e\member-portal.spec.mjs:204:3 › Browse & book › member books with Cash, sees it in My Bookings, and cancels it (9.5s)
+  ✓  19 [desktop] › e2e\member-portal.spec.mjs:226:3 › Settings & notifications › invalid phone is rejected in Settings (BUG-010/018) (4.4s)
+  ✓  20 [desktop] › e2e\member-portal.spec.mjs:236:3 › Settings & notifications › valid profile save shows success (4.3s)
+  ✓  21 [desktop] › e2e\member-portal.spec.mjs:245:3 › Settings & notifications › notifications page loads and mark-all-read clears the bell badge (frontend M6) (7.2s)
+  ✓  22 [desktop] › e2e\member-portal.spec.mjs:256:3 › Settings & notifications › logout from Settings returns to login and protects pages (5.6s)
+  ✘  23 [desktop] › e2e\member-portal.spec.mjs:266:3 › Settings & notifications › logout in one tab ends the session in another tab (frontend H2) (17.8s)
+  ✓  24 [desktop] › e2e\member-portal.spec.mjs:279:3 › Mobile @mobile › member dashboard has no horizontal overflow and shows bottom nav @mobile (12.0s)
+  ✓  25 [mobile] › e2e\member-portal.spec.mjs:279:3 › Mobile @mobile › member dashboard has no horizontal overflow and shows bottom nav @mobile (14.8s)
+[qa cleanup] {"accounts":2,"applications":1,"notifications":3,"supportMessages":0}
+
+
+  1) [desktop] › e2e\member-portal.spec.mjs:63:3 › Authentication › expired session redirects to login (frontend H1) 
+
+    Error: [31mTimed out 15000ms waiting for [39m[2mexpect([22m[31mlocator[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m
+
+    Locator: locator(':root')
+    Expected pattern: [32m/\/login/[39m
+    Received string:  [31m"http://localhost:5173/member/settings"[39m
+    Call log:
+    [2m  - expect.toHaveURL with timeout 15000ms[22m
+    [2m  - waiting for locator(':root')[22m
+    [2m    18 × locator resolved to <html lang="en" data-theme="light">…</html>[22m
+    [2m       - unexpected value "http://localhost:5173/member/settings"[22m
+
+
+      75 |     await page.waitForURL(/\/member\/settings/);
+      76 |     await page.getByRole("button", { name: /save personal information/i }).click({ timeout: 5000 }).catch(() => {});
+    > 77 |     await expect(page).toHaveURL(/\/login/, { timeout: 15_000 });
+         |                        ^
+      78 |   });
+      79 | });
+      80 |
+        at C:\Users\Coby\kimpc-collab\qa\member-portal\e2e\member-portal.spec.mjs:77:24
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results\member-portal-Authenticati-a1d6e-rects-to-login-frontend-H1--desktop\test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results\member-portal-Authenticati-a1d6e-rects-to-login-frontend-H1--desktop\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results\member-portal-Authenticati-a1d6e-rects-to-login-frontend-H1--desktop\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results\member-portal-Authenticati-a1d6e-rects-to-login-frontend-H1--desktop\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  2) [desktop] › e2e\member-portal.spec.mjs:151:3 › Member pages › new member dashboard does not invent approvals or fake IDs (frontend M5) 
+
+    Error: [31mTimed out 10000ms waiting for [39m[2mexpect([22m[31mlocator[39m[2m).[22mtoHaveCount[2m([22m[32mexpected[39m[2m)[22m
+
+    Locator: getByText(/BK-1042|BK-1045|Ninoy Aquino/)
+    Expected: [32m0[39m
+    Received: [31m1[39m
+    Call log:
+    [2m  - expect.toHaveCount with timeout 10000ms[22m
+    [2m  - waiting for getByText(/BK-1042|BK-1045|Ninoy Aquino/)[22m
+    [2m    14 × locator resolved to 1 element[22m
+    [2m       - unexpected value "1"[22m
+
+
+      153 |     await page.goto("/member");
+      154 |     await page.waitForLoadState("networkidle").catch(() => {});
+    > 155 |     await expect(page.getByText(/BK-1042|BK-1045|Ninoy Aquino/)).toHaveCount(0);
+          |                                                                  ^
+      156 |   });
+      157 |
+      158 |   test("booking history does not show placeholder bookings (frontend L1)", async ({ page }) => {
+        at C:\Users\Coby\kimpc-collab\qa\member-portal\e2e\member-portal.spec.mjs:155:66
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results\member-portal-Member-pages-e3a90-ls-or-fake-IDs-frontend-M5--desktop\test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results\member-portal-Member-pages-e3a90-ls-or-fake-IDs-frontend-M5--desktop\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results\member-portal-Member-pages-e3a90-ls-or-fake-IDs-frontend-M5--desktop\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results\member-portal-Member-pages-e3a90-ls-or-fake-IDs-frontend-M5--desktop\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  3) [desktop] › e2e\member-portal.spec.mjs:158:3 › Member pages › booking history does not show placeholder bookings (frontend L1) 
+
+    Error: fresh QA member should have no completed bookings
+
+    [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m
+
+    Expected: [32m0[39m
+    Received: [31m7[39m
+
+      161 |     await page.waitForLoadState("networkidle").catch(() => {});
+      162 |     const rows = await page.getByText(/completed/i).count();
+    > 163 |     expect(rows, "fresh QA member should have no completed bookings").toBe(0);
+          |                                                                       ^
+      164 |   });
+      165 | });
+      166 |
+        at C:\Users\Coby\kimpc-collab\qa\member-portal\e2e\member-portal.spec.mjs:163:71
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results\member-portal-Member-pages-e8084-older-bookings-frontend-L1--desktop\test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results\member-portal-Member-pages-e8084-older-bookings-frontend-L1--desktop\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results\member-portal-Member-pages-e8084-older-bookings-frontend-L1--desktop\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results\member-portal-Member-pages-e8084-older-bookings-frontend-L1--desktop\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  4) [desktop] › e2e\member-portal.spec.mjs:185:3 › Browse & book › hectares field accepts typing 0.5 (frontend M3) 
+
+    Error: [31mTimed out 10000ms waiting for [39m[2mexpect([22m[31mlocator[39m[2m).[22mtoHaveValue[2m([22m[32mexpected[39m[2m)[22m
+
+    Locator: locator('#booking-hectares')
+    Expected string: [32m"0.5"[39m
+    Received string: [31m"0.[7m1[27m5"[39m
+    Call log:
+    [2m  - expect.toHaveValue with timeout 10000ms[22m
+    [2m  - waiting for locator('#booking-hectares')[22m
+    [2m    14 × locator resolved to <input min="0.1" step="0.1" required="" value="0.15" type="number" placeholder="1.0" id="booking-hectares" class="mb-book-input"/>[22m
+    [2m       - unexpected value "0.15"[22m
+
+
+      189 |     await ha.fill("");
+      190 |     await ha.pressSequentially("0.5");
+    > 191 |     await expect(ha).toHaveValue("0.5");
+          |                      ^
+      192 |   });
+      193 |
+      194 |   test("quoted price matches the unit's member rate (frontend H3)", async ({ page, request }) => {
+        at C:\Users\Coby\kimpc-collab\qa\member-portal\e2e\member-portal.spec.mjs:191:22
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results\member-portal-Browse-book--54bea-pts-typing-0-5-frontend-M3--desktop\test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results\member-portal-Browse-book--54bea-pts-typing-0-5-frontend-M3--desktop\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results\member-portal-Browse-book--54bea-pts-typing-0-5-frontend-M3--desktop\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results\member-portal-Browse-book--54bea-pts-typing-0-5-frontend-M3--desktop\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  5) [desktop] › e2e\member-portal.spec.mjs:194:3 › Browse & book › quoted price matches the unit's member rate (frontend H3) 
+
+    Error: [31mTimed out 10000ms waiting for [39m[2mexpect([22m[31mlocator[39m[2m).[22mtoBeVisible[2m()[22m
+
+    Locator: getByText(/₱\s?200/).first()
+    Expected: visible
+    Received: <element(s) not found>
+    Call log:
+    [2m  - expect.toBeVisible with timeout 10000ms[22m
+    [2m  - waiting for getByText(/₱\s?200/).first()[22m
+
+
+      199 |     await page.goto(`/member/book/${unit.unitId}`);
+      200 |     const rate = Number(unit.memberRate).toLocaleString("en-US");
+    > 201 |     await expect(page.getByText(new RegExp(`₱\\s?${rate.replace(/,/g, ",?")}`)).first()).toBeVisible();
+          |                                                                                          ^
+      202 |   });
+      203 |
+      204 |   test("member books with Cash, sees it in My Bookings, and cancels it", async ({ page, diagnostics }) => {
+        at C:\Users\Coby\kimpc-collab\qa\member-portal\e2e\member-portal.spec.mjs:201:90
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results\member-portal-Browse-book--df983--s-member-rate-frontend-H3--desktop\test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results\member-portal-Browse-book--df983--s-member-rate-frontend-H3--desktop\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results\member-portal-Browse-book--df983--s-member-rate-frontend-H3--desktop\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results\member-portal-Browse-book--df983--s-member-rate-frontend-H3--desktop\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  6) [desktop] › e2e\member-portal.spec.mjs:266:3 › Settings & notifications › logout in one tab ends the session in another tab (frontend H2) 
+
+    Error: [31mTimed out 10000ms waiting for [39m[2mexpect([22m[31mlocator[39m[2m).[22mtoHaveURL[2m([22m[32mexpected[39m[2m)[22m
+
+    Locator: locator(':root')
+    Expected pattern: [32m/\/login/[39m
+    Received string:  [31m"http://localhost:5173/member/settings"[39m
+    Call log:
+    [2m  - expect.toHaveURL with timeout 10000ms[22m
+    [2m  - waiting for locator(':root')[22m
+    [2m    14 × locator resolved to <html lang="en" data-theme="light">…</html>[22m
+    [2m       - unexpected value "http://localhost:5173/member/settings"[22m
+
+
+      272 |     await page.getByRole("button", { name: /^log out$/i }).first().click();
+      273 |     await page.getByRole("button", { name: /yes, log out/i }).click();
+    > 274 |     await expect(second).toHaveURL(/\/login/, { timeout: 10_000 });
+          |                          ^
+      275 |   });
+      276 | });
+      277 |
+        at C:\Users\Coby\kimpc-collab\qa\member-portal\e2e\member-portal.spec.mjs:274:26
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results\member-portal-Settings-not-a6178-in-another-tab-frontend-H2--desktop\test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    attachment #2: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results\member-portal-Settings-not-a6178-in-another-tab-frontend-H2--desktop\test-failed-2.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results\member-portal-Settings-not-a6178-in-another-tab-frontend-H2--desktop\error-context.md
+
+    attachment #4: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results\member-portal-Settings-not-a6178-in-another-tab-frontend-H2--desktop\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results\member-portal-Settings-not-a6178-in-another-tab-frontend-H2--desktop\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  6 failed
+    [desktop] › e2e\member-portal.spec.mjs:63:3 › Authentication › expired session redirects to login (frontend H1) 
+    [desktop] › e2e\member-portal.spec.mjs:151:3 › Member pages › new member dashboard does not invent approvals or fake IDs (frontend M5) 
+    [desktop] › e2e\member-portal.spec.mjs:158:3 › Member pages › booking history does not show placeholder bookings (frontend L1) 
+    [desktop] › e2e\member-portal.spec.mjs:185:3 › Browse & book › hectares field accepts typing 0.5 (frontend M3) 
+    [desktop] › e2e\member-portal.spec.mjs:194:3 › Browse & book › quoted price matches the unit's member rate (frontend H3) 
+    [desktop] › e2e\member-portal.spec.mjs:266:3 › Settings & notifications › logout in one tab ends the session in another tab (frontend H2) 
+  19 passed (4.4m)

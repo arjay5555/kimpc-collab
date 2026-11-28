@@ -10,11 +10,23 @@ const {
 } = require("../models");
 
 /**
- * Format currency in Philippine Pesos
+ * Format a plain amount with thousands separators and 2 decimals (e.g. "47,500.00").
+ */
+function formatAmount(num) {
+  const val = Number(num) || 0;
+  return val.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/**
+ * Format currency in Philippine Pesos for PDF output.
+ * BUG-014: the PDFKit standard fonts (Helvetica / WinAnsi encoding) have no glyph for
+ * U+20B1 "₱", so it rendered as "±". No Unicode TTF ships with the project, so PDFs
+ * use the ISO code "PHP" instead of the symbol.
  */
 function formatPesos(num) {
   const val = Number(num) || 0;
-  return "₱" + val.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const sign = val < 0 ? "-" : "";
+  return `${sign}PHP ${formatAmount(Math.abs(val))}`;
 }
 
 /**
@@ -845,7 +857,7 @@ function generateReportPDF(reportData, stream, options = {}) {
         doc.text(item.client, 178, currentY + 4, { width: 110, ellipsis: true });
         doc.text(item.unit, 290, currentY + 4, { width: 110, ellipsis: true });
         doc.text(item.method, 402, currentY + 4, { width: 60, align: "center" });
-        doc.font("Helvetica-Bold").text(formatPesos(item.amount), 464, currentY + 4, { width: 87, align: "right" });
+        doc.font("Helvetica-Bold").text(formatAmount(item.amount), 464, currentY + 4, { width: 87, align: "right" });
         currentY += 17;
       });
     }
@@ -880,7 +892,7 @@ function generateReportPDF(reportData, stream, options = {}) {
         doc.text(item.client, 178, currentY + 4, { width: 110, ellipsis: true });
         doc.text(item.reason, 290, currentY + 4, { width: 110, ellipsis: true });
         doc.text(item.method, 402, currentY + 4, { width: 60, align: "center" });
-        doc.font("Helvetica-Bold").fillColor("#dc2626").text(formatPesos(item.amount), 464, currentY + 4, { width: 87, align: "right" });
+        doc.font("Helvetica-Bold").fillColor("#dc2626").text(formatAmount(item.amount), 464, currentY + 4, { width: 87, align: "right" });
         currentY += 17;
       });
     }
@@ -913,7 +925,7 @@ function generateReportPDF(reportData, stream, options = {}) {
         doc.font("Helvetica").fontSize(7).fillColor("#334155").text(item.date, 126, currentY + 4, { width: 55 });
         doc.text(item.category, 183, currentY + 4, { width: 155, ellipsis: true });
         doc.text(item.unit, 340, currentY + 4, { width: 120, ellipsis: true });
-        doc.font("Helvetica-Bold").fillColor("#dc2626").text(formatPesos(item.amount), 462, currentY + 4, { width: 89, align: "right" });
+        doc.font("Helvetica-Bold").fillColor("#dc2626").text(formatAmount(item.amount), 462, currentY + 4, { width: 89, align: "right" });
         currentY += 17;
       });
     }
@@ -929,8 +941,8 @@ function generateReportPDF(reportData, stream, options = {}) {
       { label: "Member / Client", x: 121, w: 100 },
       { label: "Machinery Unit", x: 223, w: 105 },
       { label: "Due Date", x: 330, w: 55 },
-      { label: "Total Fee", x: 387, w: 55, align: "right" },
-      { label: "Paid", x: 444, w: 45, align: "right" },
+      { label: "Total (PHP)", x: 387, w: 55, align: "right" },
+      { label: "Paid (PHP)", x: 444, w: 45, align: "right" },
       { label: "Balance (PHP)", x: 491, w: 60, align: "right" },
     ];
     currentY = drawTableHeader(outCols, currentY);
@@ -948,9 +960,9 @@ function generateReportPDF(reportData, stream, options = {}) {
         doc.font("Helvetica").fontSize(7).fillColor("#334155").text(item.client, 121, currentY + 4, { width: 100, ellipsis: true });
         doc.text(item.unit, 223, currentY + 4, { width: 105, ellipsis: true });
         doc.text(item.dueDate, 330, currentY + 4, { width: 55 });
-        doc.text(formatPesos(item.totalFee), 387, currentY + 4, { width: 55, align: "right" });
-        doc.text(formatPesos(item.amountPaid), 444, currentY + 4, { width: 45, align: "right" });
-        doc.font("Helvetica-Bold").fillColor("#dc2626").text(formatPesos(item.balance), 491, currentY + 4, { width: 60, align: "right" });
+        doc.text(formatAmount(item.totalFee), 387, currentY + 4, { width: 55, align: "right" });
+        doc.text(formatAmount(item.amountPaid), 444, currentY + 4, { width: 45, align: "right" });
+        doc.font("Helvetica-Bold").fillColor("#dc2626").text(formatAmount(item.balance), 491, currentY + 4, { width: 60, align: "right" });
         currentY += 17;
       });
     }

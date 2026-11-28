@@ -71,7 +71,8 @@ const accountSchema = new mongoose.Schema(
       channelId: { type: String, default: "", index: true },
       resourceId: { type: String, default: "" },
       channelExpiration: { type: Date, default: null },
-      connectedAt: { type: Date, default: null }
+      connectedAt: { type: Date, default: null },
+      googleEmail: { type: String, default: "" }
     },
     accessToken: { type: String, default: "" },
     refreshToken: { type: String, default: "" },

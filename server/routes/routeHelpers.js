@@ -2,7 +2,7 @@ const jwt = require("jsonwebtoken");
 const Account = require("../models/Account");
 const SystemSetting = require("../models/SystemSetting");
 
-const JWT_SECRET = process.env.JWT_SECRET || "minders-secret-jwt-key-cooperative-2026";
+const { JWT_SECRET, signToken, verifyToken } = require("../config/jwt");
 const ROLES = ["member", "manager", "admin"];
 const PROFILE_FIELDS = ["fullName", "email", "phone", "avatar", "address", "address2", "city", "region", "postalCode", "country"];
 const STATUSES = ["Pending", "Approved", "Checked-Out", "Returned", "Rejected", "Cancelled", "Cancellation Requested"];
@@ -56,7 +56,7 @@ async function requireAdmin(req, res, next) {
       if (authHeader && authHeader.startsWith("Bearer ")) {
         const token = authHeader.split(" ")[1];
         try {
-          const decoded = jwt.verify(token, JWT_SECRET);
+          const decoded = verifyToken(token);
           if (decoded && (decoded.role === "admin" || decoded.id || decoded.email)) {
             adminUser = (await Account.findById(decoded.id)) || (await Account.findOne({ email: decoded.email }));
           }

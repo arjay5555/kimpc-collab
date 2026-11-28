@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useSidebarDrawerBehavior, SidebarDrawerBackdrop, setSidebarDrawerOpen, SIDEBAR_DRAWER_ID } from "./SidebarDrawer";
 import { api } from "../services/api";
 
 export default function ManagerSidebar() {
   const location = useLocation();
   const navigate = useNavigate();
   const currentPath = location.pathname;
+  const drawerOpen = useSidebarDrawerBehavior();
 
   const isFinancialsActive =
     currentPath.startsWith("/manager/financials") ||
@@ -69,7 +71,25 @@ export default function ManagerSidebar() {
   }, []);
 
   return (
-    <aside className="wz-sidebar wz-manager-sidebar">
+    <>
+    <SidebarDrawerBackdrop open={drawerOpen} />
+    <aside
+      id={SIDEBAR_DRAWER_ID}
+      className={`wz-sidebar ${drawerOpen ? "is-open" : ""}`}
+      aria-label="Main navigation"
+      onClick={(e) => { if (e.target.closest("a")) setSidebarDrawerOpen(false); }}
+    >
+      <button
+        type="button"
+        className="wz-sidebar-close"
+        aria-label="Close navigation menu"
+        onClick={() => setSidebarDrawerOpen(false)}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
       {/* Brand Header */}
       <Link to="/manager" className="wz-brand" style={{ display: "flex", alignItems: "center", gap: "8px", textDecoration: "none" }}>
         <img
@@ -78,8 +98,8 @@ export default function ManagerSidebar() {
           style={{ width: "28px", height: "28px", objectFit: "contain", borderRadius: "6px" }}
         />
         <div style={{ display: "flex", flexDirection: "column", lineHeight: 1.1 }}>
-          <span style={{ fontSize: "0.98rem", fontWeight: 800, color: "var(--wz-text-main, #0f172a)", letterSpacing: "0.02em" }}>KIMPC</span>
-          <span style={{ fontSize: "0.62rem", fontWeight: 600, color: "var(--wz-text-muted, #64748b)", textTransform: "uppercase", letterSpacing: "0.04em" }}>Cooperative</span>
+          <span style={{ fontSize: "0.98rem", fontWeight: 800, color: "#0f172a", letterSpacing: "0.02em" }}>KIMPC</span>
+          <span style={{ fontSize: "0.62rem", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.04em" }}>Cooperative</span>
         </div>
       </Link>
 
@@ -287,5 +307,6 @@ export default function ManagerSidebar() {
         </Link>
       </nav>
     </aside>
+    </>
   );
 }

@@ -17,7 +17,15 @@ const { getSystemSetting } = require("../models/SystemSetting");
 const { logAudit } = require("../services/auditLogger");
 
 const router = express.Router();
-const JWT_SECRET = process.env.JWT_SECRET || "minders-secret-jwt-key-cooperative-2026";
+const { verifyToken } = require("../config/jwt");
+
+function findFallbackManager() {
+  return Account.findOne({
+    role: { $in: ["manager", "admin"] },
+    isSuspended: { $ne: true },
+    isArchived: { $ne: true }
+  }).sort({ role: 1, createdAt: 1 });
+}
 
 /**
  * Middleware to resolve the Manager user from Authorization header, ?token query,
@@ -32,46 +40,30 @@ async function resolveManager(req, res, next) {
     token = String(req.query.token).trim();
   }
 
-  // 1. Try resolving via JWT token
-  if (token) {
-    try {
-      const payload = jwt.verify(token, JWT_SECRET);
-      const accId = payload?.id || payload?._id || payload?.userId;
-      if (accId) {
-        const account = await Account.findById(accId);
-        if (account && !account.isSuspended && !account.isArchived && ["manager", "admin"].includes(account.role)) {
-          req.user = account;
-          return next();
-        }
-      }
-    } catch (_) {
-      // Ignore token failure and fall through
-    }
+  if (!token) {
+    return res.status(401).json({ error: "Authentication required. Sign in as a manager to continue." });
   }
 
-  // 2. Try resolving via email header or query
-  const email = (req.headers["x-admin-email"] || req.query.email || "").toString().trim().toLowerCase();
-  if (email) {
-    const account = await Account.findOne({ email, isSuspended: { $ne: true }, isArchived: { $ne: true } });
-    if (account && ["manager", "admin"].includes(account.role)) {
-      req.user = account;
-      return next();
+  try {
+    const payload = verifyToken(token);
+    const accId = payload?.id || payload?._id || payload?.userId;
+    if (!accId) return res.status(401).json({ error: "Invalid authentication token." });
+    const account = await Account.findById(accId);
+    if (!account || account.isSuspended || account.isArchived || !["manager", "admin"].includes(account.role)) {
+      return res.status(403).json({ error: "Manager access required." });
     }
-  }
-
-  // 3. Fallback: Lookup primary active manager or admin in the cooperative
-  const managerAccount = await Account.findOne({
-    role: { $in: ["manager", "admin"] },
-    isSuspended: { $ne: true },
-    isArchived: { $ne: true }
-  }).sort({ role: 1, createdAt: 1 });
-
-  if (managerAccount) {
-    req.user = managerAccount;
+    // Honour tokenVersion (password changes revoke old sessions)
+    if (typeof payload.tokenVersion === "number" && typeof account.tokenVersion === "number" && payload.tokenVersion !== account.tokenVersion) {
+      return res.status(401).json({ error: "Your session has expired. Please sign in again." });
+    }
+    req.user = account;
     return next();
+  } catch (error) {
+    if (error.name === "JsonWebTokenError" || error.name === "TokenExpiredError") {
+      return res.status(401).json({ error: "Invalid or expired authentication token." });
+    }
+    return next(error);
   }
-
-  return res.status(401).json({ error: "Manager account not found or unavailable." });
 }
 
 /**
@@ -102,7 +94,7 @@ router.get("/connect", async (req, res) => {
 
     if (token) {
       try {
-        const payload = jwt.verify(token, JWT_SECRET);
+        const payload = verifyToken(token);
         const accId = payload?.id || payload?._id || payload?.userId;
         if (accId) {
           managerId = String(accId);
@@ -126,7 +118,8 @@ router.get("/connect", async (req, res) => {
     }
 
     if (!managerId) {
-      const defaultManager = await Account.findOne({ role: "manager" });
+      // Same fallback as resolveManager() so /status reads the account the tokens were saved to
+      const defaultManager = await findFallbackManager();
       if (defaultManager) {
         managerId = String(defaultManager._id);
         managerEmail = defaultManager.email || "";
@@ -207,7 +200,7 @@ router.get("/callback", async (req, res) => {
 
   try {
     if (!managerId) {
-      const fallbackManager = await Account.findOne({ role: "manager" });
+      const fallbackManager = await findFallbackManager();
       if (fallbackManager) managerId = String(fallbackManager._id);
     }
 

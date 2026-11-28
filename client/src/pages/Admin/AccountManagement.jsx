@@ -3,6 +3,7 @@ import { useAuth } from "../../context/AuthContext";
 import { api, getCachedApiData } from "../../services/api";
 import AdminSidebar from "../../components/AdminSidebar";
 import AdminTopbar from "../../components/AdminTopbar";
+import { validatePhone, sanitizePhoneInput, PHONE_MAX_LENGTH } from "../../utils/phone";
 import "../../styles/admin-kimpc.css";
 
 export default function AccountManagement() {
@@ -259,6 +260,15 @@ export default function AccountManagement() {
       return;
     }
 
+    const phoneCheck = validatePhone(addModal.phone);
+    if (!phoneCheck.ok) {
+      setAddModal((prev) => ({
+        ...prev,
+        feedback: { message: phoneCheck.error, isError: true },
+      }));
+      return;
+    }
+
     if (addModal.role === "admin" && addModal.adminPin && !/^\d{6}$/.test(addModal.adminPin.trim())) {
       setAddModal((prev) => ({
         ...prev,
@@ -272,7 +282,7 @@ export default function AccountManagement() {
     const payload = {
       fullName,
       email,
-      phone: addModal.phone.trim(),
+      phone: phoneCheck.value,
       role: addModal.role,
       password: addModal.password,
       cooperativeId: addModal.cooperativeId.trim() || undefined,
@@ -1150,9 +1160,11 @@ export default function AccountManagement() {
                   <input
                     type="tel"
                     className="wz-form-input"
-                    placeholder="e.g. 0917-123-4567"
+                    inputMode="tel"
+                    maxLength={PHONE_MAX_LENGTH}
+                    placeholder="e.g. 09171234567"
                     value={addModal.phone}
-                    onChange={(e) => setAddModal({ ...addModal, phone: e.target.value })}
+                    onChange={(e) => setAddModal({ ...addModal, phone: sanitizePhoneInput(e.target.value) })}
                   />
                 </div>
 

@@ -1,0 +1,111 @@
+/* ===== Booking Approvals QA fixes (BUG-020, BUG-022, BUG-027, BUG-031) ===== */
+
+/* BUG-022: let the bookings search grow so the placeholder is not truncated */
+.wz-bookings-left-filters {
+  flex: 1 1 420px;
+  min-width: 0;
+}
+
+.wz-unified-search-box.wz-bookings-search {
+  flex: 1 1 380px;
+  min-width: min(100%, 360px);
+  max-width: 620px;
+}
+
+@media (max-width: 640px) {
+  .wz-bookings-left-filters {
+    flex-basis: 100%;
+  }
+  .wz-unified-search-box.wz-bookings-search {
+    min-width: 0;
+    max-width: none;
+  }
+}
+
+/* BUG-027: modal overlays keep their own scroll and never chain to the page */
+.wz-addbook-overlay,
+.wz-booking-modal-overlay {
+  overscroll-behavior: contain;
+}
+
+/* BUG-020: compact payment snapshot beside the status controls */
+.wz-decision-payment-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px 14px;
+  padding: 12px 16px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.wz-decision-payment-strip > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wz-decision-payment-strip .wz-verify-ok {
+  color: #15803d;
+}
+
+.wz-decision-payment-strip .wz-verify-bad {
+  color: #b91c1c;
+}
+
+.wz-decision-payment-strip .wz-verify-pending {
+  color: #64748b;
+}
+
+.wz-decision-link {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  margin-top: 2px;
+  color: #0284c7;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* BUG-031: approval override gate */
+.wz-payment-override-panel {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+}
+
+.wz-payment-override-flags {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 0.8rem;
+  color: #991b1b;
+}
+
+.wz-payment-override-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #0f172a;
+  cursor: pointer;
+  margin-bottom: 6px;
+}
+
+.wz-modal-save-error {
+  margin: 0 24px 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.wz-modal-btn-save:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

@@ -103,6 +103,16 @@ async function uploadImage(imageInput, options = {}) {
       fs.mkdirSync(uploadsDir, { recursive: true });
     }
 
+    // H3: Validate MIME type and magic bytes; never store attacker-chosen extensions.
+    const ALLOWED_MIME = { jpeg: "jpg", jpg: "jpg", png: "png", webp: "webp", gif: "gif" };
+    const MAGIC = {
+      jpg:  [0xFF, 0xD8, 0xFF],
+      png:  [0x89, 0x50, 0x4E, 0x47],
+      webp: [0x52, 0x49, 0x46, 0x46],  // RIFF
+      gif:  [0x47, 0x49, 0x46],
+    };
+    const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
+
     let buffer;
     let ext = "jpg";
 
@@ -111,14 +121,33 @@ async function uploadImage(imageInput, options = {}) {
     } else if (typeof imageInput === "string") {
       const match = imageInput.match(/^data:image\/([a-zA-Z0-9+]+);base64,(.+)$/);
       if (match) {
-        ext = match[1] === "jpeg" ? "jpg" : match[1];
+        const mimeSubtype = match[1].toLowerCase();
+        if (!ALLOWED_MIME[mimeSubtype]) {
+          throw Object.assign(new Error(`Image type "${mimeSubtype}" is not allowed. Use JPEG, PNG, WebP or GIF.`), { status: 400 });
+        }
+        ext = ALLOWED_MIME[mimeSubtype];
         buffer = Buffer.from(match[2], "base64");
       } else {
         buffer = Buffer.from(imageInput, "base64");
       }
     }
 
-    const safeFilename = `${folder.replace(/[^a-zA-Z0-9]/g, "-")}-${Date.now()}-${Math.floor(Math.random() * 10000)}.${ext}`;
+    if (!buffer || buffer.length === 0) throw Object.assign(new Error("Empty image data."), { status: 400 });
+    if (buffer.length > MAX_BYTES) throw Object.assign(new Error("Image exceeds the 5 MB size limit."), { status: 400 });
+
+    // Verify magic bytes against the declared extension
+    const magic = MAGIC[ext] || MAGIC.jpg;
+    const matchesMagic = magic.every((b, i) => buffer[i] === b);
+    // WebP additionally requires bytes 8-11 to be "WEBP"
+    const isWebp = ext === "webp" && buffer.slice(8, 12).toString("ascii") === "WEBP";
+    if (!matchesMagic || (ext === "webp" && !isWebp)) {
+      throw Object.assign(new Error("Image file content does not match its declared type."), { status: 400 });
+    }
+
+    // Sanitize folder name to a known allowlist
+    const ALLOWED_FOLDERS = ["kimpc", "avatars", "gcash", "machinery", "uploads", "receipts", "photos"];
+    const safeFolder = ALLOWED_FOLDERS.includes(String(folder).toLowerCase()) ? String(folder).toLowerCase() : "uploads";
+    const safeFilename = `${safeFolder}-${Date.now()}-${Math.floor(Math.random() * 10000)}.${ext}`;
     const targetPath = path.join(uploadsDir, safeFilename);
     fs.writeFileSync(targetPath, buffer);
 
@@ -129,6 +158,7 @@ async function uploadImage(imageInput, options = {}) {
     };
   } catch (localErr) {
     console.error("Local upload fallback failed:", localErr);
+    if (localErr.status) throw localErr; // propagate 400s
     throw new Error("Failed to save image to both Cloudinary and local storage.");
   }
 }

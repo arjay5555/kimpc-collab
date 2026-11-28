@@ -90,6 +90,31 @@ const handlePosBooking = async (req, res) => {
       );
     }
 
+    // BUG-003: a payment reference number may only be recorded once across all bookings
+    const posReference = clean(req.body.referenceNumber);
+    if (isPaidNow && posReference) {
+      const escapedRef = posReference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const duplicateRef = await Application.findOne(
+        {
+          paymentHistory: {
+            $elemMatch: { referenceNumber: new RegExp("^\\s*" + escapedRef + "\\s*$", "i"), isVoided: { $ne: true } },
+          },
+        },
+        { displayId: 1 }
+      ).lean();
+      if (duplicateRef) {
+        const ownerLabel = duplicateRef.displayId || `APP-${String(duplicateRef._id).slice(-6).toUpperCase()}`;
+        return fail(
+          res,
+          409,
+          `Reference number "${posReference}" has already been recorded for booking ${ownerLabel}. Duplicate payments are not allowed.`
+        );
+      }
+    }
+    if (isPaidNow && paymentMethod.toLowerCase() !== "cash" && !posReference) {
+      return fail(res, 400, `A ${paymentMethod} reference number is required to record this payment.`);
+    }
+
     const rentalFee = rentalType === "hour" ? (rate * rentalHours) : (rate * rentalDays);
     const totalPaid = isPaidNow ? rentalFee : 0;
     const txId = isPaidNow ? `TX-${Date.now().toString().slice(-6)}` : "";

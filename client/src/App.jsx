@@ -4,6 +4,7 @@ import { useAuth } from "./context/AuthContext";
 import { getDashboardForRole } from "./services/api";
 import ProtectedRoute from "./components/ProtectedRoute";
 import MemberLayout from "./components/MemberLayout";
+import ModalScrollLockWatcher from "./components/ModalScrollLockWatcher";
 
 // Auth
 import Login from "./pages/Auth/Login";
@@ -49,6 +50,8 @@ function RootRedirect() {
 
 export default function App() {
   return (
+    <>
+    <ModalScrollLockWatcher />
     <Routes>
       <Route path="/" element={<RootRedirect />} />
       <Route path="/login" element={<Login />} />
@@ -380,5 +383,6 @@ export default function App() {
       {/* Catch-all */}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </>
   );
 }
