@@ -105,6 +105,7 @@ export default function AdminSystemSettings() {
   const page = systemSettingsPages.find(({ id }) => id === section);
   if (!page) return <Navigate replace to={systemSettingsBase + "/organization"} />;
   if (page.id === "branding" || page.id === "website") return <Navigate replace to={systemSettingsBase + "/organization"} />;
+  if (page.id === "notifications" || page.id === "security") return <Navigate replace to="/admin/integrations" />;
   const isContent = page.id === "organization";
 
   return (

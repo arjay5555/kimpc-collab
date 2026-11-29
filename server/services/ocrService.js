@@ -23,7 +23,7 @@ function parseGcashText(rawText, { expectedAmount = null } = {}) {
   // 1. Reference Number extraction (handles GCash "Ref No. 1234 567 890123", "Reference No: ...")
   let referenceNumber = "";
   const labeledRefMatch =
-    text.match(/Ref(?:erence)?\.?\s*(?:No\.?|ID|#)?\s*[:-]?\s*([0-9][0-9\s-]{6,22}[0-9])/i) ||
+    text.match(/Ref(?:erence)?\.?\s*(?:No\.?|ID|#)?\s*[:-]?\s*([0-9][0-9 	-]{6,22}[0-9])/i) ||
     text.match(/(?:Trace|Transaction)\s*(?:No\.?|ID)?\s*[:-]?\s*([A-Za-z0-9][A-Za-z0-9\s-]{6,22}[A-Za-z0-9])/i);
 
   if (labeledRefMatch && labeledRefMatch[1]) {
@@ -39,9 +39,9 @@ function parseGcashText(rawText, { expectedAmount = null } = {}) {
   // 2. Amount extraction (look for PHP / ₱ / Amount lines first, fallback to currency-formatted decimals)
   let amount = null;
   const amountPatterns = [
-    /(?:Total\s+Amount\s+Sent|Amount\s+Due|Amount|Sent|Paid)\s*[:-]?\s*(?:PHP|Php|₱|P)?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/i,
-    /(?:PHP|Php|₱)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2}))/,
-    /P\s*([0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{2})/,
+    /(?:Total\s+Amount\s+Sent|Amount\s+Due|Amount|Sent|Paid)\s*[:-]?\s*(?:PHP|Php|₱|P)?\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/i,
+    /(?:PHP|Php|₱)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2}))/,
+    /P\s*([0-9]+(?:,[0-9]{3})*\.[0-9]{2})/,
   ];
 
   for (const re of amountPatterns) {
@@ -58,7 +58,7 @@ function parseGcashText(rawText, { expectedAmount = null } = {}) {
 
   // Fallback: look for lines containing decimals like 2,500.00 or 2500.00
   if (amount === null) {
-    const decMatches = text.match(/\b([0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{2}|[0-9]{3,6}\.[0-9]{2})\b/g) || [];
+    const decMatches = text.match(/\b([0-9]+(?:,[0-9]{3})*\.[0-9]{2}|[0-9]{3,6}\.[0-9]{2})\b/g) || [];
     for (const token of decMatches) {
       const candidate = parseAmountValue(token);
       if (candidate !== null && candidate < 1000000) {
@@ -95,6 +95,7 @@ function parseGcashText(rawText, { expectedAmount = null } = {}) {
       : null;
 
   return {
+    isGcashReceipt: /\bG\s*Cash\b/i.test(text) && /\b(?:successful|sent|paid|ref(?:erence)?\b)/i.test(text),
     referenceNumber,
     amount,
     dateTime,
@@ -128,14 +129,14 @@ async function callOcrSpace(apiKey, { imageDataUrl, imageUrl }, engine = "2") {
   return { ok: res.ok, status: res.status, data };
 }
 
-async function checkDuplicateReference(referenceNumber, excludeApplicationId = null) {
-  const cleanRef = String(referenceNumber || "").trim();
+async function checkDuplicateReference(referenceNumber, excludeApplicationId = null, includeInactive = false) {
+  const cleanRef = String(referenceNumber || "").replace(/[\s-]/g, "");
   if (!cleanRef || cleanRef.length < 6) return false;
 
   const query = {
-    isVoidedBooking: { $ne: true },
-    status: { $nin: ["Cancelled", "Declined", "Voided"] },
+    ...(!includeInactive && { isVoidedBooking: { $ne: true }, status: { $nin: ["Cancelled", "Declined", "Voided"] } }),
     $or: [
+      { verifiedGcashReference: cleanRef },
       { paymentReference: cleanRef },
       { "gcashOcr.referenceNumber": cleanRef },
       {
@@ -232,7 +233,7 @@ async function scanGcashReceipt({ imageDataUrl, imageUrl, expectedAmount = null,
   const extracted = parseGcashText(parsedText, { expectedAmount });
   let isDuplicateReference = false;
   try {
-    isDuplicateReference = await checkDuplicateReference(extracted.referenceNumber, excludeApplicationId);
+    isDuplicateReference = await checkDuplicateReference(extracted.referenceNumber, excludeApplicationId, true);
   } catch {
     isDuplicateReference = false;
   }

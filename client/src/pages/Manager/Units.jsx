@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import ManagerHistoryButton from "../../components/ManagerHistoryButton";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import AdminTablePagination from "../../components/AdminTablePagination";
 import { ADMIN_PAGE_SIZE } from "../../utils/adminTablePagination";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api, getCachedApiData, onReloadLatest } from "../../services/api";
 import ManagerSidebar from "../../components/ManagerSidebar";
@@ -137,6 +138,8 @@ const DEFAULT_DRIVERS = [
 export default function Units() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedUnitId = searchParams.get("unit");
 
   // Data states
   const [units, setUnits] = useState(() => {
@@ -197,7 +200,7 @@ export default function Units() {
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingUnit, setEditingUnit] = useState(null);
-  const [activeFormTab, setActiveFormTab] = useState("basic"); // basic | specs | service
+  const [activeFormTab, setActiveFormTab] = useState("basic");
   const [unitForm, setUnitForm] = useState(EMPTY_UNIT_FORM);
   const [formErrors, setFormErrors] = useState({});
   const [savingUnit, setSavingUnit] = useState(false);
@@ -366,6 +369,7 @@ export default function Units() {
   };
 
   // Filtered and searched units
+  const [historyOpen, setHistoryOpen] = useState(false);
   const filteredUnits = useMemo(() => {
     let result = units.filter((u) => {
       const q = searchQuery.trim().toLowerCase();
@@ -388,7 +392,7 @@ export default function Units() {
       const matchesCondition =
         filterCondition === "All" || cond.toLowerCase() === filterCondition.toLowerCase();
 
-      return matchesSearch && matchesType && matchesCondition;
+      return matchesSearch && (historyOpen ? cond === "Retired" : matchesType && matchesCondition);
     });
 
     result.sort((a, b) => {
@@ -402,7 +406,7 @@ export default function Units() {
     });
 
     return result;
-  }, [units, searchQuery, filterType, filterCondition, sortBy]);
+  }, [units, searchQuery, filterType, filterCondition, sortBy, historyOpen]);
 
   // Existing machinery types (defaults + any custom types saved in inventory)
   const availableMachineryTypes = useMemo(() => {
@@ -632,13 +636,13 @@ export default function Units() {
   };
 
   // Open View Details Modal
-  const openViewDetails = async (u) => {
+  const openViewDetails = useCallback(async (u) => {
     setViewingUnit(u);
     setActiveViewPhotoIndex(0);
     setDetailsLoading(true);
     setUnitDetailsData(null);
     try {
-      const res = await api(`/machinery-units/${u._id || u.id || u.unitId}`);
+      const res = await api(`/machinery-units/${encodeURIComponent(u._id || u.id || u.unitId)}`);
       if (res.ok && res.data) {
         setUnitDetailsData(res.data);
       } else {
@@ -649,7 +653,17 @@ export default function Units() {
     } finally {
       setDetailsLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!requestedUnitId) return;
+    const unit = units.find((item) => [item._id, item.id, item.unitId].some((id) => String(id) === requestedUnitId));
+    if (!unit) return;
+    const remainingParams = new URLSearchParams(searchParams);
+    remainingParams.delete("unit");
+    setSearchParams(remainingParams, { replace: true });
+    openViewDetails(unit);
+  }, [requestedUnitId, units, searchParams, setSearchParams, openViewDetails]);
 
   // Open Retire Confirmation Modal
   const openRetireModal = async (u) => {
@@ -1075,11 +1089,9 @@ export default function Units() {
 
     setFormErrors(errs);
     if (Object.keys(errs).length > 0) {
-      if (
-        errs.unitId ||
-        errs.unitPrefix ||
-        errs.name ||
-        errs.category ||
+      if (errs.unitId || errs.unitPrefix || errs.name || errs.category) {
+        setActiveFormTab("basic");
+      } else if (
         errs.pricingUnit ||
         errs.memberRate ||
         errs.nonmemberRate ||
@@ -1087,7 +1099,7 @@ export default function Units() {
         errs.additionalOperatorFee ||
         errs.additionalTransportFee
       ) {
-        setActiveFormTab("basic");
+        setActiveFormTab("rate");
       } else if (errs.horsepower || errs.currentMeterReading) {
         setActiveFormTab("specs");
       } else if (errs.acquisitionCost) {
@@ -1333,7 +1345,7 @@ export default function Units() {
           </div>
 
           <div className="wz-units-right-actions">
-            {/* Add Unit Button */}
+            <ManagerHistoryButton subject="Units" active={historyOpen} onClick={() => { setHistoryOpen(!historyOpen); setCurrentPage(1);  }} />
             <button
               className="wz-btn-add-unit"
               onClick={openAddModal}
@@ -1581,7 +1593,7 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
         )}
       </main>
 
-      {/* ================= 1. Add / Edit Unit Modal (Minimalist 3-Tab Layout) ================= */}
+      {/* Add / Edit Unit Modal */}
       {showAddModal && (
         <div className="wz-booking-modal-overlay" onClick={() => !savingUnit && setShowAddModal(false)}>
           <div
@@ -1609,8 +1621,7 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
               </button>
             </div>
 
-            {/* 3-Tab Switcher */}
-            <div className="wz-modal-tab-bar" role="tablist">
+            <div className="wz-modal-tab-bar wz-unit-form-tabs" role="tablist" aria-label="Unit form sections">
               <button
                 type="button"
                 role="tab"
@@ -1618,12 +1629,21 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                 className={`wz-modal-tab-btn ${activeFormTab === "basic" ? "active" : ""}`}
                 onClick={() => setActiveFormTab("basic")}
               >
-                <span>Unit &amp; Rate</span>
+                <span>Unit details</span>
                 {(formErrors.unitId ||
                   formErrors.unitPrefix ||
                   formErrors.name ||
-                  formErrors.category ||
-                  formErrors.pricingUnit ||
+                  formErrors.category) && <span className="wz-unit-tab-dot" />}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeFormTab === "rate"}
+                className={`wz-modal-tab-btn ${activeFormTab === "rate" ? "active" : ""}`}
+                onClick={() => setActiveFormTab("rate")}
+              >
+                <span>Rental rates</span>
+                {(formErrors.pricingUnit ||
                   formErrors.memberRate ||
                   formErrors.nonmemberRate ||
                   formErrors.minRentalQuantity ||
@@ -1965,8 +1985,12 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                       </div>
                     </div>
 
-                    {/* Pricing */}
-                    <div className="wz-unit-section-divider">
+                  </>
+                )}
+
+                {activeFormTab === "rate" && (
+                  <>
+                    <div>
                       <div className="wz-unit-grid-3">
                         <div className="wz-unit-field">
                           <label className="wz-unit-label">

@@ -48,6 +48,8 @@ export default function AdminTopbar({
   });
 
   const searchInputRef = useRef(null);
+  const searchTriggerRef = useRef(null);
+  const restoreSearchFocus = useRef(false);
   const searchRef = useRef(null);
 
   // Active settings value
@@ -79,7 +81,8 @@ export default function AdminTopbar({
     }
 
     function handleKeyDown(event) {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && searchRef.current?.contains(document.activeElement)) {
+        restoreSearchFocus.current = true;
         setSearchOpen(false);
       }
     }
@@ -98,6 +101,10 @@ export default function AdminTopbar({
 
   useEffect(() => {
     if (searchOpen) searchInputRef.current?.focus();
+    else if (restoreSearchFocus.current) {
+      restoreSearchFocus.current = false;
+      searchTriggerRef.current?.focus();
+    }
   }, [searchOpen]);
 
   const handleSearchSubmit = (event) => {
@@ -212,25 +219,30 @@ export default function AdminTopbar({
           <div className="wz-admin-search" ref={searchRef}>
             {searchOpen ? (
               <form className="wz-admin-search-field" role="search" onSubmit={handleSearchSubmit}>
+                {onSearchChange ? (
+                  <PremiumIcon name="search" size={17} />
+                ) : (
+                  <button type="submit" aria-label="Search accounts" title="Search accounts">
+                    <PremiumIcon name="search" size={17} />
+                  </button>
+                )}
                 <input ref={searchInputRef} type="search" aria-label={onSearchChange ? "Search this page" : "Search accounts"}
                   placeholder={onSearchChange ? searchPlaceholder : "Search accounts"}
                   value={onSearchChange ? searchQuery : undefined}
                   onChange={onSearchChange ? (event) => onSearchChange(event.target.value) : undefined} />
-                {onSearchChange ? (
-                  <button type="button" aria-label="Close search" onClick={() => setSearchOpen(false)}>
+                  <button type="button" aria-label="Close search" title="Close search" onClick={() => {
+                    restoreSearchFocus.current = true;
+                    setSearchOpen(false);
+                  }}>
                     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                       <path d="m4 4 8 8m0-8-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
                     </svg>
                   </button>
-                ) : <button type="submit">Search</button>}
               </form>
             ) : (
-              <button type="button" className="wz-icon-btn" aria-label={onSearchChange ? "Search this page" : "Search accounts"}
+              <button ref={searchTriggerRef} type="button" className="wz-icon-btn" aria-label={onSearchChange ? "Search this page" : "Search accounts"}
                 title={onSearchChange ? "Search this page" : "Search accounts"} onClick={() => setSearchOpen(true)}>
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
-                  <circle cx="11" cy="11" r="8" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
+                <PremiumIcon name="search" size={19} strokeWidth={2} />
               </button>
             )}
           </div>

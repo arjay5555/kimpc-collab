@@ -5,6 +5,7 @@ const Transaction = require("../models/Transaction");
 const MachineryUnit = require("../models/MachineryUnit");
 const SystemSetting = require("../models/SystemSetting");
 const authenticate = require("../middleware/authenticate");
+const authManager = require("../middleware/authManager");
 const AuditLog = require("../models/AuditLog");
 const { logAudit, deriveModule, deriveAffectedRecord } = require("../services/auditLogger");
 const { fail, clean, cleanEmail, requireAdmin } = require("./routeHelpers");
@@ -647,16 +648,32 @@ router.get("/admin/reports", async (req, res) => {
 // 7. SYSTEM AUDIT LOGS ENDPOINTS (ADMIN ONLY)
 // ============================================================================
 
-router.get("/admin/audit-logs", async (req, res) => {
+router.get("/admin/audit-logs", (req, res) => listAuditLogs(req, res));
+router.get("/manager/audit-logs", authManager, (req, res) => {
+  if (req.user.role !== "manager" || !req.user._id || !req.user.email) {
+    return fail(res, 403, "Manager account required.");
+  }
+  const actorScope = {
+    $or: [
+      { "actor.userId": req.user._id },
+      { "actor.userId": null,
+        $or: [{ actorEmail: cleanEmail(req.user.email) }, { "actor.email": cleanEmail(req.user.email) }] },
+    ],
+  };
+  return listAuditLogs(req, res, actorScope);
+});
+
+async function listAuditLogs(req, res, actorScope) {
+  res.set("Cache-Control", "no-store");
   try {
     const search = clean(req.query.search);
     const moduleFilter = clean(req.query.module);
     const actionFilter = clean(req.query.action);
     const statusFilter = clean(req.query.status);
-    const limit = Math.min(Number(req.query.limit) || 200, 1000);
+    const limit = Math.max(1, Math.min(Math.trunc(Number(req.query.limit) || 200), 1000));
 
-    const query = { isArchived: { $ne: true } };
-    const andClauses = [];
+    const query = { isArchived: req.query.archive === "archived" ? true : { $ne: true } };
+    const andClauses = actorScope ? [actorScope] : [];
 
     if (actionFilter && actionFilter !== "ALL" && actionFilter !== "all") {
       query.action = { $regex: new RegExp(String(actionFilter).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") };
@@ -754,9 +771,12 @@ router.get("/admin/audit-logs", async (req, res) => {
       };
     });
 
-    const total = await AuditLog.countDocuments({ isArchived: { $ne: true } });
-    const successCount = await AuditLog.countDocuments({ isArchived: { $ne: true }, status: "Success" });
-    const failedCount = await AuditLog.countDocuments({ isArchived: { $ne: true }, status: { $in: ["Failed", "Denied"] } });
+    const activeScope = { isArchived: { $ne: true }, ...actorScope };
+    const [total, successCount, failedCount] = await Promise.all([
+      AuditLog.countDocuments(activeScope),
+      AuditLog.countDocuments({ ...activeScope, status: "Success" }),
+      AuditLog.countDocuments({ ...activeScope, status: { $in: ["Failed", "Denied"] } }),
+    ]);
 
     res.json({
       ok: true,
@@ -772,24 +792,23 @@ router.get("/admin/audit-logs", async (req, res) => {
     console.error("Audit logs query error:", error);
     res.status(500).json({ error: "Failed to fetch audit logs." });
   }
-});
+}
 
 router.delete("/admin/audit-logs", async (req, res) => {
   try {
     const adminEmail = getAdminEmail(req);
-    const count = await AuditLog.countDocuments();
-    await AuditLog.deleteMany({});
+    const { modifiedCount: count } = await AuditLog.updateMany({ isArchived: { $ne: true } }, { $set: { isArchived: true, archivedAt: new Date() } });
     await logAudit({
-      action: "AUDIT_LOGS_PURGED",
+      action: "AUDIT_LOGS_ARCHIVED",
       module: "Security Settings",
       actorEmail: adminEmail,
       actorRole: "admin",
       affectedRecord: `All System Audit Logs (${count} records)`,
-      details: `Administrator purged all ${count} audit trail records from the database.`,
+      details: `Administrator archived ${count} audit trail records from the database.`,
       status: "Success",
       req,
     });
-    res.json({ ok: true, message: `Successfully purged ${count} audit log records.` });
+    res.json({ ok: true, message: `Successfully archived ${count} audit log records.` });
   } catch (error) {
     console.error("Purge audit logs error:", error);
     res.status(500).json({ error: "Failed to purge audit logs." });

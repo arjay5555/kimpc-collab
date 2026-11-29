@@ -1,18 +1,19 @@
 const express = require("express");
 const mongoose = require("mongoose");
-const { withTransaction } = require("../utils/transaction");
 const router = express.Router();
 
 const Application = require("../models/Application");
 const Transaction = require("../models/Transaction");
-const MachineryMaintenance = require("../models/MachineryMaintenance");
+const MachineryUnit = require("../models/MachineryUnit");
+const { reserveMachinery } = require("../services/reservationGuard");
 
 const authManager = require("../middleware/authManager");
 const paymentConfig = require("../services/paymentSettings");
 const { computePaymentSummary } = require("../utils/paymentSummary");
 const { logAudit } = require("../services/auditLogger");
-const { clean, cleanEmail, fail, isSameMachineryMatch } = require("./routeHelpers");
+const { clean, fail } = require("./routeHelpers");
 const { conflictOrNotFound, rethrowConcurrency } = require("../utils/concurrency");
+const { inclusiveDays, manilaTodayKey, validateBookingDates } = require("../utils/bookingDateRules");
 
 /**
  * POST /api/pos-booking and /api/manager/pos-booking
@@ -23,79 +24,47 @@ const handlePosBooking = async (req, res) => {
     const farmerName = clean(req.body.farmerName);
     const farmerPhone = clean(req.body.farmerPhone);
     const coopId = clean(req.body.coopId) || "WALK-IN";
-    const equipment = clean(req.body.equipment);
-    const machineryUnitId = clean(req.body.machineryUnitId) || "";
     const startDate = clean(req.body.startDate);
     const endDate = clean(req.body.endDate);
     const rentalType = clean(req.body.rentalType) || "day";
-    const rate = Number(req.body.rate) || Number(req.body.dailyRate) || 120;
-    let computedDays = Number(req.body.rentalDays);
-    if (!Number.isFinite(computedDays) || computedDays <= 0) {
-      const startMs = new Date(`${startDate}T00:00:00`).getTime();
-      const endMs = new Date(`${endDate}T00:00:00`).getTime();
-      const diff = Number.isFinite(startMs) && Number.isFinite(endMs)
-        ? Math.round((endMs - startMs) / 86400000) + 1
-        : 1;
-      computedDays = diff > 0 ? diff : 1;
-    }
-    const rentalDays = Math.max(computedDays, 1);
-    const rentalHours = Math.max(Number(req.body.rentalHours) || 1, 1);
     const paymentMethod = clean(req.body.paymentMethod) || "Cash";
-    const managerEmail = cleanEmail(req.body.managerEmail || req.user?.email || "manager@coop.local");
-    const isPaidNow = req.body.isPaid === true && Boolean(req.user);
-
-    if (!farmerName || !equipment || !startDate || !endDate) {
-      return fail(res, 400, "Farmer name, machinery, and valid dates are required.");
+    const managerEmail = req.user.email;
+    const isPaidNow = req.body.isPaid === true;
+    const validDate = (date) => /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+      Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
+    if (!farmerName || !validDate(startDate) || !validDate(endDate) || !["day", "hour"].includes(rentalType)) {
+      return fail(res, 400, "Enter a renter, valid dates, and a rental type.");
     }
+    if (isPaidNow && req.auth.coverPermissions && req.auth.coverPermissions.payments !== "edit") {
+      return fail(res, 403, "Payment recording permission is required.");
+    }
+    const requestedUnit = clean(req.body.machineryUnitId);
+    const units = await MachineryUnit.find({
+      ...(requestedUnit ? { unitId: requestedUnit } : { name: clean(req.body.equipment) }),
+      isArchived: { $ne: true },
+    }).limit(2);
+    if (units.length !== 1) return fail(res, 400, "Select a specific machinery unit.");
+    const unit = units[0];
+    if (["Out of Service", "Under Maintenance", "Maintenance", "Repair", "Retired", "Dispose"]
+      .some((status) => [unit.status, unit.operatingCondition].includes(status))) {
+      return fail(res, 409, "This machinery unit cannot be rented.");
+    }
+    const { name: equipment, unitId: machineryUnitId } = unit;
+    const rate = Number(rentalType === "hour" ? unit.ratePerHour : unit.ratePerDay);
+    if (!Number.isFinite(rate) || rate <= 0) return fail(res, 400, "The machinery unit has no configured rate for this rental type.");
+    const rentalDays = inclusiveDays(startDate, endDate);
+    const rentalHours = rentalType === "hour" ? Number(req.body.rentalHours) : 0;
+    if (rentalType === "hour" && (!Number.isInteger(rentalHours) || rentalHours < 1 || rentalHours > 24 || startDate !== endDate)) {
+      return fail(res, 400, "Hourly rentals must be 1–24 hours on the same date.");
+    }
+    if (!Transaction.schema.path("paymentMethod").enumValues.includes(paymentMethod)) return fail(res, 400, "Invalid payment method.");
     const settings = await paymentConfig.getPaymentSettings();
     if (paymentMethod.toLowerCase() === "cash" && !settings.cashEnabled) return fail(res, 400, "Cash payments are disabled.");
     if (isPaidNow && !settings.managerRecording && req.user.role !== "admin") return fail(res, 403, "Manual manager payments are disabled.");
 
     // Date validation: cannot rent if date is in the past ("done")
-    const today = new Date().toISOString().slice(0, 10);
-    if (startDate < today) {
-      return fail(res, 400, "Cannot book for a past date. The date has already passed.");
-    }
-    if (endDate < startDate) {
-      return fail(res, 400, "Rental end date cannot be earlier than start date.");
-    }
-
-    // Overlap verification with Out of Service records
-    const allMaintenances = await MachineryMaintenance.find({
-      status: { $in: ["Out of Service", "In Repair", "Scheduled Maintenance"] },
-      startDate: { $lte: endDate },
-      endDate: { $gte: startDate },
-    });
-    const maintenanceConflict = allMaintenances.find((m) =>
-      isSameMachineryMatch(m.equipmentUnitId, m.equipmentName, machineryUnitId, equipment)
-    );
-
-    if (maintenanceConflict) {
-      return fail(
-        res,
-        409,
-        `Equipment "${equipment}" is Out of Service (${maintenanceConflict.startDate} to ${maintenanceConflict.endDate}). Cannot book for these dates.`
-      );
-    }
-
-    // Overlap verification with existing bookings for this unit (Quantity: 1 per unit)
-    const overlappingBookings = await Application.find({
-      status: { $in: ["Approved", "Checked-Out"] },
-      startDate: { $lte: endDate },
-      endDate: { $gte: startDate },
-    });
-
-    const bookingConflict = overlappingBookings.find((b) =>
-      isSameMachineryMatch(b.machineryUnitId, b.equipment, machineryUnitId, equipment)
-    );
-
-    if (bookingConflict) {
-      return fail(
-        res,
-        409,
-        `Equipment "${equipment}" (Quantity: 1) is already booked by ${bookingConflict.memberName} from ${bookingConflict.startDate} to ${bookingConflict.endDate}. Please select other dates.`
-      );
-    }
+    const dateError = validateBookingDates(startDate, endDate);
+    if (dateError) return fail(res, 400, dateError);
 
     // BUG-003: a payment reference number may only be recorded once across all bookings
     const posReference = clean(req.body.referenceNumber);
@@ -128,7 +97,7 @@ const handlePosBooking = async (req, res) => {
     const totalPaid = isPaidNow ? computePaymentSummary(invoice).rentalCharge : 0;
     const bookingId = new mongoose.Types.ObjectId();
     const receiptNo = isPaidNow && settings.autoReceipt ? paymentConfig.receiptNumber(settings, bookingId, 1) : "";
-    const txId = isPaidNow ? `TX-${Date.now().toString().slice(-6)}` : "";
+    const txId = isPaidNow ? `TX-${bookingId}` : "";
     const posReceiver = clean(req.user?.fullName || req.user?.email || managerEmail) || "Manager";
     const initialHistory = isPaidNow
       ? [
@@ -154,7 +123,7 @@ const handlePosBooking = async (req, res) => {
     // Create walk-in application (unpaid/Pending unless explicitly marked paid by manager)
     // Walk-in booking and its cash ledger entry must be recorded together.
     let app;
-    await withTransaction(async (session) => {
+    const reservation = await reserveMachinery({ machineryUnitId, equipment, startDate, endDate }, async () => {
       [app] = await Application.create([{
         _id: bookingId,
         memberEmail: `walkin.${Date.now()}@coop.local`,
@@ -183,7 +152,7 @@ const handlePosBooking = async (req, res) => {
           paymentMethod,
           isSettled: isPaidNow,
         },
-      }], { session });
+      }]);
 
       // Only log cash ledger revenue immediately when payment is collected upfront
       if (isPaidNow) {
@@ -196,9 +165,11 @@ const handlePosBooking = async (req, res) => {
           amount: totalPaid,
           paymentMethod,
           notes: clean(req.body.notes) || `Walk-in rental (${durationLabel})`,
-        }], { session });
+        }]);
       }
     });
+
+    if (reservation.blocked) return fail(res, 409, "This machinery unit is unavailable for the selected dates.");
 
     await logAudit({
       action: "POS_WALKIN_BOOKING_CREATED",
@@ -224,7 +195,7 @@ const handlePosBooking = async (req, res) => {
       txId,
       totalCollected: totalPaid,
       message: isPaidNow
-        ? `Walk-in rental booking registered. Receipt #${txId} generated.`
+        ? receiptNo ? `Walk-in rental payment recorded. Receipt #${receiptNo} generated.` : "Walk-in rental payment recorded."
         : `Walk-in rental booking registered. Payment status is Pending.`,
     });
   } catch (error) {
@@ -245,20 +216,28 @@ router.post("/manager/pos-booking", authManager, handlePosBooking);
 router.post("/manager/pos-settlement", authManager, async (req, res) => {
   try {
     const rentalId = clean(req.body.rentalId);
-    const booking = mongoose.isValidObjectId(rentalId) ? await Application.findById(rentalId) : null;
-    if (mongoose.isValidObjectId(rentalId) && !booking) return fail(res, 404, "Rental not found.");
-    if (booking?.paymentTerms?.depositSettled) return fail(res, 409, "The deposit has already been settled.");
-    const configuredDeposit = booking?.paymentTerms?.securityDeposit || 0;
-    const initialDeposit = configuredDeposit || Number(req.body.initialDeposit) || 0;
-    if (configuredDeposit && computePaymentSummary(booking).balanceDue > 0) {
+    if (!mongoose.isValidObjectId(rentalId)) return fail(res, 400, "Select a valid rental.");
+    const booking = await Application.findById(rentalId);
+    if (!booking) return fail(res, 404, "Rental not found.");
+    if (booking.status !== "Checked-Out" || booking.paymentTerms?.depositSettled) {
+      return fail(res, 409, "Only an unsettled checked-out rental can be settled.");
+    }
+    const configuredDeposit = booking.paymentTerms?.securityDeposit || 0;
+    const initialDeposit = configuredDeposit || Number(booking.financials?.deposit || 0);
+    if (initialDeposit && computePaymentSummary(booking).balanceDue > 0) {
       return fail(res, 400, "Collect the outstanding rental balance before settling the security deposit.");
     }
-    const lateDays = Number(req.body.lateDays) || 0;
-    const lateFeePerDay = Number(req.body.lateFeePerDay) || 40;
-    const repairCost = Number(req.body.repairCost) || 0;
-    const fuelCharge = Number(req.body.fuelCharge) || 0;
+    const unit = await MachineryUnit.findOne({ unitId: booking.machineryUnitId });
+    const lateDays = Math.max(0, inclusiveDays(booking.endDate, manilaTodayKey()) - 1);
+    const lateFeePerDay = Number(unit?.lateFeePerDay || 0);
+    const repairCost = Number(req.body.repairCost ?? 0);
+    const fuelCharge = Number(req.body.fuelCharge ?? 0);
     const deductionNotes = clean(req.body.deductionNotes);
-    const managerEmail = req.user?.email || "manager";
+    const managerEmail = req.user.email;
+    if (![repairCost, fuelCharge].every((value) => Number.isFinite(value) && value >= 0 && value <= 10000000) ||
+        ((repairCost || fuelCharge) && !deductionNotes)) {
+      return fail(res, 400, "Enter valid deductions and a reason for repair or fuel charges.");
+    }
 
     const totalLateFee = lateDays * lateFeePerDay;
     const totalDeductions = totalLateFee + repairCost + fuelCharge;
@@ -275,63 +254,25 @@ router.post("/manager/pos-settlement", authManager, async (req, res) => {
       }
     }
 
-    // Ledger deductions and the booking status flip must land together.
-    await withTransaction(async (session) => {
-      // Record ledger transactions for deductions
-      if (totalLateFee > 0) {
-        await Transaction.create([{
-          txId: `TX-${Date.now().toString().slice(-6)}-L`,
-          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          farmer: rentalId,
-          equipment: "Return Overdue",
-          type: "Late Fee",
-          amount: totalLateFee,
-          paymentMethod: "Cash",
-          notes: `${lateDays} days overdue @ ₱${lateFeePerDay}/day`,
-        }], { session });
-      }
-
-      if (repairCost > 0) {
-        await Transaction.create([{
-          txId: `TX-${Date.now().toString().slice(-6)}-R`,
-          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          farmer: rentalId,
-          equipment: "Damage Repair",
-          type: "Damage Charge",
-          amount: repairCost,
-          paymentMethod: "Cash",
-          notes: deductionNotes || "Repair parts deduction",
-        }], { session });
-      }
-
-      // Update application record if valid ObjectId (do not override payment settlement status on return)
-      if (mongoose.isValidObjectId(rentalId)) {
-        const versionFilter = req.body.version != null && req.body.version !== "" ? { version: Number(req.body.version) } : { version: booking.version };
-        const depositSettlement = configuredDeposit ? {
-          "paymentTerms.depositSettled": true,
-          "paymentTerms.depositRefund": {
-            amount: refundAmount, date: new Date(), reason: clean(req.body.refundReason || deductionNotes),
-            recordedBy: managerEmail, approvedBy: req.user.role === "admin" ? managerEmail : "",
-          },
-        } : {};
-        const updated = await Application.findOneAndUpdate(
-          { _id: rentalId, ...versionFilter },
-          {
-            $set: {
-              status: "Returned",
-              "financials.lateFee": totalLateFee,
-              "financials.repairDeduction": repairCost,
-              "financials.fuelCharge": fuelCharge,
-              "financials.refundAmount": configuredDeposit ? 0 : refundAmount,
-              ...depositSettlement,
-            },
-            $inc: { version: 1 },
-          },
-          { session }
-        );
-        if (!updated && versionFilter.version !== undefined) throw await conflictOrNotFound(Application, rentalId);
-      }
-    });
+    const version = req.body.version ?? booking.version;
+    const depositSettlement = configuredDeposit ? {
+      "paymentTerms.depositSettled": true,
+      "paymentTerms.depositRefund": {
+        amount: refundAmount, date: new Date(), reason: clean(req.body.refundReason || deductionNotes),
+        recordedBy: managerEmail, approvedBy: req.user.role === "admin" ? managerEmail : "",
+      },
+    } : {};
+    const updated = await Application.findOneAndUpdate(
+      { _id: rentalId, status: "Checked-Out", version },
+      { $set: {
+        status: "Returned", returnedAt: new Date(),
+        "financials.lateFee": totalLateFee, "financials.repairDeduction": repairCost, "financials.fuelCharge": fuelCharge,
+        "financials.refundAmount": configuredDeposit ? 0 : refundAmount,
+        ...depositSettlement,
+      }, $inc: { version: 1 } },
+      { runValidators: true },
+    );
+    if (!updated) throw await conflictOrNotFound(Application, rentalId);
 
     await logAudit({
       action: "DEPOSIT_SETTLEMENT_FINALIZED",

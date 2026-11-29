@@ -75,11 +75,51 @@ test("view-only access allows reads but blocks writes; ungranted features stay c
   assert.equal((await as(token).get("/api/manager/reports/preview")).status, 403);
 });
 
+test("driver cover receives scheduling fields without renter contact or payment details", async () => {
+  const Application = require("../models/Application");
+  const booking = await Application.create({
+    memberEmail: "renter@test.local", memberName: "Renter", farmerPhone: "09171111111",
+    equipment: "Tractor", startDate: "2099-01-01", endDate: "2099-01-02", totalAmount: 500,
+  });
+  await assignCover({ drivers: "view" });
+  const viewer = as(await freshToken());
+  const { body } = await viewer.get("/api/applications").expect(200);
+  const item = body.find((row) => row.id === booking.id);
+  assert.equal(item.equipment, "Tractor");
+  assert.equal(item.memberEmail, undefined);
+  assert.equal(item.farmerPhone, undefined);
+  assert.equal(item.totalAmount, undefined);
+  await viewer.get(`/api/applications/${booking.id}/payment-document?type=invoice`).expect(404);
+});
+
 test("audit logs view-only: can list but never purge", async () => {
   await assignCover({ auditLogs: "edit" }); // edit is downgraded to view for audit logs
   const token = await freshToken();
-  assert.equal((await as(token).get("/api/admin/audit-logs")).status, 200);
+  assert.equal((await as(token).get("/api/manager/audit-logs")).status, 200);
+  assert.equal((await as(token).get("/api/admin/audit-logs")).status, 403);
   assert.equal((await as(token).del("/api/admin/audit-logs")).status, 403);
+});
+
+test("manager audit logs list only the signed-in manager's own records", async () => {
+  const AuditLog = require("../models/AuditLog");
+  const [first, second] = await Account.create([
+    { fullName: "First Manager", email: "first@test.local", passwordHash: "x", role: "manager" },
+    { fullName: "Second Manager", email: "second@test.local", passwordHash: "x", role: "manager" },
+  ]);
+  await AuditLog.create([
+    { action: "OWN_ACTION", actor: { userId: first._id }, actorEmail: "old-first@test.local", details: "First action" },
+    { action: "OWN_LEGACY_ACTION", actorEmail: first.email, details: "Legacy action" },
+    { action: "OTHER_ACTION", actor: { userId: second._id }, actorEmail: first.email, details: "Other action" },
+    { action: "OTHER_ARCHIVED_ACTION", actor: { userId: second._id }, actorEmail: second.email, details: "Archived", isArchived: true },
+  ]);
+  const manager = as(generateUserToken(first));
+  const { body } = await manager.get(`/api/manager/audit-logs?actorEmail=${second.email}`).expect(200);
+  assert.deepEqual(body.logs.map(({ action }) => action).sort(), ["OWN_ACTION", "OWN_LEGACY_ACTION"]);
+  assert.equal(body.stats.total, 2);
+  await manager.get("/api/manager/audit-logs?archive=archived").expect(200).expect(({ body }) => assert.deepEqual(body.logs, []));
+  await manager.get("/api/admin/audit-logs").expect(403);
+  await as(adminToken).get("/api/admin/audit-logs").expect(200)
+    .expect(({ body }) => assert.ok(body.logs.some(({ action }) => action === "OTHER_ACTION")));
 });
 
 test("changing permissions forces a fresh sign-in", async () => {

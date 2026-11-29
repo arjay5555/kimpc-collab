@@ -1,12 +1,60 @@
+import ManagerCashFlowChart from "../../components/ManagerCashFlowChart";
 import React, { useState, useEffect, useMemo } from "react";
+import { CHART_PERIODS, chartPeriod } from "../../utils/chartPeriods";
+import { Link } from "react-router-dom";
+import { accessFor, getCoverPermissions } from "../../services/coverAccess";
+import { useAuth } from "../../context/AuthContext";
 import { api, getCachedApiData } from "../../services/api";
-import { computePaymentSummary, listCashMovements, toValidDate } from "../../utils/paymentSummary";
+import { listCashMovements, toValidDate } from "../../utils/paymentSummary";
+import { readStoredExpenses } from "../../utils/expenseStorage";
+import BookingSchedule from "../../components/BookingSchedule";
+import MachineryPodium from "../../components/MachineryPodium";
 import ManagerSidebar from "../../components/ManagerSidebar";
 import ManagerTopbar from "../../components/ManagerTopbar";
 import "../../styles/admin-kimpc.css";
 
-const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAY_MS = 86400000;
+const reminderDateTime = new Intl.DateTimeFormat("en-PH", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Manila" });
+const recentBookingDate = new Intl.DateTimeFormat("en-PH", {
+  month: "short", day: "numeric", year: "numeric", timeZone: "Asia/Manila",
+});
+
+function LatestBookings({ bookings, loading, available }) {
+  const latest = bookings.map((booking) => ({
+    booking,
+    date: toValidDate(booking.createdAt || booking.submittedAt),
+  })).sort((a, b) => (b.date?.getTime() ?? 0) - (a.date?.getTime() ?? 0)).slice(0, 5);
+
+  return (
+    <section className="wz-card wz-manager-recent" aria-labelledby="manager-recent-title">
+      <div className="wz-card-header">
+        <h2 id="manager-recent-title" className="wz-card-title">Latest bookings</h2>
+        <Link to="/booking-approvals">View all <span aria-hidden="true">→</span></Link>
+      </div>
+      {latest.length ? (
+        <ul>
+          {latest.map(({ booking, date }) => (
+            <li key={booking._id || booking.id}>
+              <div className="wz-manager-recent-info">
+                <strong>{booking.equipment || "Machinery booking"}</strong>
+                <small>{[booking.memberName, date && recentBookingDate.format(date)].filter(Boolean).join(" · ")}</small>
+              </div>
+              <span className="wz-manager-recent-status" data-status={bookingStatusBucket(booking)}>
+                {booking.status || "Unknown"}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p role="status">{loading ? "Loading bookings…" : available ? "No bookings yet." : "Bookings are unavailable."}</p>
+      )}
+    </section>
+  );
+}
+
+function bookingToday() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
+}
 
 function unwrapList(res) {
   if (Array.isArray(res?.data?.data)) return res.data.data;
@@ -21,12 +69,6 @@ function bookingCreatedAt(app) {
 function formatPeso(value) {
   const n = Math.round((Number(value) || 0) * 100) / 100;
   return `₱${n.toLocaleString()}`;
-}
-
-function formatPesoShort(val) {
-  if (val >= 1000000) return `₱${Math.round((val / 1000000) * 10) / 10}M`;
-  if (val >= 1000) return `₱${Math.round((val / 1000) * 10) / 10}K`;
-  return `₱${Math.round(val)}`;
 }
 
 function niceMax(value, minimum = 1) {
@@ -56,34 +98,54 @@ function trendBadge(current, previous) {
 }
 
 export default function ManagerDashboard() {
+  const { user } = useAuth();
+  const canViewBookings = Boolean(accessFor("bookings"));
+  const localHour = Number(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Manila", hour: "2-digit", hourCycle: "h23",
+  }).format(new Date()));
+  const greeting = localHour < 12 ? "Good morning" : localHour < 18 ? "Good afternoon" : "Good evening";
   const [liveUnits, setLiveUnits] = useState(() => unwrapList({ data: getCachedApiData("/machinery-units") }));
   const [liveApps, setLiveApps] = useState(() => unwrapList({ data: getCachedApiData("/applications") }));
+  const [scheduleAvailable, setScheduleAvailable] = useState(() => Boolean(getCachedApiData("/applications")));
   const [loadingStats, setLoadingStats] = useState(() => !getCachedApiData("/applications"));
   const [loadError, setLoadError] = useState("");
 
   // Chart period selectors
-  const [earningsMonths, setEarningsMonths] = useState("8");
-  const [rentStatusPeriod, setRentStatusPeriod] = useState("week");
+  const [expenses] = useState(() => readStoredExpenses() ?? []);
+  const [rentStatusPeriod, setRentStatusPeriod] = useState("year");
   const [bookingsYearMode, setBookingsYearMode] = useState("year");
 
   // Machinery availability checker state (defaults to today's date)
   const [selectedMachineryType, setSelectedMachineryType] = useState("");
-  const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [selectedDate, setSelectedDate] = useState(bookingToday);
+  const earliestAvailabilityDate = bookingToday();
+  const pastAvailabilityDate = Boolean(selectedDate && selectedDate < earliestAvailabilityDate);
   const [selectedTime, setSelectedTime] = useState("10:00 AM");
   const [availResult, setAvailResult] = useState(null);
 
-  // Reminders list (persisted in localStorage, no hardcoded future dates)
-  const [reminders, setReminders] = useState(() => {
-    try {
-      const stored = localStorage.getItem("kimpc_manager_reminders");
-      if (stored) return JSON.parse(stored);
-    } catch (e) {}
-    return [];
-  });
+  const reminderSortTime = Date.now();
+  const [reminders, setReminders] = useState([]);
   const [newReminderText, setNewReminderText] = useState("");
-  const [showAddReminder, setShowAddReminder] = useState(false);
+  const [reminderDue, setReminderDue] = useState("");
+  const [reminderAdvance, setReminderAdvance] = useState("120");
+  const [reminderSaving, setReminderSaving] = useState(false);
+  const [reminderError, setReminderError] = useState("");
+  const canScheduleReminders = user?.role === "manager" && !getCoverPermissions();
 
-  const [activeCategory, setActiveCategory] = useState("");
+  useEffect(() => {
+    if (!canScheduleReminders) return;
+    let active = true;
+    api("/manager/reminders", { skipCache: true }).then(({ ok, data }) => {
+      if (!active) return;
+      if (ok && Array.isArray(data)) setReminders(current =>
+        [...current, ...data.filter(item => !current.some(saved => saved._id === item._id))]
+      );
+      else setReminderError("Could not load reminders.");
+    });
+    return () => { active = false; };
+  }, [canScheduleReminders, user?.email]);
+
+  const [showAddReminder, setShowAddReminder] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -92,7 +154,10 @@ export default function ManagerDashboard() {
       .then(([unitsRes, appsRes]) => {
         if (!isMounted) return;
         if (unitsRes?.ok) setLiveUnits(unwrapList(unitsRes));
-        if (appsRes?.ok) setLiveApps(unwrapList(appsRes));
+        if (appsRes?.ok) {
+          setLiveApps(unwrapList(appsRes));
+          setScheduleAvailable(true);
+        }
         if (!unitsRes?.ok || !appsRes?.ok) setLoadError("Some dashboard data could not be loaded.");
         setLoadingStats(false);
       })
@@ -115,17 +180,8 @@ export default function ManagerDashboard() {
     const weekStart = now - 7 * DAY_MS;
     const prevWeekStart = now - 14 * DAY_MS;
 
-    const totalRevenue = liveApps.reduce((sum, app) => sum + computePaymentSummary(app).netCollected, 0);
-
-    let revenueThisWeek = 0;
-    let revenuePrevWeek = 0;
-    listCashMovements(liveApps).forEach((m) => {
-      const d = toValidDate(m.date);
-      if (!d) return;
-      const t = d.getTime();
-      if (t >= weekStart && t <= now) revenueThisWeek += m.amount;
-      else if (t >= prevWeekStart && t < weekStart) revenuePrevWeek += m.amount;
-    });
+    const income = listCashMovements(liveApps).reduce((sum, movement) => sum + movement.amount, 0);
+    const expenseTotal = expenses.reduce((sum, expense) => sum + (Number(expense.amount) || 0), 0);
 
     let bookingsThisWeek = 0;
     let bookingsPrevWeek = 0;
@@ -150,9 +206,7 @@ export default function ManagerDashboard() {
     });
 
     return {
-      totalRevenue,
-      revenueThisWeek,
-      revenueTrend: trendBadge(revenueThisWeek, revenuePrevWeek),
+      netCashFlow: income - expenseTotal,
       totalBookings: liveApps.length,
       bookingsThisWeek,
       bookingsTrend: trendBadge(bookingsThisWeek, bookingsPrevWeek),
@@ -161,51 +215,15 @@ export default function ManagerDashboard() {
       availableMachinery: availableUnits.length,
       fleetSize: liveUnits.length,
     };
-  }, [liveApps, liveUnits]);
-
-  // ---------- Earnings Summary (net collected per month) ----------
-  const earnings = useMemo(() => {
-    const count = Number(earningsMonths) || 8;
-    const now = new Date();
-    const buckets = [];
-    if (earningsMonths === "12") {
-      for (let m = 0; m <= now.getMonth(); m += 1) {
-        buckets.push({ year: now.getFullYear(), month: m, total: 0 });
-      }
-    } else {
-      for (let i = count - 1; i >= 0; i -= 1) {
-        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        buckets.push({ year: d.getFullYear(), month: d.getMonth(), total: 0 });
-      }
-    }
-    listCashMovements(liveApps).forEach((mv) => {
-      const d = toValidDate(mv.date);
-      if (!d) return;
-      const b = buckets.find((x) => x.year === d.getFullYear() && x.month === d.getMonth());
-      if (b) b.total += mv.amount;
-    });
-    buckets.forEach((b) => {
-      b.total = Math.max(0, Math.round(b.total * 100) / 100);
-    });
-    const max = niceMax(Math.max(...buckets.map((b) => b.total), 0), 1000);
-    return { buckets, max };
-  }, [liveApps, earningsMonths]);
+  }, [liveApps, liveUnits, expenses]);
 
   // ---------- Rent Status donut ----------
   const rentStatus = useMemo(() => {
     const now = new Date();
-    const start =
-      rentStatusPeriod === "week"
-        ? new Date(now.getTime() - 7 * DAY_MS)
-        : rentStatusPeriod === "month"
-        ? new Date(now.getFullYear(), now.getMonth(), 1)
-        : null;
+    const { indexOf } = chartPeriod(rentStatusPeriod, now);
     const counts = { active: 0, pending: 0, cancelled: 0 };
     liveApps.forEach((app) => {
-      if (start) {
-        const d = bookingCreatedAt(app);
-        if (!d || d < start) return;
-      }
+      if (indexOf(bookingCreatedAt(app)) < 0) return;
       const bucket = bookingStatusBucket(app);
       if (counts[bucket] !== undefined) counts[bucket] += 1;
     });
@@ -217,9 +235,9 @@ export default function ManagerDashboard() {
   const donutCircumference = 2 * Math.PI * 55;
   const donutSegments = useMemo(() => {
     const order = [
-      { key: "active", color: "#182538" },
-      { key: "pending", color: "#94a3b8" },
-      { key: "cancelled", color: "#ff3b5c" },
+      { key: "active", color: "var(--mgr-chart-deep)" },
+      { key: "pending", color: "var(--mgr-chart-accent)" },
+      { key: "cancelled", color: "var(--mgr-chart-neutral)" },
     ];
     let offset = 0;
     return order.map((seg) => {
@@ -232,37 +250,27 @@ export default function ManagerDashboard() {
   }, [rentStatus, donutCircumference]);
 
   // ---------- Bookings Overview (bookings created per month) ----------
-  const bookingsYear = new Date().getFullYear() - (bookingsYearMode === "prev" ? 1 : 0);
   const bookingsOverview = useMemo(() => {
-    const months = MONTH_LABELS.map((label) => ({ label, count: 0 }));
+    const { labels, indexOf } = chartPeriod(bookingsYearMode);
+    const months = labels.map((label) => ({ label, count: 0 }));
     liveApps.forEach((app) => {
-      const d = bookingCreatedAt(app);
-      if (d && d.getFullYear() === bookingsYear) months[d.getMonth()].count += 1;
+      const index = indexOf(bookingCreatedAt(app));
+      if (index >= 0) months[index].count += 1;
     });
     const max = niceMax(Math.max(...months.map((m) => m.count), 0), 4);
     const peakIdx = months.reduce((best, m, i) => (m.count > months[best].count ? i : best), 0);
     return { months, max, peakIdx: months[peakIdx].count > 0 ? peakIdx : -1 };
-  }, [liveApps, bookingsYear]);
+  }, [liveApps, bookingsYearMode]);
 
-  // ---------- Machinery Types (real fleet composition) ----------
-  const machineryTypes = useMemo(() => {
-    const groups = new Map();
-    liveUnits.forEach((u) => {
-      const category = String(u.category || "Other").trim() || "Other";
-      if (!groups.has(category)) groups.set(category, { category, count: 0, image: "" });
-      const g = groups.get(category);
-      g.count += 1;
-      if (!g.image) g.image = u.imageUrl || (Array.isArray(u.photos) && u.photos[0]) || "";
-    });
-    const total = liveUnits.length;
-    return [...groups.values()]
-      .sort((a, b) => b.count - a.count)
-      .map((g) => ({ ...g, pct: total > 0 ? Math.round((g.count / total) * 100) : 0 }));
-  }, [liveUnits]);
-
-  const machineryTypeOptions = machineryTypes.map((t) => t.category);
+  const machineryTypeOptions = useMemo(() => [...new Set(
+    liveUnits.map((unit) => String(unit.category || "Other").trim() || "Other")
+  )].sort((a, b) => a.localeCompare(b)), [liveUnits]);
 
   const handleCheckAvailability = () => {
+    if (!selectedDate || selectedDate < bookingToday()) {
+      setAvailResult(null);
+      return;
+    }
     const wanted = (selectedMachineryType || "").toLowerCase();
     const matching = liveUnits.filter((u) => {
       const typeMatch =
@@ -285,38 +293,36 @@ export default function ManagerDashboard() {
     });
   };
 
-  const handleAddReminder = (e) => {
-    e.preventDefault();
-    if (!newReminderText.trim()) return;
-    const dateStr = new Date().toISOString().split("T")[0];
-    const updated = [...reminders, { id: Date.now(), title: newReminderText.trim(), date: dateStr }];
-    setReminders(updated);
+  const handleAddReminder = async (event) => {
+    event.preventDefault();
+    if (reminderSaving) return;
+    const dueDate = new Date(reminderDue + ":00+08:00");
+    if (!newReminderText.trim() || !(dueDate.getTime() > Date.now())) {
+      setReminderError("Enter a reminder and a future due date.");
+      return;
+    }
+    setReminderSaving(true);
+    setReminderError("");
     try {
-      localStorage.setItem("kimpc_manager_reminders", JSON.stringify(updated));
-    } catch (err) {}
-    setNewReminderText("");
-    setShowAddReminder(false);
+      const { ok, data } = await api("/manager/reminders", {
+        method: "POST",
+        body: { title: newReminderText.trim(), dueAt: dueDate.toISOString(), advanceMinutes: Number(reminderAdvance) },
+      });
+      if (!ok) {
+        setReminderError(data?.error || "Could not save the reminder.");
+        return;
+      }
+      setReminders(current => [data, ...current.filter(item => item._id !== data._id)]);
+      setNewReminderText("");
+      setReminderDue("");
+      setShowAddReminder(false);
+      window.dispatchEvent(new Event("kimpc:manager-reminder-saved"));
+    } finally {
+      setReminderSaving(false);
+    }
   };
 
   const placeholder = loadingStats ? "…" : null;
-
-  // Earnings chart geometry
-  const eW = 540;
-  const eTop = 20;
-  const eBottom = 175;
-  const eLeft = 50;
-  const eRight = 515;
-  const ePoints = earnings.buckets.map((b, i) => {
-    const n = earnings.buckets.length;
-    const x = n > 1 ? eLeft + (i * (eRight - eLeft)) / (n - 1) : (eLeft + eRight) / 2;
-    const y = eBottom - (b.total / earnings.max) * (eBottom - eTop);
-    return { ...b, x, y };
-  });
-  const eLine = ePoints.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
-  const eArea =
-    ePoints.length > 0 ? `${eLine} L ${ePoints[ePoints.length - 1].x} ${eBottom} L ${ePoints[0].x} ${eBottom} Z` : "";
-  const ePeak = ePoints.reduce((best, p) => (!best || p.total > best.total ? p : best), null);
-  const hasEarnings = ePoints.some((p) => p.total > 0);
 
   return (
     <div className="wz-dashboard-container">
@@ -324,7 +330,7 @@ export default function ManagerDashboard() {
       <ManagerSidebar />
 
       {/* ================= Center Content Area ================= */}
-      <main className="wz-content-wrapper">
+      <main className="wz-content-wrapper wz-manager-dashboard">
         <ManagerTopbar title="Dashboard" />
 
         {loadError && (
@@ -345,187 +351,280 @@ export default function ManagerDashboard() {
           </div>
         )}
 
-        {/* 4 KPI Top Cards (live data) */}
-        <div className="wz-kpi-grid">
-          {/* Card 1: Total Revenue = net collected payments (matches Financials > Payments) */}
-          <div className="wz-kpi-card">
-            <div className="wz-kpi-left">
-              <div className="wz-kpi-icon-wrap" style={{ color: "#0f172a" }}>
-                ₱
-              </div>
-              <div>
-                <div className="wz-kpi-label">Total Revenue</div>
-                <div className="wz-kpi-value">{placeholder ?? formatPeso(stats.totalRevenue)}</div>
-              </div>
-            </div>
-            <div className="wz-kpi-badge-wrap">
-              {stats.revenueTrend && (
-                <span className={`wz-trend-badge ${stats.revenueTrend.cls}`}>{stats.revenueTrend.text}</span>
-              )}
-              <span className="wz-trend-subtitle">
-                {stats.revenueTrend ? "vs previous 7 days" : `${formatPeso(stats.revenueThisWeek)} last 7 days`}
-              </span>
+        <section className="wz-manager-welcome" aria-labelledby="manager-welcome-title">
+          <div className="wz-manager-welcome-main">
+            <h2 id="manager-welcome-title">{greeting}, {user?.fullName?.trim() || "Manager"}</h2>
+            <p>Review new booking requests and keep track of machinery out on rent.</p>
+            <div className="wz-manager-welcome-links">
+              {accessFor("bookings") && <Link to="/booking-approvals">View bookings</Link>}
+              {accessFor("calendar") && <Link to="/manager/calendar">Open calendar</Link>}
             </div>
           </div>
+          <MachineryPodium units={liveUnits} />
+        </section>
 
-          {/* Card 2: Bookings */}
-          <div className="wz-kpi-card">
-            <div className="wz-kpi-left">
-              <div className="wz-kpi-icon-wrap">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-                  <line x1="16" y1="2" x2="16" y2="6" />
-                  <line x1="8" y1="2" x2="8" y2="6" />
-                  <line x1="3" y1="10" x2="21" y2="10" />
-                </svg>
-              </div>
-              <div>
-                <div className="wz-kpi-label">Total Bookings</div>
-                <div className="wz-kpi-value">{placeholder ?? stats.totalBookings}</div>
-              </div>
-            </div>
-            <div className="wz-kpi-badge-wrap">
-              {stats.bookingsTrend && (
-                <span className={`wz-trend-badge ${stats.bookingsTrend.cls}`}>{stats.bookingsTrend.text}</span>
-              )}
-              <span className="wz-trend-subtitle">
-                {stats.bookingsThisWeek} new this week · {stats.pendingCount} pending
-              </span>
-            </div>
-          </div>
-
-          {/* Card 3: Rented Machinery */}
-          <div className="wz-kpi-card">
-            <div className="wz-kpi-left">
-              <div className="wz-kpi-icon-wrap">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="12" cy="12" r="9" />
-                  <circle cx="12" cy="12" r="3" />
-                  <path d="M12 3v6" />
-                  <path d="M12 15v6" />
-                  <path d="M3 12h6" />
-                  <path d="M15 12h6" />
-                </svg>
-              </div>
-              <div>
-                <div className="wz-kpi-label">Rented Machinery</div>
-                <div className="wz-kpi-value">
-                  {placeholder ?? `${stats.rentedMachinery} Unit${stats.rentedMachinery === 1 ? "" : "s"}`}
+        <div className="wz-manager-board">
+          {/* 4 KPI Top Cards (live data) */}
+          <div className="wz-kpi-grid">
+            {/* Net cash flow */}
+            <div className="wz-kpi-card">
+              <div className="wz-kpi-left">
+                <div className="wz-kpi-icon-wrap">
+                  ₱
+                </div>
+                <div>
+                  <div className="wz-kpi-label">Net Cash Flow</div>
+                  <div className="wz-kpi-value">{placeholder ?? (scheduleAvailable ? formatPeso(stats.netCashFlow) : "—")}</div>
                 </div>
               </div>
-            </div>
-            <div className="wz-kpi-badge-wrap">
-              <span className="wz-trend-subtitle">Currently checked out</span>
-            </div>
-          </div>
-
-          {/* Card 4: Available Machinery */}
-          <div className="wz-kpi-card">
-            <div className="wz-kpi-left">
-              <div className="wz-kpi-icon-wrap">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M3 17h18" />
-                  <circle cx="7" cy="17" r="3" />
-                  <circle cx="17" cy="17" r="3" />
-                  <path d="M9 14h6" />
-                  <path d="M4 14V8h8l4 6" />
-                </svg>
+              <div className="wz-kpi-badge-wrap">
+                <span className="wz-trend-subtitle">Payments less refunds and expenses · All time</span>
               </div>
-              <div>
-                <div className="wz-kpi-label">Available Machinery</div>
-                <div className="wz-kpi-value">
-                  {placeholder ?? `${stats.availableMachinery} Unit${stats.availableMachinery === 1 ? "" : "s"}`}
+            </div>
+
+            {/* Card 2: Bookings */}
+            <div className="wz-kpi-card">
+              <div className="wz-kpi-left">
+                <div className="wz-kpi-icon-wrap">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                    <line x1="16" y1="2" x2="16" y2="6" />
+                    <line x1="8" y1="2" x2="8" y2="6" />
+                    <line x1="3" y1="10" x2="21" y2="10" />
+                  </svg>
+                </div>
+                <div>
+                  <div className="wz-kpi-label">Total Bookings</div>
+                  <div className="wz-kpi-value">{placeholder ?? stats.totalBookings}</div>
                 </div>
               </div>
+              <div className="wz-kpi-badge-wrap">
+                {stats.bookingsTrend && (
+                  <span className={`wz-trend-badge ${stats.bookingsTrend.cls}`}>{stats.bookingsTrend.text}</span>
+                )}
+                <span className="wz-trend-subtitle">
+                  {stats.bookingsThisWeek} new this week · {stats.pendingCount} pending
+                </span>
+              </div>
             </div>
-            <div className="wz-kpi-badge-wrap">
-              <span className="wz-trend-subtitle">of {stats.fleetSize} in fleet</span>
+
+            {/* Card 3: Rented Machinery */}
+            <div className="wz-kpi-card">
+              <div className="wz-kpi-left">
+                <div className="wz-kpi-icon-wrap">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="12" cy="12" r="9" />
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M12 3v6" />
+                    <path d="M12 15v6" />
+                    <path d="M3 12h6" />
+                    <path d="M15 12h6" />
+                  </svg>
+                </div>
+                <div>
+                  <div className="wz-kpi-label">Rented Machinery</div>
+                  <div className="wz-kpi-value">
+                    {placeholder ?? `${stats.rentedMachinery} Unit${stats.rentedMachinery === 1 ? "" : "s"}`}
+                  </div>
+                </div>
+              </div>
+              <div className="wz-kpi-badge-wrap">
+                <span className="wz-trend-subtitle">Currently checked out</span>
+              </div>
+            </div>
+
+            {/* Card 4: Available Machinery */}
+            <div className="wz-kpi-card">
+              <div className="wz-kpi-left">
+                <div className="wz-kpi-icon-wrap">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M3 17h18" />
+                    <circle cx="7" cy="17" r="3" />
+                    <circle cx="17" cy="17" r="3" />
+                    <path d="M9 14h6" />
+                    <path d="M4 14V8h8l4 6" />
+                  </svg>
+                </div>
+                <div>
+                  <div className="wz-kpi-label">Available Machinery</div>
+                  <div className="wz-kpi-value">
+                    {placeholder ?? `${stats.availableMachinery} Unit${stats.availableMachinery === 1 ? "" : "s"}`}
+                  </div>
+                </div>
+              </div>
+              <div className="wz-kpi-badge-wrap">
+                <span className="wz-trend-subtitle">of {stats.fleetSize} in fleet</span>
+              </div>
             </div>
           </div>
-        </div>
 
-        {/* Middle Row: Earnings Summary + Rent Status */}
-        <div className="wz-dashboard-grid-2">
           {/* Earnings Summary Card */}
-          <div className="wz-card">
-            <div className="wz-card-header">
-              <h2 className="wz-card-title">Earnings Summary</h2>
-              <select
-                className="wz-dropdown-select"
-                value={earningsMonths}
-                onChange={(e) => setEarningsMonths(e.target.value)}
-                aria-label="Earnings period"
-              >
-                <option value="8">Last 8 Months</option>
-                <option value="6">Last 6 Months</option>
-                <option value="12">This Year</option>
+          <ManagerCashFlowChart liveApps={liveApps} expenses={expenses} loadingStats={loadingStats} />
+
+          <section className="wz-card wz-manager-availability">
+            <h2 className="wz-card-title">Machinery Availability</h2>
+            <div className="wz-input-row">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M3 17h18" />
+                <circle cx="7" cy="17" r="3" />
+                <circle cx="17" cy="17" r="3" />
+                <path d="M9 14h6" />
+                <path d="M4 14V8h8l4 6" />
+              </svg>
+              <select aria-label="Machinery type" value={selectedMachineryType} onChange={(e) => setSelectedMachineryType(e.target.value)}>
+                <option value="">All machinery types</option>
+                {machineryTypeOptions.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
               </select>
             </div>
 
-            <div style={{ width: "100%", height: "210px", position: "relative" }}>
-              <svg width="100%" height="100%" viewBox={`0 0 ${eW} 200`} preserveAspectRatio="none">
-                <defs>
-                  <linearGradient id="managerEarningsGradient" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#ff3b5c" stopOpacity="0.22" />
-                    <stop offset="100%" stopColor="#ff3b5c" stopOpacity="0.0" />
-                  </linearGradient>
-                </defs>
+            <div className="wz-input-row">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                <line x1="16" y1="2" x2="16" y2="6" />
+                <line x1="8" y1="2" x2="8" y2="6" />
+                <line x1="3" y1="10" x2="21" y2="10" />
+              </svg>
+              <input
+                aria-label="Availability date"
+                aria-invalid={pastAvailabilityDate}
+                aria-describedby={pastAvailabilityDate ? "manager-availability-date-error" : undefined}
+                type="date"
+                min={earliestAvailabilityDate}
+                value={selectedDate}
+                onChange={(event) => {
+                  setSelectedDate(event.target.value);
+                  setAvailResult(null);
+                }}
+              />
+            </div>
+            {pastAvailabilityDate && (
+              <p id="manager-availability-date-error" role="alert">Choose today or a future date.</p>
+            )}
 
+            <div className="wz-input-row">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="12" cy="12" r="10" />
+                <polyline points="12 6 12 12 16 14" />
+              </svg>
+              <input
+                type="text"
+                aria-label="Availability time"
+                value={selectedTime}
+                onChange={(e) => setSelectedTime(e.target.value)}
+                placeholder="10:00 AM"
+              />
+            </div>
+
+            <button className="wz-btn-check" onClick={handleCheckAvailability} disabled={!selectedDate || pastAvailabilityDate}>
+              Check
+            </button>
+
+            {availResult && (
+              <div
+                style={{
+                  marginTop: "12px",
+                  padding: "10px",
+                  borderRadius: "8px",
+                  background: "#ecfdf5",
+                  border: "1px solid #a7f3d0",
+                  fontSize: "0.78rem",
+                  color: "#065f46",
+                }}
+              >
+                <strong>{availResult.availableUnits} units available</strong> for {availResult.type} on {availResult.date}:
+                <ul style={{ margin: "4px 0 0", paddingLeft: "16px" }}>
+                  {availResult.names.map((n, i) => (
+                    <li key={i}>{n}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+
+          <BookingSchedule
+            bookings={scheduleAvailable ? liveApps : null}
+            loading={loadingStats}
+            today={earliestAvailabilityDate}
+            showCalendarLink={Boolean(accessFor("calendar"))}
+            className="wz-card wz-manager-booking-schedule"
+          />
+
+          {canViewBookings && (
+            <LatestBookings bookings={liveApps} loading={loadingStats} available={scheduleAvailable} />
+          )}
+
+          <div className="wz-card wz-manager-volume">
+            <div className="wz-card-header">
+              <h2 className="wz-card-title">Bookings Overview</h2>
+              <select
+                className="wz-dropdown-select"
+                value={bookingsYearMode}
+                onChange={(e) => setBookingsYearMode(e.target.value)}
+                aria-label="Bookings overview year"
+              >
+                {CHART_PERIODS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </div>
+
+            <div className="wz-barchart-wrap">
+              <svg width="100%" height="100%" viewBox="0 0 540 180" preserveAspectRatio="none">
                 {[1, 0.75, 0.5, 0.25, 0].map((f) => {
-                  const y = eBottom - f * (eBottom - eTop);
-                  const val = earnings.max * f;
+                  const y = 155 - f * 135;
                   return (
                     <g key={f}>
-                      <line x1="45" y1={y} x2="520" y2={y} stroke={f === 0 ? "#e2e8f0" : "#f1f5f9"} strokeWidth="1" />
-                      <text x="40" y={y + 4} textAnchor="end" fill="#94a3b8" fontSize="11" fontWeight="500">
-                        {f === 0 ? "₱0" : formatPesoShort(val)}
+                      <line x1="38" y1={y} x2="520" y2={y} stroke={f === 0 ? "var(--mgr-border)" : "var(--mgr-grid)"} strokeWidth="1" />
+                      <text x="32" y={y + 4} textAnchor="end" fill="var(--mgr-muted)" fontSize="10">
+                        {Math.round(bookingsOverview.max * f)}
                       </text>
                     </g>
                   );
                 })}
 
-                {hasEarnings && (
-                  <>
-                    <path d={eArea} fill="url(#managerEarningsGradient)" />
-                    <path d={eLine} fill="none" stroke="#ff3b5c" strokeWidth="2.8" strokeLinejoin="round" />
-                  </>
-                )}
+                {bookingsOverview.months.map((m, i) => {
+                  const x = 38 + (i + .5) * (482 / bookingsOverview.months.length) - 8;
+                  const h = (m.count / bookingsOverview.max) * 135;
+                  const isPeak = i === bookingsOverview.peakIdx;
+                  return (
+                    <g key={m.label}>
+                      {m.count > 0 && (
+                        <rect x={x} y={155 - h} width="16" height={h} rx="4" ry="4" fill={isPeak ? "var(--mgr-chart-accent)" : "var(--mgr-chart-deep)"}>
+                          <title>{`${m.label}: ${m.count} booking${m.count === 1 ? "" : "s"}`}</title>
+                        </rect>
+                      )}
+                      {isPeak && (
+                        <text x={x + 8} y={150 - h} textAnchor="middle" fill="var(--mgr-ink)" fontSize="10" fontWeight="800">
+                          {m.count}
+                        </text>
+                      )}
+                      <text
+                        x={x + 8}
+                        y="172"
+                        fill={isPeak ? "var(--mgr-chart-accent)" : "var(--mgr-muted)"}
+                        fontSize="10"
+                        fontWeight={isPeak ? "700" : "400"}
+                        textAnchor="middle"
+                      >
+                        {m.label}
+                      </text>
+                    </g>
+                  );
+                })}
 
-                {ePoints.map((p) => (
-                  <circle key={`${p.year}-${p.month}`} cx={p.x} cy={p.y} r="3" fill="#ff3b5c">
-                    <title>{`${MONTH_LABELS[p.month]} ${p.year}: ${formatPeso(p.total)}`}</title>
-                  </circle>
-                ))}
-
-                {hasEarnings && ePeak && (
-                  <g transform={`translate(${Math.min(Math.max(ePeak.x - 40, 45), eRight - 80)}, ${Math.max(ePeak.y - 46, 0)})`}>
-                    <rect width="80" height="38" rx="8" fill="#ffffff" stroke="#e2e8f0" strokeWidth="1" />
-                    <text x="40" y="15" textAnchor="middle" fill="#64748b" fontSize="9" fontWeight="600">
-                      {MONTH_LABELS[ePeak.month]} {ePeak.year}
-                    </text>
-                    <text x="40" y="30" textAnchor="middle" fill="#0f172a" fontSize="12" fontWeight="800">
-                      {formatPeso(ePeak.total)}
-                    </text>
-                  </g>
-                )}
-
-                {!hasEarnings && !loadingStats && (
-                  <text x={eW / 2} y="100" textAnchor="middle" fill="#94a3b8" fontSize="13" fontWeight="600">
-                    No payments collected in this period
+                {bookingsOverview.peakIdx === -1 && !loadingStats && (
+                  <text x="280" y="90" textAnchor="middle" fill="var(--mgr-muted)" fontSize="13" fontWeight="600">
+                    No bookings recorded in this period
                   </text>
                 )}
-
-                {ePoints.map((p) => (
-                  <text key={`lbl-${p.year}-${p.month}`} x={p.x} y="194" fill="#94a3b8" fontSize="11" textAnchor="middle">
-                    {MONTH_LABELS[p.month]}
-                  </text>
-                ))}
               </svg>
             </div>
           </div>
 
           {/* Rent Status Card (Active, Pending, Cancelled) */}
-          <div className="wz-card">
+          <div className="wz-card wz-manager-rent">
             <div className="wz-card-header">
               <h2 className="wz-card-title">Rent Status</h2>
               <select
@@ -534,15 +633,13 @@ export default function ManagerDashboard() {
                 onChange={(e) => setRentStatusPeriod(e.target.value)}
                 aria-label="Rent status period"
               >
-                <option value="week">This Week</option>
-                <option value="month">This Month</option>
-                <option value="all">All Time</option>
+                {CHART_PERIODS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
               </select>
             </div>
 
             <div className="wz-donut-container">
-              <svg width="150" height="150" viewBox="0 0 160 160">
-                <circle cx="80" cy="80" r="55" fill="transparent" stroke="#e2e8f0" strokeWidth="22" />
+              <svg className="wz-manager-rent-chart" viewBox="0 0 160 160" aria-hidden="true">
+                <circle cx="80" cy="80" r="55" fill="transparent" stroke="var(--mgr-border)" strokeWidth="22" />
                 {donutSegments
                   .filter((seg) => seg.length > 0)
                   .map((seg) => (
@@ -559,10 +656,10 @@ export default function ManagerDashboard() {
                       transform="rotate(-90 80 80)"
                     />
                   ))}
-                <text x="80" y="78" textAnchor="middle" fill="#0f172a" fontSize="22" fontWeight="800">
+                <text x="80" y="78" textAnchor="middle" fill="var(--mgr-ink)" fontSize="22" fontWeight="800">
                   {rentStatus.total}
                 </text>
-                <text x="80" y="96" textAnchor="middle" fill="#94a3b8" fontSize="10" fontWeight="600">
+                <text x="80" y="96" textAnchor="middle" fill="var(--mgr-muted)" fontSize="10" fontWeight="600">
                   bookings
                 </text>
               </svg>
@@ -570,9 +667,9 @@ export default function ManagerDashboard() {
 
             <div className="wz-legend-list">
               {[
-                { key: "active", label: "Active", color: "#182538" },
-                { key: "pending", label: "Pending", color: "#94a3b8" },
-                { key: "cancelled", label: "Cancelled", color: "#ff3b5c" },
+                { key: "active", label: "Active", color: "var(--mgr-chart-deep)" },
+                { key: "pending", label: "Pending", color: "var(--mgr-chart-accent)" },
+                { key: "cancelled", label: "Cancelled", color: "var(--mgr-chart-neutral)" },
               ].map((row) => (
                 <div className="wz-legend-item" key={row.key}>
                   <div className="wz-legend-label">
@@ -588,112 +685,109 @@ export default function ManagerDashboard() {
               ))}
             </div>
           </div>
-        </div>
 
-        {/* Bottom Row: Bookings Overview (Bar Chart) + Reminders List */}
-        <div className="wz-dashboard-grid-2">
-          <div className="wz-card">
-            <div className="wz-card-header">
-              <h2 className="wz-card-title">Bookings Overview</h2>
-              <select
-                className="wz-dropdown-select"
-                value={bookingsYearMode}
-                onChange={(e) => setBookingsYearMode(e.target.value)}
-                aria-label="Bookings overview year"
+          <section className="wz-card wz-manager-machinery">
+            <h2 id="manager-machinery-units" className="wz-card-title">Machinery Units</h2>
+            {liveUnits.length === 0 ? (
+              <p style={{ color: "var(--mgr-muted)", fontSize: "0.82rem" }}>
+                {loadingStats ? "Loading fleet…" : "No machinery units registered yet."}
+              </p>
+            ) : (
+              <div
+                className="wz-machinery-scroll-list"
+                role="region"
+                aria-labelledby="manager-machinery-units"
+                tabIndex={liveUnits.length > 5 ? 0 : undefined}
               >
-                <option value="year">This Year</option>
-                <option value="prev">Last Year</option>
-              </select>
-            </div>
-
-            <div className="wz-barchart-wrap">
-              <svg width="100%" height="100%" viewBox="0 0 540 180" preserveAspectRatio="none">
-                {[1, 0.75, 0.5, 0.25, 0].map((f) => {
-                  const y = 155 - f * 135;
-                  return (
-                    <g key={f}>
-                      <line x1="38" y1={y} x2="520" y2={y} stroke={f === 0 ? "#e2e8f0" : "#f1f5f9"} strokeWidth="1" />
-                      <text x="32" y={y + 4} textAnchor="end" fill="#94a3b8" fontSize="10">
-                        {Math.round(bookingsOverview.max * f)}
-                      </text>
-                    </g>
+                {liveUnits.map((unit) => {
+                  const id = unit._id || unit.id || unit.unitId;
+                  const photo = unit.imageUrl || unit.photos?.[0];
+                  const content = (
+                    <>
+                    <span className="wz-machinery-thumb wz-machinery-unit-icon" aria-hidden="true">
+                      {String(unit.category || unit.name || "Equipment").charAt(0).toUpperCase()}
+                      {photo && (
+                        <img key={photo} src={photo} alt="" loading="lazy"
+                          onError={(event) => { event.currentTarget.hidden = true; }} />
+                      )}
+                    </span>
+                    <span className="wz-machinery-info">
+                      <span className="wz-machinery-name" title={unit.name}>{unit.name || "Machinery unit"}</span>
+                      <span className="wz-machinery-unit-meta">
+                        {[unit.unitId, unit.category].filter(Boolean).join(" · ")}
+                      </span>
+                    </span>
+                    </>
+                  );
+                  return id && accessFor("units") ? (
+                    <Link className="wz-machinery-type-item wz-machinery-unit-link" key={id}
+                      to={`/manager/units?unit=${encodeURIComponent(id)}`}>
+                      {content}
+                    </Link>
+                  ) : (
+                    <div className="wz-machinery-type-item" key={id}>{content}</div>
                   );
                 })}
-
-                {bookingsOverview.months.map((m, i) => {
-                  const x = 52 + i * 38;
-                  const h = (m.count / bookingsOverview.max) * 135;
-                  const isPeak = i === bookingsOverview.peakIdx;
-                  return (
-                    <g key={m.label}>
-                      {m.count > 0 && (
-                        <rect x={x} y={155 - h} width="16" height={h} rx="4" ry="4" fill={isPeak ? "#ff3b5c" : "#182538"}>
-                          <title>{`${m.label} ${bookingsYear}: ${m.count} booking${m.count === 1 ? "" : "s"}`}</title>
-                        </rect>
-                      )}
-                      {isPeak && (
-                        <text x={x + 8} y={150 - h} textAnchor="middle" fill="#0f172a" fontSize="10" fontWeight="800">
-                          {m.count}
-                        </text>
-                      )}
-                      <text
-                        x={x + 8}
-                        y="172"
-                        fill={isPeak ? "#ff3b5c" : "#94a3b8"}
-                        fontSize="10"
-                        fontWeight={isPeak ? "700" : "400"}
-                        textAnchor="middle"
-                      >
-                        {m.label}
-                      </text>
-                    </g>
-                  );
-                })}
-
-                {bookingsOverview.peakIdx === -1 && !loadingStats && (
-                  <text x="280" y="90" textAnchor="middle" fill="#94a3b8" fontSize="13" fontWeight="600">
-                    No bookings recorded in {bookingsYear}
-                  </text>
-                )}
-              </svg>
-            </div>
-          </div>
+              </div>
+            )}
+          </section>
 
           {/* Reminders Card */}
-          <div className="wz-card">
+          <div id="manager-reminders" className="wz-card wz-manager-notes">
             <div className="wz-card-header">
               <h2 className="wz-card-title">Reminders</h2>
-              <button
+              {canScheduleReminders && <button
                 className="wz-icon-btn"
                 style={{ width: "30px", height: "30px", fontSize: "1.1rem" }}
                 onClick={() => setShowAddReminder(!showAddReminder)}
                 title="Add Reminder"
               >
                 +
-              </button>
+              </button>}
             </div>
 
-            {showAddReminder && (
-              <form onSubmit={handleAddReminder} style={{ marginBottom: "14px" }}>
-                <input
-                  type="text"
-                  placeholder="Type new reminder..."
-                  value={newReminderText}
-                  onChange={(e) => setNewReminderText(e.target.value)}
-                  style={{
-                    width: "100%",
-                    padding: "8px 10px",
-                    border: "1px solid #cbd5e1",
-                    borderRadius: "8px",
-                    fontSize: "0.82rem",
-                    outline: "none",
-                  }}
-                  autoFocus
-                />
+            <div className="wz-manager-reminders-scroll" role="region" aria-label="Reminder list" tabIndex={0}>
+            {reminderError && <p role="alert">{reminderError}</p>}
+            {showAddReminder && canScheduleReminders && (
+              <form className="wz-manager-reminder-form" onSubmit={handleAddReminder}>
+                <label>Reminder
+                  <input required maxLength={140} value={newReminderText}
+                    onChange={(event) => setNewReminderText(event.target.value)} />
+                </label>
+                <label>Due date and time (Philippine time)
+                  <input type="datetime-local" required value={reminderDue}
+                    onChange={(event) => setReminderDue(event.target.value)} />
+                </label>
+                <label>Notify me
+                  <select value={reminderAdvance} onChange={(event) => setReminderAdvance(event.target.value)}>
+                    <option value="0">At the due time</option>
+                    <option value="30">30 minutes before</option>
+                    <option value="60">1 hour before</option>
+                    <option value="120">2 hours before</option>
+                    <option value="1440">1 day before</option>
+                    <option value="2880">2 days before</option>
+                  </select>
+                </label>
+                <button type="submit" className="wz-btn-check" disabled={reminderSaving}>
+                  {reminderSaving ? "Saving…" : "Save reminder"}
+                </button>
               </form>
             )}
 
             <div className="wz-reminders-list">
+              {[...reminders].sort((a, b) => {
+                const first = Date.parse(a.reminderDueAt);
+                const second = Date.parse(b.reminderDueAt);
+                return Number(first < reminderSortTime) - Number(second < reminderSortTime) || first - second;
+              }).map((item) => (
+                <div key={item._id} className="wz-reminder-item">
+                  <div className="wz-reminder-icon">!</div>
+                  <div className="wz-reminder-content">
+                    <p className="wz-reminder-title">{item.message}</p>
+                    <span className="wz-reminder-date">{reminderDateTime.format(new Date(item.reminderDueAt))}</span>
+                  </div>
+                </div>
+              ))}
               {stats.pendingCount > 0 && (
                 <div className="wz-reminder-item">
                   <div className="wz-reminder-icon">!</div>
@@ -705,150 +799,14 @@ export default function ManagerDashboard() {
                   </div>
                 </div>
               )}
-              {reminders.map((item) => (
-                <div key={item.id} className="wz-reminder-item">
-                  <div className="wz-reminder-icon">!</div>
-                  <div className="wz-reminder-content">
-                    <p className="wz-reminder-title">{item.title}</p>
-                    <span className="wz-reminder-date">{item.date}</span>
-                  </div>
-                </div>
-              ))}
               {stats.pendingCount === 0 && reminders.length === 0 && (
-                <p style={{ color: "#94a3b8", fontSize: "0.82rem", margin: 0 }}>No reminders. Use + to add one.</p>
+                <p style={{ color: "var(--mgr-muted)", fontSize: "0.82rem", margin: 0 }}>No reminders.</p>
               )}
+            </div>
             </div>
           </div>
         </div>
       </main>
-
-      {/* ================= Right Sidebar Panel ================= */}
-      <aside className="wz-right-panel">
-        <div className="wz-right-header">
-          <h3 className="wz-right-title">Machinery Availability</h3>
-        </div>
-
-        <div className="wz-avail-card">
-          <div className="wz-input-row">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M3 17h18" />
-              <circle cx="7" cy="17" r="3" />
-              <circle cx="17" cy="17" r="3" />
-              <path d="M9 14h6" />
-              <path d="M4 14V8h8l4 6" />
-            </svg>
-            <select value={selectedMachineryType} onChange={(e) => setSelectedMachineryType(e.target.value)}>
-              <option value="">All machinery types</option>
-              {machineryTypeOptions.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="wz-input-row">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-              <line x1="16" y1="2" x2="16" y2="6" />
-              <line x1="8" y1="2" x2="8" y2="6" />
-              <line x1="3" y1="10" x2="21" y2="10" />
-            </svg>
-            <input type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} />
-          </div>
-
-          <div className="wz-input-row">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="12" cy="12" r="10" />
-              <polyline points="12 6 12 12 16 14" />
-            </svg>
-            <input
-              type="text"
-              value={selectedTime}
-              onChange={(e) => setSelectedTime(e.target.value)}
-              placeholder="10:00 AM"
-            />
-          </div>
-
-          <button className="wz-btn-check" onClick={handleCheckAvailability}>
-            Check
-          </button>
-
-          {availResult && (
-            <div
-              style={{
-                marginTop: "12px",
-                padding: "10px",
-                borderRadius: "8px",
-                background: "#ecfdf5",
-                border: "1px solid #a7f3d0",
-                fontSize: "0.78rem",
-                color: "#065f46",
-              }}
-            >
-              <strong>{availResult.availableUnits} units available</strong> for {availResult.type} on {availResult.date}:
-              <ul style={{ margin: "4px 0 0", paddingLeft: "16px" }}>
-                {availResult.names.map((n, i) => (
-                  <li key={i}>{n}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-
-        <div className="wz-right-header">
-          <h3 className="wz-right-title">Machinery Types</h3>
-        </div>
-
-        <div>
-          {machineryTypes.length === 0 ? (
-            <p style={{ color: "#94a3b8", fontSize: "0.82rem" }}>
-              {loadingStats ? "Loading fleet…" : "No machinery units registered yet."}
-            </p>
-          ) : (
-            machineryTypes.map((t, idx) => (
-              <div
-                key={t.category}
-                className={`wz-machinery-type-item ${activeCategory === t.category ? "selected" : ""}`}
-                onClick={() => setActiveCategory(t.category)}
-              >
-                {t.image ? (
-                  <img src={t.image} alt={t.category} className="wz-machinery-thumb" />
-                ) : (
-                  <div
-                    className="wz-machinery-thumb"
-                    aria-hidden="true"
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      background: "#f1f5f9",
-                      color: "#64748b",
-                      fontWeight: 800,
-                    }}
-                  >
-                    {t.category.charAt(0).toUpperCase()}
-                  </div>
-                )}
-                <div className="wz-machinery-info">
-                  <div className="wz-machinery-name-row">
-                    <span className="wz-machinery-name">
-                      {t.category} ({t.count})
-                    </span>
-                    <span className="wz-machinery-pct">{t.pct}%</span>
-                  </div>
-                  <div className="wz-progress-bar-bg">
-                    <div
-                      className={`wz-progress-bar-fill ${idx === 0 ? "wz-bar-red" : "wz-bar-navy"}`}
-                      style={{ width: `${t.pct}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </aside>
     </div>
   );
 }

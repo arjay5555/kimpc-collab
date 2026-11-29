@@ -1,3 +1,4 @@
+const { reserveMachinery } = require("../services/reservationGuard");
 const express = require("express");
 const mongoose = require("mongoose");
 const router = express.Router();
@@ -47,6 +48,20 @@ function serializeApplication(appDoc) {
   }
   obj.financialSummary = computePaymentSummary(obj);
   return obj;
+}
+
+function serializeForViewer(booking, req) {
+  const row = serializeApplication(booking);
+  const cover = req.auth?.coverPermissions;
+  if (!cover || req.user.role !== "manager" || cleanEmail(row.memberEmail) === cleanEmail(req.user.email)) return row;
+  const fields = ["_id", "id", "displayId", "equipment", "machineryModel", "machineryUnitId",
+    "status", "startDate", "endDate", "createdAt", "submittedAt", "assignedDriver", "cancellationRequested", "cancellationRequestedAt"];
+  if (cover.bookings) fields.push("version", "memberName", "farmLocation", "memberPhone", "farmerPhone",
+    "clientPhone", "hectares", "bookingType", "paymentMethod", "paymentStatus", "managerRemarks");
+  if (cover.payments || cover.expenses) fields.push("totalAmount", "paymentTerms", "financials", "financialSummary");
+  if (cover.payments) fields.push("version", "memberName", "paymentMethod", "paymentStatus", "paymentHistory",
+    "refunds", "refundDetermination", "receiptNo", "paymentAmount", "ratePerHectare", "timeline");
+  return Object.fromEntries(fields.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]));
 }
 
 function getRequestIdempotencyKey(req) {
@@ -103,7 +118,8 @@ router.get("/applications", authenticate, async (req, res) => {
     const applications = await Application.find(filter).sort({ createdAt: -1 }).lean();
 
     // Ensure clientAvatar and memberPhone / farmerPhone / clientPhone are populated from Account
-    const allEmails = [...new Set(applications.map((a) => a.memberEmail).filter(Boolean))];
+    const mayReadContacts = !req.auth?.coverPermissions || req.user.role !== "manager" || req.auth.coverPermissions.bookings;
+    const allEmails = mayReadContacts ? [...new Set(applications.map((a) => a.memberEmail).filter(Boolean))] : [];
     if (allEmails.length > 0) {
       const accounts = await Account.find({ email: { $in: allEmails } }).select("email phone avatar").lean();
       const accountMap = new Map(accounts.map((acc) => [acc.email.toLowerCase(), acc]));
@@ -150,7 +166,7 @@ router.get("/applications", authenticate, async (req, res) => {
       });
     }
 
-    res.json(applications.map(serializeApplication));
+    res.json(applications.map((booking) => serializeForViewer(booking, req)));
   } catch (error) {
     rethrowConcurrency(error);
     console.error("Error fetching applications:", error);
@@ -308,8 +324,44 @@ router.post("/applications", authenticate, async (req, res) => {
     const cashPaymentOption = paymentMethod === "Cash" ? clean(req.body.cashPaymentOption) || "Upon Pickup" : "";
     let gcashProof = paymentMethod === "GCash" ? clean(req.body.gcashProof) : "";
 
+    let gcashOcr;
+    let verifiedGcashReference;
+    if (paymentMethod === "GCash") {
+      const imageDataUrl = gcashProof.startsWith("data:image/") ? gcashProof : "";
+      if (isStaff && !imageDataUrl) return fail(res, 400, "Upload a GCash receipt image.");
+      if (imageDataUrl || gcashProof.startsWith("http")) {
+        const scan = await ocrService.scanGcashReceipt({
+          imageDataUrl,
+          imageUrl: imageDataUrl ? "" : gcashProof,
+          expectedAmount: totalAmount,
+        }).catch(() => null);
+        if (scan?.ok) gcashOcr = scan.extracted;
+      }
+      if (isStaff && !gcashOcr?.isGcashReceipt) {
+        return fail(res, 422, "Could not confirm a GCash receipt. Upload a clear GCash receipt or retry the scan.");
+      }
+      if (isStaff && (!gcashOcr.referenceNumber || !gcashOcr.amount || !/\d{1,2}:\d{2}/.test(gcashOcr.dateTime))) {
+        return fail(res, 422, "The receipt must show the amount, reference number, date, and time.");
+      }
+      if (isStaff && Math.round(gcashOcr.amount * 100) !== Math.round(totalAmount * 100)) {
+        return fail(res, 422, "The GCash receipt amount must match the booking total.");
+      }
+      if (isStaff && !gcashOcr.matchesKimpcNumber) {
+        return fail(res, 422, "The GCash receipt must show KIMPC as the recipient.");
+      }
+      if (gcashOcr?.referenceNumber) {
+        const reference = gcashOcr.referenceNumber.replace(/[\s-]/g, "");
+        if (await ocrService.checkDuplicateReference(reference, null, true)) {
+          return fail(res, 409, "This GCash receipt reference has already been used.");
+        }
+        if (gcashOcr.isGcashReceipt) {
+          await Application.init();
+          verifiedGcashReference = reference;
+        }
+      }
+    }
+
     // Upload GCash receipt proof to Cloudinary if base64 data URI provided
-    const rawGcashProofInput = gcashProof;
     if (paymentMethod === "GCash" && gcashProof && gcashProof.startsWith("data:image/")) {
       try {
         const uploadResult = await cloudinaryService.uploadImage(gcashProof, {
@@ -319,46 +371,6 @@ router.post("/applications", authenticate, async (req, res) => {
         gcashProof = uploadResult.url;
       } catch (err) {
         console.warn("Could not upload GCash proof to Cloudinary, saving local fallback/base64:", err.message);
-      }
-    }
-
-    let gcashOcr = undefined;
-    if (paymentMethod === "GCash" && gcashProof) {
-      if (isStaff && req.body.gcashOcr && (req.body.gcashOcr.referenceNumber || req.body.gcashOcr.rawText)) {
-        const o = req.body.gcashOcr;
-        const cleanRef = clean(o.referenceNumber || "");
-        const dup = await ocrService.checkDuplicateReference(cleanRef).catch(() => false);
-        gcashOcr = {
-          referenceNumber: cleanRef,
-          amount: o.amount != null && Number.isFinite(Number(o.amount)) ? Number(o.amount) : null,
-          dateTime: clean(o.dateTime || ""),
-          recipientText: clean(o.recipientText || ""),
-          matchesKimpcNumber: Boolean(o.matchesKimpcNumber),
-          amountMatchesExpected:
-            o.amount != null && Number.isFinite(Number(o.amount))
-              ? Math.abs(Number(o.amount) - totalAmount) < 1
-              : null,
-          isDuplicateReference: dup,
-          rawText: String(o.rawText || "").slice(0, 2000),
-          scannedAt: o.scannedAt ? new Date(o.scannedAt) : new Date(),
-          source: clean(o.source || "ocr.space"),
-        };
-      } else {
-        try {
-          const ocrRes = await ocrService.scanGcashReceipt({
-            imageDataUrl: rawGcashProofInput.startsWith("data:image/") ? rawGcashProofInput : "",
-            imageUrl: gcashProof.startsWith("http") ? gcashProof : "",
-            expectedAmount: totalAmount,
-          });
-          if (ocrRes.ok && ocrRes.extracted) {
-            gcashOcr = {
-              ...ocrRes.extracted,
-              scannedAt: new Date(),
-            };
-          }
-        } catch {
-          // Non-blocking fallback if OCR provider times out
-        }
       }
     }
 
@@ -407,6 +419,7 @@ router.post("/applications", authenticate, async (req, res) => {
       cashPaymentOption,
       gcashProof,
       ...(gcashOcr ? { gcashOcr } : {}),
+      ...(verifiedGcashReference ? { verifiedGcashReference } : {}),
       receiptNo,
       paymentHistory: [],
       refunds: [],
@@ -428,7 +441,7 @@ router.post("/applications", authenticate, async (req, res) => {
 
     await logAudit({
       action: "BOOKING_REQUESTED",
-      actorEmail: memberEmail || req.user?.email || "anonymous",
+      actorEmail: req.user?.email || memberEmail || "anonymous",
       actorRole: req.user?.role || "member",
       targetEmail: memberEmail,
       targetName: memberName,
@@ -470,6 +483,9 @@ router.post("/applications", authenticate, async (req, res) => {
 
     res.status(201).json(application);
   } catch (error) {
+    if (error.code === 11000 && error.keyPattern?.verifiedGcashReference) {
+      return fail(res, 409, "This GCash receipt reference has already been used.");
+    }
     rethrowConcurrency(error);
     console.error("Error creating application:", error);
     res.status(500).json({ error: "Failed to create application." });
@@ -478,8 +494,11 @@ router.post("/applications", authenticate, async (req, res) => {
 
 router.get("/applications/:id/payment-document", authenticate, async (req, res) => {
   const booking = await findApplicationByAnyId(req.params.id);
-  if (!booking || (!["admin", "manager"].includes(req.user.role) &&
-    cleanEmail(booking.memberEmail) !== cleanEmail(req.user.email))) return fail(res, 404, "Booking not found.");
+  const staffAllowed = ["admin", "manager"].includes(req.user.role) &&
+    (!req.auth?.coverPermissions || req.auth.coverPermissions.payments);
+  if (!booking || (!staffAllowed && cleanEmail(booking.memberEmail) !== cleanEmail(req.user.email))) {
+    return fail(res, 404, "Booking not found.");
+  }
   const invoice = req.query.type === "invoice";
   const payment = !invoice && booking.paymentHistory.find((entry) => String(entry._id) === req.query.payment && !entry.isVoided && entry.receiptNo);
   if (!invoice && !payment) return fail(res, 404, "Receipt not found.");
@@ -545,7 +564,7 @@ router.get("/applications/:id", authenticate, async (req, res) => {
         }
       }
     }
-    res.json(serializeApplication(appObj));
+    res.json(serializeForViewer(appObj, req));
   } catch (error) {
     rethrowConcurrency(error);
     console.error("Error fetching application:", error);
@@ -576,6 +595,9 @@ async function findApplicationByAnyId(rawIdInput) {
  * Shared validated & idempotent payment recording helper used by POST /payments and legacy PATCH /applications/:id.
  */
 async function recordApplicationPayment(existing, req) {
+  if (req.auth?.coverPermissions && req.auth.coverPermissions.payments !== "edit") {
+    return { ok: false, status: 403, error: "Payment recording permission is required." };
+  }
   if (!existing.financials) existing.financials = {};
   if (!Array.isArray(existing.paymentHistory)) existing.paymentHistory = [];
   if (!Array.isArray(existing.timeline)) existing.timeline = [];
@@ -680,7 +702,27 @@ async function recordApplicationPayment(existing, req) {
     ? "Down Payment"
     : "Partial Rental Payment";
   const paymentType = clean(req.body?.paymentType) || defaultType;
-  const proofOfPayment = clean(req.body?.proofOfPayment);
+  if ((settings.fullPayment && ["Down Payment", "Partial Rental Payment"].includes(paymentType)) ||
+      (!settings.partialPayments && paymentType === "Partial Rental Payment")) {
+    return { ok: false, status: 400, error: "This payment type is disabled in Payment Settings." };
+  }
+  let proofOfPayment = clean(req.body?.proofOfPayment);
+  if (req.body?.paymentScreenshot !== undefined) {
+    const screenshot = req.body.paymentScreenshot;
+    if (!["gcash", "bank transfer"].includes(paymentMethod.toLowerCase()) ||
+        typeof screenshot !== "string" || screenshot.length > 7_000_000 ||
+        !/^data:image\/(?:jpeg|png|webp);base64,/i.test(screenshot)) {
+      return { ok: false, status: 400, error: "Upload a JPG, PNG, or WebP payment screenshot up to 5 MB." };
+    }
+    try {
+      proofOfPayment = cloudinaryService.normalizeImageInput(screenshot);
+      const [mime, base64] = proofOfPayment.split(",", 2);
+      if (!/^data:image\/(?:jpeg|png|webp);base64$/i.test(mime) ||
+          Buffer.byteLength(base64, "base64") > 5 * 1024 * 1024) throw new Error("Unsupported image");
+    } catch {
+      return { ok: false, status: 400, error: "The payment screenshot could not be read." };
+    }
+  }
   const notes = clean(req.body?.notes);
 
   existing.paymentHistory.push({
@@ -1160,7 +1202,12 @@ const handleApplicationUpdate = async (req, res) => {
         nowTs,
       });
     }
-    await saveVersioned(existing);
+    if (newStatus === "Approved" || newStatus === "Checked-Out") {
+      const reservation = await reserveMachinery(existing, () => saveVersioned(existing));
+      if (reservation.blocked) return fail(res, 409, "Machinery is already reserved or under maintenance for these dates.");
+    } else {
+      await saveVersioned(existing);
+    }
 
     // Push approved bookings to Google Calendar (try/catch safe)
     if (newStatus === "Approved") {
@@ -1581,7 +1628,8 @@ router.post("/applications/:id/decline-cancellation", authManager, async (req, r
       actor: "Manager",
       note: `Declined: ${reason}`,
     });
-    await saveVersioned(existing);
+    const reservation = await reserveMachinery(existing, () => saveVersioned(existing));
+    if (reservation.blocked) return fail(res, 409, "Machinery is already reserved or under maintenance for these dates.");
 
     // Notify member
     await Notification.create({

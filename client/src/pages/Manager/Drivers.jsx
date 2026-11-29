@@ -1,3 +1,4 @@
+import ManagerHistoryButton from "../../components/ManagerHistoryButton";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import AdminTablePagination from "../../components/AdminTablePagination";
 import { ADMIN_PAGE_SIZE } from "../../utils/adminTablePagination";
@@ -419,6 +420,9 @@ export default function Drivers() {
     return Array.isArray(cached) ? cached : (cached?.data || []);
   });
   // Selected driver detail panel (Default: null until selected/clicked)
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [archivedDrivers, setArchivedDrivers] = useState([]);
+  const [driverHistoryMessage, setDriverHistoryMessage] = useState("");
   const [selectedDriver, setSelectedDriver] = useState(null);
   // Live applications / bookings
   const [liveBookings, setLiveBookings] = useState(() => {
@@ -670,8 +674,21 @@ export default function Drivers() {
   };
 
   // Filtered list
+  useEffect(() => {
+    if (!historyOpen) return;
+    let active = true;
+    api("/drivers?archived=true", { skipCache: true }).then(({ ok, data }) => {
+      if (!active) return;
+      if (ok && Array.isArray(data?.data)) {
+        setArchivedDrivers(data.data.map((driver) => ({ ...driver, id: driver._id })));
+        setDriverHistoryMessage("");
+      } else setDriverHistoryMessage("Could not load archived drivers.");
+    }).catch(() => { if (active) setDriverHistoryMessage("Could not load archived drivers."); });
+    return () => { active = false; };
+  }, [historyOpen]);
+
   const filteredDrivers = useMemo(() => {
-    let result = drivers.filter((d) => {
+    let result = (historyOpen ? archivedDrivers : drivers).filter((d) => {
       const matchesSearch =
         !searchQuery.trim() ||
         d.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -681,7 +698,7 @@ export default function Drivers() {
       const matchesStatus =
         filterStatus === "All" || d.status.toLowerCase() === filterStatus.toLowerCase();
 
-      return matchesSearch && matchesStatus;
+      return matchesSearch && (historyOpen || matchesStatus);
     });
 
     result.sort((a, b) => {
@@ -692,7 +709,7 @@ export default function Drivers() {
     });
 
     return result;
-  }, [drivers, searchQuery, filterStatus, sortBy]);
+  }, [drivers, archivedDrivers, historyOpen, searchQuery, filterStatus, sortBy]);
 
   const currentPage = adminPagination ? Math.min(requestedPage, Math.max(1, Math.ceil(filteredDrivers.length / pageSize))) : requestedPage;
   const totalPages = Math.ceil(filteredDrivers.length / pageSize) || 1;
@@ -814,7 +831,7 @@ export default function Drivers() {
   const handleDeleteDriver = async (driver) => {
     if (!driver) return;
     const targetId = driver._id || driver.id;
-    if (!window.confirm(`Are you sure you want to delete driver "${driver.name}" from the database?`)) return;
+    if (!window.confirm(`Are you sure you want to archive driver "${driver.name}"?`)) return;
     try {
       const res = await api(`/drivers/${targetId}`, { method: "DELETE" });
       if (res && res.ok) {
@@ -823,10 +840,10 @@ export default function Drivers() {
           setSelectedDriver(null);
         }
       } else {
-        alert(res?.data?.error || "Failed to delete driver.");
+        alert(res?.data?.error || "Failed to archive driver.");
       }
     } catch (err) {
-      console.error("Error deleting driver:", err);
+      console.error("Error archiving driver:", err);
     }
   };
 
@@ -880,6 +897,7 @@ export default function Drivers() {
             />
           </div>
 
+          <ManagerHistoryButton subject="Drivers" active={historyOpen} onClick={() => { setHistoryOpen(!historyOpen); setCurrentPage(1); setSelectedDriver(null); }} />
           <button
             className="wz-btn-add-driver"
             onClick={() => {
@@ -900,6 +918,7 @@ export default function Drivers() {
           </button>
         </div>
 
+        {historyOpen && driverHistoryMessage && <p role="status">{driverHistoryMessage}</p>}
         {/* ================= Body Layout: Driver Directory Table + Driver Detail Panel ================= */}
         <div className="wz-drivers-body-layout">
           {/* Driver Directory Table Card */}
@@ -1056,13 +1075,15 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
 
                 <div className="wz-driver-profile-actions">
                   <button
+                    disabled={historyOpen}
                     className="wz-btn-driver-ban"
-                    title="Delete Driver"
+                    title="Archive driver"
                     onClick={() => handleDeleteDriver(selectedDriver)}
                   >
-                    🗑
+                    Archive
                   </button>
                   <button
+                    disabled={historyOpen}
                     className="wz-btn-driver-edit"
                     title="Edit Driver Profile"
                     onClick={() => {

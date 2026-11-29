@@ -6,6 +6,7 @@ import { BrowserRouter } from "react-router-dom";
 import "./styles/dark-auto.css";
 import "./styles/dark-fixes.css";
 import App from "./App";
+import PageErrorBoundary from "./components/PageErrorBoundary";
 import { AuthProvider } from "./context/AuthContext";
 import "./services/theme";
 
@@ -16,9 +17,11 @@ import "./styles/login-coop.css";
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
     <BrowserRouter>
-      <AuthProvider>
-        <App />
-      </AuthProvider>
+      <PageErrorBoundary>
+        <AuthProvider>
+          <App />
+        </AuthProvider>
+      </PageErrorBoundary>
     </BrowserRouter>
   </React.StrictMode>
 );

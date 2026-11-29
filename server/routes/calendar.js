@@ -314,7 +314,7 @@ router.post("/sync-now", resolveManager, async (req, res) => {
 
 /**
  * GET /api/calendar/weather
- * Manager-only endpoint: returns 3-day Kalilangan, Bukidnon weather forecast (briefly cached)
+ * Manager-only endpoint: returns up to 7 days of Kalilangan, Bukidnon weather forecast (briefly cached)
  */
 router.get("/weather", resolveManager, async (req, res) => {
   try {
@@ -327,7 +327,7 @@ router.get("/weather", resolveManager, async (req, res) => {
       });
     }
     const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
-    const data = await weatherService.getKalilanganForecast(forceRefresh);
+    const data = await weatherService.getKalilanganForecast(forceRefresh, 7);
     if (!data.ok) {
       return res.status(503).json(data);
     }

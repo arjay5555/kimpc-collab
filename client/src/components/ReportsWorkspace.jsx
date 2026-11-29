@@ -1,3 +1,6 @@
+import ReportPaperView, { ReportPaperSize, ReportViewToggle } from "./ReportPaperPreview";
+import { readStoredExpenses } from "../utils/expenseStorage";
+import { getCoverPermissions } from "../services/coverAccess";
 import React, { useState, useEffect, useMemo } from "react";
 import { useAuth } from "../context/AuthContext";
 import AdminTablePagination from "./AdminTablePagination";
@@ -16,13 +19,20 @@ const CSV_COLUMNS = {
   booking: [["Booking ID", "bookingId"], ["Member", "memberName"], ["Machinery", "equipment"],
     ["Rental period", "rentalDates"], ["Days", "daysCount"], ["Total fee (PHP)", "totalAmount"], ["Status", "status"], ["Return", "returnStatus"]],
   machinery_usage: [["Asset code", "unitId"], ["Machinery", "unitName"], ["Category", "category"], ["Rental days", "rentalDays"],
-    ["Meter reading", "engineHours"], ["Completed maintenance", "completedMaintenanceCount"], ["Maintenance cost (PHP)", "maintenanceCost"], ["Unavailable days", "daysUnavailable"]],
+    ["Meter reading", "engineHours"], ["Completed maintenance", "completedMaintenanceCount"], ["Maintenance cost (PHP)", "maintenanceCost"], ["Unavailable days", "daysUnavailable"], ["Current condition", "fleetStatus"], ["Income (PHP)", "unitIncome"], ["Expenses (PHP)", "unitExpenses"], ["Net (PHP)", "netIncome"]],
   collections: [["Reference", "id"], ["Date (PHT)", "date"], ["Member", "client"], ["Machinery", "unit"], ["Method", "method"], ["Amount (PHP)", "amount"]],
   refunds: [["Reference", "id"], ["Date (PHT)", "date"], ["Member", "client"], ["Machinery", "unit"], ["Method", "method"], ["Reason", "reason"], ["Amount (PHP)", "amount"]],
   expenses: [["Expense ID", "id"], ["Date (PHT)", "date"], ["Category", "category"], ["Machinery", "unit"], ["Notes", "notes"], ["Amount (PHP)", "amount"]],
   outstanding: [["Booking ID", "bookingId"], ["Member", "client"], ["Machinery", "unit"], ["Due date", "dueDate"],
     ["Total fee (PHP)", "totalFee"], ["Paid (PHP)", "amountPaid"], ["Balance (PHP)", "balance"], ["Status", "status"]],
 };
+
+function reportRequest(reportType) {
+  if (reportType === "booking" || getCoverPermissions()) return {};
+  const browserExpenses = (readStoredExpenses() || []).map(({id, date, amount, title, category, unitId}) =>
+    ({id, date, amount, title, category, unitId}));
+  return browserExpenses.length ? { method: "POST", body: { browserExpenses } } : {};
+}
 
 const DATE_PRESETS = [
   { id: "this_month", label: "This Month" },
@@ -101,17 +111,18 @@ function buildKpiCards(reportData) {
 
   if (reportType === "booking") {
     return [
-      { label: "Active / Ongoing", value: metrics.ongoing || 0, sub: "Approved & in-field" },
+      { label: "Bookings", value: metrics.filteredRowsCount ?? 0, sub: "Matching the selected status" },
     ];
   }
 
   if (reportType === "machinery" || reportType === "machinery_usage") {
     return [
-      { label: "Units Tracked", value: metrics.totalUnitsTracked || 0, sub: "Active fleet size" },
-      { label: "Units Utilized", value: metrics.unitsUtilized || 0, sub: "With rentals in period" },
-      { label: "Total Rental Days", value: metrics.totalRentalDays || 0, sub: "Days in service" },
-      { label: "Maintenances", value: metrics.completedMaintenances || 0, sub: "Completed jobs" },
-      { label: "Maintenance Cost", value: formatPeso(metrics.totalMaintenanceCost), sub: "Repairs & servicing" },
+      { label: "Units tracked", value: metrics.totalUnits || 0, sub: "Selected machinery" },
+      { label: "Available", value: metrics.availableCount || 0, sub: "Current fleet status" },
+      { label: "Under maintenance", value: metrics.maintenanceCount || 0, sub: "Current fleet status" },
+      { label: "Retired", value: metrics.retiredCount || 0, sub: "Current fleet status" },
+      { label: "Income", value: formatPeso(metrics.totalIncome), sub: "Payments less refunds" },
+      { label: "Expenses", value: formatPeso(metrics.totalExpenses), sub: "Maintenance and recorded expenses" },
     ];
   }
 
@@ -175,6 +186,9 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
   const [reportData, setReportData] = useState(null);
   const [unitsOptions, setUnitsOptions] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [paperSize, setPaperSize] = useState("A4");
+  const [view, setView] = useState("paper");
+  const [orientation, setOrientation] = useState(null);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -233,7 +247,7 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
       setLoading(true);
       setError(null);
       try {
-        const res = await api(`/manager/reports/preview?${query}`);
+        const res = await api(`/manager/reports/preview?${query}`, { ...reportRequest(filters.reportType), skipCache: true });
         if (cancelled) return;
         if (res.ok && res.data?.report) {
           setReportData(res.data.report);
@@ -280,6 +294,7 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
     setError(null);
 
     const query = new URLSearchParams({
+      paperSize,
       reportType: filters.reportType,
       startDate: filters.startDate,
       endDate: filters.endDate,
@@ -290,8 +305,11 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
 
     try {
       const token = getAuthToken();
+      const request = reportRequest(filters.reportType);
       const res = await fetch(`/api/manager/reports/pdf?${query}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        method: request.method,
+        headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(request.body && { "Content-Type": "application/json" }) },
+        body: request.body && JSON.stringify(request.body),
       });
 
       if (!res.ok) {
@@ -353,14 +371,17 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
   const isFinancialReport =
     reportData?.reportType === "financial" || reportData?.reportType === "financial_summary";
 
+  const columns = reportData && CSV_COLUMNS[isFinancialReport ? financialTab : reportData.reportType];
+  const exportTitle = reportData && "KIMPC " + getSectionHeading(reportData.reportType, financialTab);
+  const exportScope = reportData ? [reportData.period?.label, "Machinery: " + (reportData.appliedFilters?.unitLabel || "All Units"),
+    ...(filters.status !== "all" ? ["Status: " + filters.status] : []),
+    ...(filters.paymentMethod !== "all" ? ["Payment method: " + filters.paymentMethod] : []),
+    ...(searchQuery.trim() ? ["Search: " + searchQuery.trim()] : [])].filter(Boolean) : [];
+
   function handleDownloadCsv() {
-    const columns = CSV_COLUMNS[isFinancialReport ? financialTab : reportData.reportType];
     downloadReportCsv({
-      title: "KIMPC " + getSectionHeading(reportData.reportType, financialTab),
-      scope: [reportData.period.label, "Machinery: " + reportData.appliedFilters.unitLabel,
-        ...(filters.status !== "all" ? ["Status: " + filters.status] : []),
-        ...(filters.paymentMethod !== "all" ? ["Payment method: " + filters.paymentMethod] : []),
-        ...(searchQuery.trim() ? ["Search: " + searchQuery.trim()] : [])],
+      title: exportTitle,
+      scope: exportScope,
       headers: columns.map(([label]) => label),
       rows: filteredRows.map((row) => columns.map(([, key]) => row[key])),
     });
@@ -397,6 +418,8 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
           </div>
 
           <div className="wz-admin-report-downloads">
+          <ReportViewToggle value={view} onChange={setView} />
+          <ReportPaperSize value={paperSize} onChange={setPaperSize} />
           {adminPagination && <button type="button" className="wz-rpt-export-btn"
             disabled={loading || hasInvalidDates || Boolean(error) || !reportData} onClick={handleDownloadCsv}>Download CSV</button>}
           <button
@@ -472,7 +495,10 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                 onChange={(e) => updateFilter({ status: e.target.value })}
               >
                 <option value="all">All Statuses</option>
+                <option value="Returned">Returned</option>
                 <option value="Completed">Completed</option>
+                <option value="Cancellation Requested">Cancellation Requested</option>
+                <option value="overdue">Overdue</option>
                 <option value="Approved">Approved</option>
                 <option value="Checked-Out">Checked-Out</option>
                 <option value="Pending">Pending</option>
@@ -602,6 +628,23 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
             </div>
           </div>
 
+          {view === "paper" && !loading && columns ? (
+            <ReportPaperView
+              title={exportTitle}
+              scope={exportScope}
+              headers={columns.map(([label]) => label)}
+              rows={filteredRows.map((row) => columns.map(([label, key]) =>
+                label.includes("(PHP)") ? formatPeso(row[key]) : String(row[key] ?? "")))}
+              numeric={columns.map(([label]) => label.includes("(PHP)"))}
+              totals={kpiCards.map((card) => [card.label, String(card.value)])}
+              paperSize={paperSize}
+              orientation={orientation}
+              onOrientationChange={setOrientation}
+              preparedBy={user?.fullName}
+              preparedRole={user?.role === "admin" ? "System Administrator" : "Operations Manager"}
+              emptyText={searchQuery ? `No entries match "${searchQuery}".` : `No records found for ${filters.startDate} to ${filters.endDate}.`}
+            />
+          ) : <>
           <div className="wz-table-responsive">
             {loading ? (
               <div style={{ padding: "48px 20px", textAlign: "center", color: "var(--wz-text-muted, #64748b)", fontSize: "0.88rem" }}>
@@ -720,7 +763,11 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                         <th>Meter Reading</th>
                         <th>Maintenances</th>
                         <th>Maint. Cost</th>
-                        <th>Unavailable</th>
+                        <th>Unavailable Days</th>
+                        <th>Current Condition</th>
+                        <th>Income</th>
+                        <th>Expenses</th>
+                        <th>Net</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -728,7 +775,7 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                         <tr key={row.unitId}>
                           <td style={{ fontWeight: 700, color: "var(--wz-text-muted, #0284c7)" }}>{row.unitId}</td>
                           <td>
-                            <div style={{ fontWeight: 600, color: "var(--wz-text-main, #1e293b)" }}>{row.name}</div>
+                            <div style={{ fontWeight: 600, color: "var(--wz-text-main, #1e293b)" }}>{row.unitName || row.name}</div>
                             {row.model && (
                               <div style={{ fontSize: "0.75rem", color: "var(--wz-text-muted, #64748b)" }}>{row.model}</div>
                             )}
@@ -736,10 +783,10 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                           <td>{row.category}</td>
                           <td style={{ fontWeight: 600 }}>{row.rentalDays} days</td>
                           <td>
-                            {row.meterReading === "Unavailable" ? (
+                            {row.engineHours === "Unavailable" ? (
                               <span style={{ color: "var(--wz-text-muted, #94a3b8)", fontSize: "0.8rem" }}>Unavailable</span>
                             ) : (
-                              <span style={{ fontWeight: 600 }}>{row.meterReading}</span>
+                              <span style={{ fontWeight: 600 }}>{row.engineHours}</span>
                             )}
                           </td>
                           <td>
@@ -750,9 +797,13 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                             {row.daysUnavailable > 0 ? (
                               <span style={{ color: "var(--wz-text-muted, #d97706)", fontWeight: 600 }}>{row.daysUnavailable} days</span>
                             ) : (
-                              <span style={{ color: "var(--wz-text-muted, #16a34a)" }}>Available</span>
+                              <span style={{ color: "var(--wz-text-muted, #16a34a)" }}>0 days</span>
                             )}
                           </td>
+                          <td>{row.fleetStatus}</td>
+                          <td>{formatPeso(row.unitIncome)}</td>
+                          <td>{formatPeso(row.unitExpenses)}</td>
+                          <td>{formatPeso(row.netIncome)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -958,6 +1009,7 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
               </div>
             )
           )}
+          </>}
         </section>
       </main>
     </div>

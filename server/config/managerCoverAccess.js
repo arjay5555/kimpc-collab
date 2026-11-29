@@ -7,7 +7,7 @@ const VIEW_ONLY_FEATURES = ["dashboard", "expenses", "reports", "auditLogs"];
 
 // Paths are relative to /api with no query string. First matching rule wins.
 const READ_RULES = [
-  { re: /^\/admin\/audit-logs\/?$/, features: ["auditLogs"], role: "admin" },
+  { re: /^\/manager\/audit-logs\/?$/, features: ["auditLogs"] },
   { re: /^\/manager\/dashboard(\/|$)/, features: ["dashboard"] },
   { re: /^\/weather(\/|$)/, features: ["dashboard"] },
   { re: /^\/manager\/reports(\/|$)/, features: ["reports"] },

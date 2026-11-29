@@ -36,6 +36,7 @@ const applicationSchema = new mongoose.Schema(
     paymentMethod: { type: String, default: "Cash" },
     cashPaymentOption: { type: String, default: "" },
     gcashProof: { type: String, default: "" },
+    verifiedGcashReference: { type: String, unique: true, sparse: true },
     gcashOcr: {
       referenceNumber: { type: String, default: "" },
       amount: { type: Number, default: null },

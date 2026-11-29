@@ -1,3 +1,4 @@
+const { reserveMachinery } = require("../services/reservationGuard");
 const mongoose = require("mongoose");
 const Application = require("../models/Application");
 const MachineryMaintenance = require("../models/MachineryMaintenance");
@@ -235,11 +236,13 @@ async function approveBooking(req, res) {
   }
 
   const managerRemarks = clean(req.body?.remarks);
-  const approved = await Application.findOneAndUpdate(
+  const reservation = await reserveMachinery(booking, () => Application.findOneAndUpdate(
     { _id: booking._id, status: "Pending", version: booking.version },
     { $set: { status: "Approved", managerRemarks }, $inc: { version: 1 } },
     { new: true, runValidators: true }
-  );
+  ));
+  if (reservation.blocked) return res.status(409).json({ error: "Machinery is already reserved or under maintenance for these dates." });
+  const approved = reservation.value;
   if (!approved) throw await conflictOrNotFound(Application, booking._id);
 
   // Two-way sync: Push approved booking event to Manager Google Calendar
@@ -390,7 +393,8 @@ async function resolveBookingConflict(req, res) {
   booking.startDate = startDate;
   booking.endDate = endDate;
   booking.managerRemarks = clean(req.body.remarks) || booking.managerRemarks;
-  await saveVersioned(booking);
+  const reservation = await reserveMachinery(booking, () => saveVersioned(booking));
+  if (reservation.blocked) return res.status(409).json({ error: "Machinery is already reserved or under maintenance for these dates." });
 
   await logAudit({
     action: "BOOKING_SCHEDULE_RESOLVED",
@@ -465,7 +469,8 @@ async function extendBooking(req, res) {
   const previousEndDate = booking.endDate;
   booking.endDate = newEndDate;
   booking.managerRemarks = clean(req.body.remarks) || booking.managerRemarks;
-  await saveVersioned(booking);
+  const reservation = await reserveMachinery(booking, () => saveVersioned(booking));
+  if (reservation.blocked) return res.status(409).json({ error: "Machinery is already reserved or under maintenance for these dates." });
   await logAudit({
     action: "BOOKING_EXTENDED",
     actorEmail: req.user.email,

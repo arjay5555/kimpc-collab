@@ -3,6 +3,7 @@ import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { getDashboardForRole } from "../services/api";
 import { getCoverPermissions, featureForPath, accessFor, firstAllowedPath } from "../services/coverAccess";
+import PageErrorBoundary from "./PageErrorBoundary";
 
 export default function ProtectedRoute({ children, allowedRoles }) {
   const { user, loading, isAuthenticated } = useAuth();
@@ -32,5 +33,5 @@ export default function ProtectedRoute({ children, allowedRoles }) {
     if (fallback !== location.pathname) return <Navigate to={fallback} replace />;
   }
 
-  return children;
+  return <PageErrorBoundary key={location.pathname}>{children}</PageErrorBoundary>;
 }

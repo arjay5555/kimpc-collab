@@ -20,6 +20,13 @@ const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
 const request = require("supertest");
 const { MongoMemoryReplSet } = require("mongodb-memory-server");
+const bcrypt = require("bcryptjs");
+let developerMail;
+require("../services/mailer").sendDeveloperIntegrationAuthEmail = async (mail) => {
+  developerMail = mail;
+  return { sent: true };
+};
+process.env.SYSTEM_DEVELOPER_EMAIL = "developer@test.local";
 
 const app = require("../app");
 const { Account } = require("../models");
@@ -105,8 +112,75 @@ async function startTest(provider, values, expectedVersion) {
 }
 
 async function activate(provider, testId, values, expectedVersion) {
-  return auth(request(app).post(`/api/admin/integrations/${provider}/activate`)).send({ testId, values, expectedVersion });
+  return approvedChange(`/admin/integrations/${provider}/activate`, { testId, values, expectedVersion });
 }
+
+async function approvedChange(endpoint, change) {
+  const approvalId = require("crypto").randomUUID();
+  const action = require("../services/integrationApproval").fingerprint(endpoint, change);
+  await SystemSetting.create({ key: "dev_auth_req:" + approvalId, value: {
+    action, adminEmail: "adm@test.local", tokenVersion: 0, expiresAt: Date.now() + 60_000, status: "APPROVED",
+  } });
+  return auth(request(app).post("/api" + endpoint)).send({ ...change, approvalId });
+}
+
+test("admin integration writes require a matching, single-use approval", async () => {
+  const path = "/admin/settings/weather";
+  await auth(request(app).post("/api" + path)).send({ enabled: false }).expect(403);
+  const approvalId = require("crypto").randomUUID();
+  await SystemSetting.create({ key: "dev_auth_req:" + approvalId, value: {
+    action: require("../services/integrationApproval").fingerprint(path, { enabled: false }),
+    adminEmail: "adm@test.local", tokenVersion: 0, expiresAt: Date.now() + 60_000, status: "APPROVED",
+  } });
+  await auth(request(app).post("/api" + path)).send({ enabled: true, approvalId }).expect(403);
+  await auth(request(app).post("/api" + path)).send({ enabled: false, approvalId }).expect(200);
+  await auth(request(app).post("/api" + path)).send({ enabled: false, approvalId }).expect(403);
+});
+
+test("developer email link requires confirmation and a verified PIN", async () => {
+  const pin = "523918";
+  await Account.updateOne({ email: "adm@test.local" }, { adminPinHash: await bcrypt.hash(pin, 4) });
+  const endpoint = "/admin/settings/weather";
+  const payload = { endpoint, change: { enabled: false } };
+  await auth(request(app).post("/api/admin/integrations/dev-auth/request")).send(payload).expect(403);
+  const verified = await auth(request(app).post("/api/admin/verify-pin")).send({ pin }).expect(200);
+  const created = await auth(request(app).post("/api/admin/integrations/dev-auth/request"))
+    .send({ ...payload, pinProof: verified.body.deleteToken }).expect(200);
+  const link = new URL(developerMail.authorizeUrl);
+  await request(app).get(link.pathname + link.search).expect(200);
+  const change = () => auth(request(app).post("/api" + endpoint)).send({ ...payload.change, approvalId: created.body.requestId });
+  await change().expect(403);
+  await request(app).post(link.pathname).type("form").send({ token: link.searchParams.get("token") }).expect(200);
+  await change().expect(200);
+});
+
+test("PIN lockout survives across verification and change requests", async () => {
+  const pin = "523918";
+  await Account.updateOne({ email: "adm@test.local" }, { adminPinHash: await bcrypt.hash(pin, 4) });
+  const verify = (attempt) => auth(request(app).post("/api/admin/verify-pin")).send({ pin: attempt });
+  for (let i = 0; i < 4; i++) await verify("827314").expect(400);
+  await verify("827314").expect(429);
+  await verify(pin).expect(429);
+  await auth(request(app).post("/api/admin/change-pin"))
+    .send({ currentPin: pin, newPin: "758321", confirmPin: "758321" }).expect(429);
+});
+
+test("archive approval belongs to the issuing admin and records are preserved", async () => {
+  const pin = "523918";
+  await Account.updateOne({ email: "adm@test.local" }, { adminPinHash: await bcrypt.hash(pin, 4) });
+  const other = await Account.create({ fullName: "Other admin", email: "other-admin@test.local", passwordHash: "x", role: "admin" });
+  const booking = await require("../models/Application").create({
+    memberName: "Member", memberEmail: "mem@test.local", equipment: "Tractor", startDate: "2099-01-01", endDate: "2099-01-02",
+  });
+  const proof = await auth(request(app).post("/api/admin/verify-pin")).send({ pin, targetEmail: "mem@test.local" }).expect(200);
+  const archive = (token) => auth(request(app).delete("/api/accounts/mem%40test.local"), token).send({ deleteToken: proof.body.deleteToken });
+  await archive(generateUserToken(other)).expect(403);
+  await archive(adminToken).expect(200);
+  assert.equal((await Account.findOne({ email: "mem@test.local" })).isArchived, true);
+  assert.ok(await require("../models/Application").exists({ _id: booking.id }));
+  await auth(request(app).delete("/api/admin/audit-logs")).expect(200);
+  assert.ok(await require("../models/AuditLog").exists({ action: "ACCOUNT_ARCHIVED", isArchived: true }));
+});
 
 test("non-admins cannot read or test integrations", async () => {
   const r1 = await auth(request(app).get("/api/admin/integrations/config"), memberToken);
@@ -204,7 +278,7 @@ test("a newer test supersedes an older passed one", async () => {
 test("a concurrent configuration change blocks a stale activation", async () => {
   const res = await startTest("weather", { apiKey: GOOD_KEY }, 1);
   // Another admin switches the integration (version 1 -> 2) while the first result is pending.
-  const sw = await auth(request(app).post("/api/admin/integrations/weather/use-default")).send({ expectedVersion: 1 });
+  const sw = await approvedChange("/admin/integrations/weather/use-default", { expectedVersion: 1 });
   assert.equal(sw.status, 200);
   // Switching discards pending results (404) and bumps the version (409 if it were still held).
   const act = await activate("weather", res.body.test.id, { apiKey: GOOD_KEY }, 1);
@@ -223,7 +297,7 @@ test("Use Default switches back explicitly and blank secrets keep the saved cust
   const again = await startTest("weather", { apiKey: "" }, 2);
   assert.equal(again.body.test.status, "passed");
 
-  const sw = await auth(request(app).post("/api/admin/integrations/weather/use-default")).send({ expectedVersion: 2 });
+  const sw = await approvedChange("/admin/integrations/weather/use-default", { expectedVersion: 2 });
   assert.equal(sw.status, 200);
   assert.equal(sw.body.provider.mode, "default");
   assert.equal(sw.body.provider.custom, null);

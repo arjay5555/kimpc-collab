@@ -3,6 +3,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import AdminSidebar from "../../components/AdminSidebar";
 import AdminTopbar from "../../components/AdminTopbar";
+import ManagerSidebar from "../../components/ManagerSidebar";
+import ManagerTopbar from "../../components/ManagerTopbar";
 import PremiumIcon from "../../components/PremiumIcon";
 import SettingsModal from "../../components/SettingsModal";
 import { useAdminNotificationPreferences } from "../../utils/adminNotificationPreferences";
@@ -23,12 +25,17 @@ const notificationTypes = [
   { id: "otp", label: "One-time password requests", description: "When an account holder asks an admin for a temporary password." },
 ];
 
+const managerNotificationTypes = [
+  { id: "booking", label: "Booking requests", description: "When a new equipment request needs review." },
+  { id: "cancellation", label: "Cancellation requests", description: "When a member requests to cancel a booking." },
+];
+
 const workspaceOptions = [
   { id: "compactSidebar", label: "Compact sidebar", description: "Fit more navigation items on screen." },
   { id: "showRole", label: "Show role in the header", description: "Display Administrator under your name." },
 ];
 
-function Preferences({ email, workspace }) {
+function Preferences({ email, workspace, manager }) {
   const { preferences, savePreferences } = useAdminNotificationPreferences(email);
   const [error, setError] = useState(false);
   return (
@@ -36,9 +43,9 @@ function Preferences({ email, workspace }) {
       <h2 id="notification-settings-heading">{workspace ? "Workspace layout" : "Notification preferences"}</h2>
       <p>{workspace ? "Customize your sidebar and header for this browser." :
         "Choose which alerts appear in your top-bar bell on this browser. The Notifications page still lists all current alerts."}</p>
-      {(workspace ? workspaceOptions : notificationTypes).map(({ id, label, description }) => (
+      {(workspace ? workspaceOptions : manager ? managerNotificationTypes : notificationTypes).map(({ id, label, description }) => (
         <label key={id} className="wz-admin-preference">
-          <span><strong>{label}</strong><small>{description}</small></span>
+          <span><strong>{label}</strong><small>{manager && id === "showRole" ? "Display Manager under your name." : description}</small></span>
           <input type="checkbox" checked={preferences[id]} onChange={(event) => {
             setError(!savePreferences({ ...preferences, [id]: event.target.checked }));
           }} />
@@ -49,20 +56,23 @@ function Preferences({ email, workspace }) {
   );
 }
 
-export default function AdminSettings() {
+export default function AdminSettings({ manager = false }) {
   const { user } = useAuth();
   const [params] = useSearchParams();
-  const section = sections.find(({ id }) => id === params.get("tab"))?.id || "profile";
+  const Sidebar = manager ? ManagerSidebar : AdminSidebar;
+  const Topbar = manager ? ManagerTopbar : AdminTopbar;
+  const availableSections = manager ? sections.filter(({ id }) => id !== "pin") : sections;
+  const section = availableSections.find(({ id }) => id === params.get("tab"))?.id || "profile";
 
   return (
     <div className="wz-dashboard-container">
-      <AdminSidebar />
+      <Sidebar />
       <main className="wz-content-wrapper">
-        <AdminTopbar title="My Settings" subtitle="Manage your account and personalize your workspace." />
+        <Topbar title="My Settings" subtitle="Manage your account and personalize your workspace." />
         <div className="wz-admin-settings-layout">
           <nav className="wz-admin-settings-nav" aria-label="My Settings sections">
-            {sections.map(({ id, label, icon }) => (
-              <Link key={id} to={{ pathname: "/admin/settings", search: id === "profile" ? "" : "?tab=" + id }}
+            {availableSections.map(({ id, label, icon }) => (
+              <Link key={id} to={{ pathname: manager ? "/manager/settings" : "/admin/settings", search: id === "profile" ? "" : "?tab=" + id }}
                 className="wz-admin-settings-link"
                 aria-current={section === id ? "page" : undefined}>
                 <PremiumIcon name={icon} size={18} />
@@ -72,7 +82,7 @@ export default function AdminSettings() {
           </nav>
           <div className="wz-admin-settings-panel">
             {section === "notifications" || section === "workspace"
-              ? <Preferences key={section} email={user?.email} workspace={section === "workspace"} />
+              ? <Preferences key={section} email={user?.email} workspace={section === "workspace"} manager={manager} />
               : <SettingsModal key={section} inline initialTab={section} />}
           </div>
         </div>

@@ -1,6 +1,7 @@
 const path = require("path");
 const fs = require("fs");
 const PDFDocument = require("pdfkit");
+const { listCashMovements, round2 } = require("../utils/paymentSummary");
 const {
   Application,
   MachineryUnit,
@@ -115,19 +116,22 @@ function validateFilters(query = {}) {
 /**
  * Fetch and build report data
  */
-async function getReportData(rawQuery = {}) {
+async function getReportData(rawQuery = {}, browserExpenses = []) {
   const filters = validateFilters(rawQuery);
   const { reportType, startDate, endDate, unitId, status, paymentMethod } = filters;
   const { start: startPHT, end: endPHT } = parsePHTBoundaries(startDate, endDate);
   const todayPHT = getPHTDateString();
+  const manualExpenses = (Array.isArray(browserExpenses) ? browserExpenses.slice(0, 5000) : []).filter((item) =>
+    item && !item.voidedAt && typeof item.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.date) &&
+    item.date >= startDate && item.date <= endDate && Number.isFinite(item.amount) && item.amount > 0);
 
   // Load all machinery units for label mapping and selector
-  const allUnits = await MachineryUnit.find({ isArchived: { $ne: true } })
-    .select("unitId name category brand model operatingHours currentMeterReading meterReadingUnit status operatingCondition")
+  const allUnits = await MachineryUnit.find(reportType === "machinery_usage" ? {} : { isArchived: { $ne: true } })
+    .select("unitId name category brand model operatingHours currentMeterReading meterReadingUnit status operatingCondition isArchived")
     .lean();
 
   const selectedUnitDoc = unitId !== "all" ? allUnits.find((u) => u.unitId === unitId) : null;
-  const unitLabel = selectedUnitDoc ? `${selectedUnitDoc.unitId} - ${selectedUnitDoc.name}` : "All Units";
+  const unitLabel = selectedUnitDoc ? `${selectedUnitDoc.unitId} - ${selectedUnitDoc.name}` : unitId === "all" ? "All Units" : unitId;
 
   let reportTitle = "Booking Report";
   let dateBasisLabel = "";
@@ -242,7 +246,7 @@ async function getReportData(rawQuery = {}) {
     });
 
     metrics = {
-      totalBookings: apps.length,
+      totalBookings: rows.length,
       pendingCount,
       approvedCount,
       checkedOutCount,
@@ -262,7 +266,7 @@ async function getReportData(rawQuery = {}) {
     dateBasisLabel = "Usage & Maintenance Dates (Recorded maintenance jobs and rental days within period)";
 
     // Units to include
-    const unitsToInspect = selectedUnitDoc ? [selectedUnitDoc] : allUnits;
+    const unitsToInspect = unitId === "all" ? allUnits : selectedUnitDoc ? [selectedUnitDoc] : [];
 
     // Fetch all overlapping applications within the period
     const appQuery = {
@@ -278,6 +282,28 @@ async function getReportData(rawQuery = {}) {
       endDate: { $gte: startDate },
     };
     const periodMaints = await MachineryMaintenance.find(maintQuery).lean();
+    const incomeByUnit = new Map();
+    const unitsById = new Map(allUnits.flatMap((unit) => [[unit.unitId, unit.unitId], [String(unit._id), unit.unitId]]));
+    const activityDates = { $gte: getPHTDateString(new Date(startPHT.getTime() - 86400000)), $lte: endDate + "\uffff" };
+    const financialBookings = await Application.find({
+      $or: [{ "paymentHistory.dateTime": activityDates },
+        { "paymentHistory.recordedAt": { $gte: startPHT, $lte: endPHT } },
+        { "refunds.refundDate": activityDates },
+        { "refunds.recordedAt": { $gte: startPHT, $lte: endPHT } },
+        { paymentDateTime: activityDates }, { createdAt: { $gte: startPHT, $lte: endPHT } }],
+    }).select("machineryUnitId equipment paymentHistory refunds paymentDateTime paymentStatus paymentAmount financials createdAt").lean();
+    for (const booking of financialBookings) {
+      const namedUnits = allUnits.filter((unit) => unit.name === booking.equipment);
+      const id = unitsById.get(booking.machineryUnitId) || (!booking.machineryUnitId && namedUnits.length === 1 ? namedUnits[0].unitId : "");
+      if (!id) continue;
+      const income = listCashMovements([booking]).reduce((sum, movement) => {
+        const raw = movement.date;
+        const date = new Date(typeof raw === "string" && /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?)?$/.test(raw)
+          ? (raw.length === 10 ? raw + "T00:00" : raw) + "+08:00" : raw);
+        return date >= startPHT && date <= endPHT ? sum + movement.amount : sum;
+      }, 0);
+      incomeByUnit.set(id, (incomeByUnit.get(id) || 0) + income);
+    }
 
     let totalRentalDaysAll = 0;
     let totalCompletedMaintAll = 0;
@@ -326,7 +352,8 @@ async function getReportData(rawQuery = {}) {
 
       // 3. Completed maintenance jobs and costs
       const unitMaints = periodMaints.filter(
-        (m) => m.equipmentUnitId === unit.unitId || m.equipmentName === unit.name
+        (m) => m.equipmentUnitId ? unitsById.get(m.equipmentUnitId) === unit.unitId :
+          m.equipmentName === unit.name && allUnits.filter((candidate) => candidate.name === unit.name).length === 1
       );
       const completedMaints = unitMaints.filter((m) => m.status === "Completed");
       const completedMaintCount = completedMaints.length;
@@ -348,6 +375,12 @@ async function getReportData(rawQuery = {}) {
       });
       totalDaysUnavailableAll += daysUnavailable;
 
+      const unitIncome = round2(incomeByUnit.get(unit.unitId) || 0);
+      const unitExpenses = round2(totalMaintCost + manualExpenses.reduce((sum, item) =>
+        unitsById.get(item.unitId) === unit.unitId ? sum + item.amount : sum, 0));
+      const fleetStatus = unit.operatingCondition === "Retired" || ["Dispose", "Retired"].includes(unit.status) ? "Retired"
+        : unit.operatingCondition === "Under Maintenance" || ["Maintenance", "Repair"].includes(unit.status) ? "Under Maintenance"
+        : unit.isArchived ? "Archived" : unit.status || "Unknown";
       return {
         unitId: unit.unitId,
         unitName: unit.name,
@@ -359,6 +392,7 @@ async function getReportData(rawQuery = {}) {
         maintenanceCost: totalMaintCost,
         daysUnavailable,
         operatingCondition: unit.operatingCondition || "Operational",
+        fleetStatus, unitIncome, unitExpenses, netIncome: round2(unitIncome - unitExpenses),
       };
     });
 
@@ -368,6 +402,11 @@ async function getReportData(rawQuery = {}) {
       totalRentalDays: totalRentalDaysAll,
       totalCompletedMaintenance: totalCompletedMaintAll,
       totalDaysUnavailable: totalDaysUnavailableAll,
+      availableCount: rows.filter((row) => row.fleetStatus === "Available").length,
+      retiredCount: rows.filter((row) => row.fleetStatus === "Retired").length,
+      maintenanceCount: rows.filter((row) => row.fleetStatus === "Under Maintenance").length,
+      totalIncome: round2(rows.reduce((sum, row) => sum + row.unitIncome, 0)),
+      totalExpenses: round2(rows.reduce((sum, row) => sum + row.unitExpenses, 0)),
     };
   }
 
@@ -535,6 +574,17 @@ async function getReportData(rawQuery = {}) {
       });
     });
 
+    for (const item of manualExpenses) {
+      if (unitId !== "all" && item.unitId !== unitId) continue;
+      totalExpenses += item.amount;
+      expenses.push({
+        id: String(item.id || "").slice(0, 80), date: item.date, amount: item.amount,
+        category: String(item.category || "Other").slice(0, 80),
+        unit: String(item.unitId || "Unassigned").slice(0, 80),
+        notes: String(item.title || "").slice(0, 140),
+      });
+    }
+
     // 4. Outstanding Booking Balances (Snapshot as of right now)
     const outstandingQuery = {
       status: { $in: ["Pending", "Approved", "Checked-Out"] },
@@ -619,9 +669,83 @@ async function getReportData(rawQuery = {}) {
   };
 }
 
-/**
- * Generate PDF document using PDFKit
- */
+function drawReportLetterhead(doc, reportTitle, lines, logo) {
+  const pageWidth = doc.page.width;
+  // Logo on upper left (40, 26)
+  const printLogoPath = path.join(__dirname, "../public/images/kimpc-logo-print.png");
+  const origLogoPath = path.join(__dirname, "../public/images/kimpc logo.png");
+  const logoPath = fs.existsSync(printLogoPath) ? printLogoPath : origLogoPath;
+  if (logo || fs.existsSync(logoPath)) {
+    try {
+      doc.image(logo || logoPath, 40, 26, { fit: [50, 50] });
+    } catch (err) {
+      console.warn("PDFKit logo draw notice:", err.message);
+    }
+  }
+
+  // Centered lines relative to the full page width
+  doc.font("Helvetica-Bold").fontSize(11).fillColor("#0f172a").text(
+    "KALILANGAN IRRIGATORS MULTI-PURPOSE COOPERATIVE",
+    0,
+    28,
+    { align: "center", width: pageWidth }
+  );
+
+  doc.font("Helvetica").fontSize(8).fillColor("#64748b").text(
+    "Kimagting, Ninoy Aquino, Kalilangan, Bukidnon",
+    0,
+    42,
+    { align: "center", width: pageWidth }
+  );
+
+  doc.font("Helvetica-Bold").fontSize(11).fillColor("#047857").text(
+    reportTitle.toUpperCase(),
+    0,
+    56,
+    { align: "center", width: pageWidth }
+  );
+
+  doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#334155");
+  let y = 71;
+  for (const line of lines) {
+    doc.text(line, 40, y, { align: "center", width: pageWidth - 80, height: 20, ellipsis: true });
+    y = doc.y + 2;
+  }
+  const dividerY = Math.max(86, y + 4);
+  doc.strokeColor("#cbd5e1").lineWidth(0.75).moveTo(40, dividerY).lineTo(pageWidth - 40, dividerY).stroke();
+
+  return dividerY + 12;
+}
+
+function drawReportFooter(doc, generatedAt, loggedInManager) {
+  const { width: pageWidth, height: pageHeight } = doc.page;
+  const range = doc.bufferedPageRange();
+  for (let i = range.start; i < range.start + range.count; i++) {
+    doc.switchToPage(i);
+    const oldBottomMargin = doc.page.margins.bottom;
+    doc.page.margins.bottom = 0;
+
+    doc.strokeColor("#cbd5e1").lineWidth(0.5).moveTo(40, pageHeight - 34).lineTo(pageWidth - 40, pageHeight - 34).stroke();
+
+    doc.font("Helvetica").fontSize(7.5).fillColor("#64748b").text(
+      `Page ${i + 1} of ${range.count}`,
+      0,
+      pageHeight - 25,
+      { align: "center", width: pageWidth, lineBreak: false }
+    );
+
+    const footerMeta = `Generated: ${generatedAt} | Generated by: ${loggedInManager}`;
+    doc.font("Helvetica").fontSize(6.8).fillColor("#64748b").text(
+      footerMeta,
+      40,
+      pageHeight - 25,
+      { align: "left", width: pageWidth / 2 - 55, lineBreak: false }
+    );
+
+    doc.page.margins.bottom = oldBottomMargin;
+  }
+}
+
 function generateReportPDF(reportData, stream, options = {}) {
   const { loggedInManager = "Operations Manager" } = options;
   const {
@@ -637,7 +761,7 @@ function generateReportPDF(reportData, stream, options = {}) {
 
   const doc = new PDFDocument({
     margin: 40,
-    size: "A4",
+    size: ["LETTER", "A4", "LEGAL"].includes(options.paperSize) ? options.paperSize : "A4",
     bufferPages: true,
   });
 
@@ -651,40 +775,6 @@ function generateReportPDF(reportData, stream, options = {}) {
   // Letterhead Drawer (Only on First Page)
   // -------------------------------------------------------------
   const drawLetterhead = () => {
-    // Logo on upper left (40, 26)
-    const printLogoPath = path.join(__dirname, "../public/images/kimpc-logo-print.png");
-    const origLogoPath = path.join(__dirname, "../public/images/kimpc logo.png");
-    const logoPath = fs.existsSync(printLogoPath) ? printLogoPath : origLogoPath;
-    if (options.logo || fs.existsSync(logoPath)) {
-      try {
-        doc.image(options.logo || logoPath, 40, 26, { fit: [50, 50] });
-      } catch (err) {
-        console.warn("PDFKit logo draw notice:", err.message);
-      }
-    }
-
-    // Centered lines relative to the full page width
-    doc.font("Helvetica-Bold").fontSize(11).fillColor("#0f172a").text(
-      "KALILANGAN IRRIGATORS MULTI-PURPOSE COOPERATIVE",
-      0,
-      28,
-      { align: "center", width: pageWidth }
-    );
-
-    doc.font("Helvetica").fontSize(8).fillColor("#64748b").text(
-      "Kimagting, Ninoy Aquino, Kalilangan, Bukidnon",
-      0,
-      42,
-      { align: "center", width: pageWidth }
-    );
-
-    doc.font("Helvetica-Bold").fontSize(11).fillColor("#047857").text(
-      reportTitle.toUpperCase(),
-      0,
-      56,
-      { align: "center", width: pageWidth }
-    );
-
     // Report Period in header
     let periodText = `Report Period: ${period.startDate} to ${period.endDate}`;
     if (appliedFilters && appliedFilters.unitId && appliedFilters.unitId !== "all") {
@@ -697,18 +787,7 @@ function generateReportPDF(reportData, stream, options = {}) {
       periodText += ` | Method: ${appliedFilters.paymentMethod}`;
     }
 
-    doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#334155").text(
-      periodText,
-      0,
-      71,
-      { align: "center", width: pageWidth }
-    );
-
-    // Thin divider line below letterhead
-    const dividerY = 86;
-    doc.strokeColor("#cbd5e1").lineWidth(0.75).moveTo(40, dividerY).lineTo(pageWidth - 40, dividerY).stroke();
-
-    return dividerY + 12;
+    return drawReportLetterhead(doc, reportTitle, [periodText], options.logo);
   };
 
   // -------------------------------------------------------------
@@ -823,6 +902,37 @@ function generateReportPDF(reportData, stream, options = {}) {
 
         currentY += 18;
       });
+    }
+    if (rows.length) {
+      currentY += 14;
+      checkPageBreak(50);
+      doc.font("Helvetica-Bold").fontSize(9).fillColor("#0f172a").text("PER-UNIT INCOME AND EXPENSES", 44, currentY);
+      currentY += 14;
+      doc.font("Helvetica").fontSize(8).text(
+        `Available: ${metrics.availableCount}   Under maintenance: ${metrics.maintenanceCount}   Retired: ${metrics.retiredCount}`,
+        44, currentY
+      );
+      currentY += 14;
+      doc.text(`Income: ${formatPesos(metrics.totalIncome)}   Expenses: ${formatPesos(metrics.totalExpenses)}   Net: ${formatPesos(metrics.totalIncome - metrics.totalExpenses)}`, 44, currentY);
+      currentY += 15;
+      const financeCols = [
+        { label: "Unit ID", x: 44, w: 70 },
+        { label: "Current condition", x: 116, w: 125 },
+        { label: "Income", x: 245, w: 95, align: "right" },
+        { label: "Expenses", x: 344, w: 95, align: "right" },
+        { label: "Net", x: 443, w: 108, align: "right" },
+      ];
+      currentY = drawTableHeader(financeCols, currentY);
+      for (const row of rows) {
+        checkPageBreak(18, financeCols);
+        const cells = [row.unitId, row.fleetStatus, formatPesos(row.unitIncome), formatPesos(row.unitExpenses), formatPesos(row.netIncome)];
+        doc.rect(40, currentY, contentWidth, 18).fillAndStroke("#ffffff", "#e2e8f0");
+        cells.forEach((value, index) => {
+          const { x, w, align } = financeCols[index];
+          doc.font("Helvetica").fontSize(7).fillColor("#0f172a").text(value, x, currentY + 5, { width: w, align, lineBreak: false });
+        });
+        currentY += 18;
+      }
     }
   }
 
@@ -971,31 +1081,7 @@ function generateReportPDF(reportData, stream, options = {}) {
   // -------------------------------------------------------------
   // Page Numbers: "Page X of Y" (Footer on every page)
   // -------------------------------------------------------------
-  const range = doc.bufferedPageRange();
-  for (let i = range.start; i < range.start + range.count; i++) {
-    doc.switchToPage(i);
-    const oldBottomMargin = doc.page.margins.bottom;
-    doc.page.margins.bottom = 0;
-
-    doc.strokeColor("#cbd5e1").lineWidth(0.5).moveTo(40, pageHeight - 34).lineTo(pageWidth - 40, pageHeight - 34).stroke();
-
-    doc.font("Helvetica").fontSize(7.5).fillColor("#64748b").text(
-      `Page ${i + 1} of ${range.count}`,
-      0,
-      pageHeight - 25,
-      { align: "center", width: pageWidth, lineBreak: false }
-    );
-
-    const footerMeta = `Generated: ${generatedAt} | Generated by: ${loggedInManager}`;
-    doc.font("Helvetica").fontSize(6.8).fillColor("#64748b").text(
-      footerMeta,
-      40,
-      pageHeight - 25,
-      { align: "left", width: 280, lineBreak: false }
-    );
-
-    doc.page.margins.bottom = oldBottomMargin;
-  }
+  drawReportFooter(doc, generatedAt, loggedInManager);
 
   doc.end();
 }
@@ -1003,6 +1089,9 @@ function generateReportPDF(reportData, stream, options = {}) {
 module.exports = {
   getReportData,
   generateReportPDF,
+  drawReportLetterhead,
+  drawReportFooter,
+  getPHTNowString,
   formatPesos,
   validateFilters,
 };

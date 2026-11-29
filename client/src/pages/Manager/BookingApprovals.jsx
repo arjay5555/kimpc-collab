@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { CHART_PERIODS, chartPeriod as getChartPeriod } from "../../utils/chartPeriods";
 import AdminTablePagination from "../../components/AdminTablePagination";
 import { ADMIN_PAGE_SIZE } from "../../utils/adminTablePagination";
 import { Link, useNavigate, useLocation } from "react-router-dom";
+import { accessFor } from "../../services/coverAccess";
 import { useAuth } from "../../context/AuthContext";
 import { api, getCachedApiData, onReloadLatest } from "../../services/api";
 import { computePaymentSummary } from "../../utils/paymentSummary";
@@ -13,6 +15,7 @@ import GcashOcrBadge from "../../components/GcashOcrBadge";
 import useBodyScrollLock from "../../hooks/useBodyScrollLock";
 import "../../styles/booking-approvals-fixes.css";
 import "../../styles/admin-kimpc.css";
+import "../../styles/manager-add-booking.css";
 
 const CURRENT_MOCK_YEAR = new Date().getFullYear();
 
@@ -138,6 +141,10 @@ function isBookingOlderThanThreeMonths(booking, now = new Date()) {
   return txDate.getTime() <= cutoff.getTime();
 }
 
+function getBookingCreatedTimestamp(booking) {
+  return Date.parse(booking.createdAt) || Date.parse(booking.submittedAt) || 0;
+}
+
 // Bidirectional Chart Data for the 12 months
 const MONTHLY_CHART_DATA = [
   { month: "Jan", done: 65, canceled: 50 },
@@ -156,6 +163,7 @@ const MONTHLY_CHART_DATA = [
 
 export default function BookingApprovals() {
   const { user, logout } = useAuth();
+  const canEditBookingStatus = accessFor("bookings") === "edit";
   const navigate = useNavigate();
 
   // Bookings list state
@@ -170,7 +178,7 @@ export default function BookingApprovals() {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterType, setFilterType] = useState("All");
   const [filterStatus, setFilterStatus] = useState("All");
-  const [sortBy, setSortBy] = useState("date_desc");
+  const [sortBy, setSortBy] = useState("created_desc");
   const adminPagination = user?.role === "admin";
   const [preferredPageSize, setPageSize] = useState(() => {
     const saved = localStorage.getItem("kimpc_manager_pageSize");
@@ -178,7 +186,7 @@ export default function BookingApprovals() {
   });
   const pageSize = adminPagination ? ADMIN_PAGE_SIZE : preferredPageSize;
   const [requestedPage, setCurrentPage] = useState(1);
-  const [chartPeriod, setChartPeriod] = useState("This Year");
+  const [chartPeriod, setChartPeriod] = useState("year");
 
   // Selected item (year/month) for interactive click tooltip in Overview chart (null until clicked)
   const [clickedItemIndex, setClickedItemIndex] = useState(null);
@@ -618,6 +626,7 @@ export default function BookingApprovals() {
   const [addCashTiming, setAddCashTiming] = useState("Upon Pickup");
   const [addGcashProof, setAddGcashProof] = useState("");
   const [addGcashPreview, setAddGcashPreview] = useState("");
+  const addReceiptRequest = useRef(0);
   const [addGcashOcr, setAddGcashOcr] = useState(null);
   const [addGcashOcrScanning, setAddGcashOcrScanning] = useState(false);
   const [addGcashOcrError, setAddGcashOcrError] = useState("");
@@ -963,6 +972,7 @@ export default function BookingApprovals() {
         bookingVoidedAt: item.bookingVoidedAt || null,
         rescheduledAt: item.rescheduledAt || null,
         createdAt: item.createdAt || null,
+        submittedAt: item.submittedAt || null,
         updatedAt: item.updatedAt || null,
         isLive: true,
       };
@@ -1062,6 +1072,7 @@ export default function BookingApprovals() {
     });
 
     result.sort((a, b) => {
+      if (sortBy === "created_desc") return getBookingCreatedTimestamp(b) - getBookingCreatedTimestamp(a);
       if (sortBy === "date_asc") return (a.startDate || "").localeCompare(b.startDate || "");
       if (sortBy === "date_desc") return (b.startDate || "").localeCompare(a.startDate || "");
       if (sortBy === "client_asc") return (a.clientName || "").localeCompare(b.clientName || "");
@@ -1298,91 +1309,20 @@ export default function BookingApprovals() {
     );
   };
 
-  // ================= Bookings Overview Chart Data (This Year [Active Months] or All Years) =================
   const chartData = useMemo(() => {
-    const currentYear = new Date().getFullYear();
-
-    if (chartPeriod === "This Year") {
-      const monthNames = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-      ];
-
-      // Check if bookings exist for currentYear, otherwise fallback to primary year in data
-      const hasCurrentYearBookings = mergedBookings.some((b) => {
-        const dStr = b.bookingDate || b.startDate || b.submittedAt || b.createdAt;
-        if (!dStr) return false;
-        const d = new Date(dStr);
-        return !isNaN(d.getTime()) && d.getFullYear() === currentYear;
-      });
-
-      const targetYear = hasCurrentYearBookings
-        ? currentYear
-        : (mergedBookings.length > 0
-            ? new Date(mergedBookings[0].bookingDate || mergedBookings[0].startDate || 0).getFullYear() || currentYear
-            : currentYear);
-
-      const monthTallies = {};
-
-      mergedBookings.forEach((b) => {
-        const dStr = b.bookingDate || b.startDate || b.submittedAt || b.createdAt;
-        if (!dStr) return;
-        const d = new Date(dStr);
-        if (isNaN(d.getTime())) return;
-
-        if (d.getFullYear() === targetYear) {
-          const mIdx = d.getMonth();
-          if (!monthTallies[mIdx]) {
-            monthTallies[mIdx] = {
-              monthIndex: mIdx,
-              label: monthNames[mIdx],
-              doneCount: 0,
-              canceledCount: 0,
-            };
-          }
-          const s = (b.status || "").toLowerCase();
-          if (s === "returned" || s === "completed" || s === "ongoing" || s === "approved") {
-            monthTallies[mIdx].doneCount += 1;
-          } else if (s === "cancelled" || s === "canceled" || s === "rejected") {
-            monthTallies[mIdx].canceledCount += 1;
-          }
-        }
-      });
-
-      // Filter: if that month has no data then don't put!
-      return Object.values(monthTallies)
-        .filter((item) => item.doneCount > 0 || item.canceledCount > 0)
-        .sort((a, b) => a.monthIndex - b.monthIndex);
+    const { labels, indexOf } = getChartPeriod(chartPeriod, mountNow);
+    const buckets = labels.map((label) => ({ label, description: label, doneCount: 0, canceledCount: 0 }));
+    for (const booking of mergedBookings) {
+      const timestamp = getBookingCreatedTimestamp(booking);
+      const bucket = timestamp && buckets[indexOf(new Date(timestamp))];
+      if (!bucket) continue;
+      const status = String(booking.status || "").toLowerCase();
+      if (["returned", "completed", "ongoing", "approved"].includes(status)) bucket.doneCount += 1;
+      else if (["cancelled", "canceled", "rejected"].includes(status)) bucket.canceledCount += 1;
     }
 
-    // "By Year" / "All Years"
-    const yearTallies = {};
-    mergedBookings.forEach((b) => {
-      const dStr = b.bookingDate || b.startDate || b.submittedAt || b.createdAt;
-      if (!dStr) return;
-      const d = new Date(dStr);
-      if (isNaN(d.getTime())) return;
-      const yr = d.getFullYear();
-      if (!yearTallies[yr]) {
-        yearTallies[yr] = {
-          label: String(yr),
-          year: yr,
-          doneCount: 0,
-          canceledCount: 0,
-        };
-      }
-      const s = (b.status || "").toLowerCase();
-      if (s === "returned" || s === "completed" || s === "ongoing" || s === "approved") {
-        yearTallies[yr].doneCount += 1;
-      } else if (s === "cancelled" || s === "canceled" || s === "rejected") {
-        yearTallies[yr].canceledCount += 1;
-      }
-    });
-
-    return Object.values(yearTallies)
-      .filter((y) => y.doneCount > 0 || y.canceledCount > 0)
-      .sort((a, b) => a.year - b.year);
-  }, [chartPeriod, mergedBookings]);
+    return buckets;
+  }, [chartPeriod, mergedBookings, mountNow]);
 
   // Handle status update (Approve / Reject / Change status)
   const handleUpdateStatus = async (bookingId, rawId, newStatus) => {
@@ -1469,6 +1409,10 @@ export default function BookingApprovals() {
   };
 
   const handleOpenAddModal = () => {
+    addReceiptRequest.current += 1;
+    setAddGcashOcr(null);
+    setAddGcashOcrError("");
+    setAddGcashOcrScanning(false);
     const defaultUnit =
       machineryUnits.find((u) => getAddUnitAvailability(u) === "Available") ||
       machineryUnits[0] ||
@@ -1641,8 +1585,23 @@ export default function BookingApprovals() {
     }
   };
 
+  const receiptIssue = addGcashOcr?.isDuplicateReference
+    ? "This GCash receipt reference has already been used."
+    : addGcashOcr && !addGcashOcr.isGcashReceipt
+    ? "This image could not be identified as a GCash receipt."
+    : addGcashOcr && (!addGcashOcr.referenceNumber || !addGcashOcr.amount || !/\d{1,2}:\d{2}/.test(addGcashOcr.dateTime))
+    ? "Upload a clearer receipt showing the amount, reference number, date, and time."
+    : addGcashOcr && Math.round(addGcashOcr.amount * 100) !== Math.round(addEstimatedCost * 100)
+    ? "The GCash receipt amount must match the booking total."
+    : addGcashOcr && !addGcashOcr.matchesKimpcNumber
+    ? "The GCash receipt must show KIMPC as the recipient."
+    : "";
+  const receiptReady = Boolean(addGcashProof && addGcashOcr && !addGcashOcrScanning && !receiptIssue);
+
   const scanAddGcashImage = async (dataUrl) => {
     if (!dataUrl) return;
+    const request = ++addReceiptRequest.current;
+    setAddGcashOcr(null);
     setAddGcashOcrScanning(true);
     setAddGcashOcrError("");
     const res = await api("/ocr/gcash", {
@@ -1652,10 +1611,11 @@ export default function BookingApprovals() {
         expectedAmount: addEstimatedCost,
       },
     });
+    if (request !== addReceiptRequest.current) return;
     setAddGcashOcrScanning(false);
     if (res.ok && res.data?.extracted) {
       setAddGcashOcr(res.data.extracted);
-    } else if (!res.data?.disabled) {
+    } else {
       setAddGcashOcrError(res.data?.error || "Could not extract receipt details.");
     }
   };
@@ -1685,8 +1645,17 @@ export default function BookingApprovals() {
       setAddFormError("GCash screenshot file is too large (maximum 5MB).");
       return;
     }
+    const request = ++addReceiptRequest.current;
+    setAddGcashOcr(null);
+    setAddGcashOcrScanning(true);
     const reader = new FileReader();
+    reader.onerror = () => {
+      if (request !== addReceiptRequest.current) return;
+      setAddGcashOcrScanning(false);
+      setAddGcashOcrError("Could not open the receipt image. Please upload it again.");
+    };
     reader.onload = () => {
+      if (request !== addReceiptRequest.current) return;
       setAddGcashProof(reader.result);
       setAddGcashPreview(reader.result);
       setAddFormError("");
@@ -1721,8 +1690,8 @@ export default function BookingApprovals() {
       setAddFormError("Please choose valid available booking dates.");
       return;
     }
-    if (addPaymentMethod === "GCash" && !addGcashProof) {
-      setAddFormError("Please upload the GCash payment screenshot proof before confirming.");
+    if (addPaymentMethod === "GCash" && !receiptReady) {
+      setAddFormError(receiptIssue || "Upload a GCash receipt and wait for the scan before confirming.");
       return;
     }
 
@@ -1747,7 +1716,6 @@ export default function BookingApprovals() {
           paymentMethod: addPaymentMethod,
           cashPaymentOption: addPaymentMethod === "Cash" ? addCashTiming : "",
           gcashProof: addPaymentMethod === "GCash" ? addGcashProof : "",
-          gcashOcr: addPaymentMethod === "GCash" && addGcashOcr ? addGcashOcr : undefined,
           paymentStatus: "Pending",
           farmerPhone: cleanPhone,
           memberPhone: cleanPhone,
@@ -1919,9 +1887,7 @@ export default function BookingApprovals() {
                 {clickedItemIndex !== null && chartData[clickedItemIndex] && (
                   <div className="wz-overview-clicked-pill">
                     <span style={{ color: "var(--wz-text-muted, #475569)", fontWeight: 600 }}>
-                      {chartPeriod === "This Year"
-                        ? `${chartData[clickedItemIndex].label}: `
-                        : `Year ${chartData[clickedItemIndex].label}: `}
+                      {chartData[clickedItemIndex].description}:
                     </span>
                     <span style={{ color: "var(--wz-primary-red)", fontWeight: 700 }}>
                       {chartData[clickedItemIndex].doneCount} done
@@ -1947,6 +1913,7 @@ export default function BookingApprovals() {
 
               <select
                 className="wz-dropdown-select"
+                aria-label="Bookings overview period"
                 value={chartPeriod}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1954,8 +1921,7 @@ export default function BookingApprovals() {
                   setClickedItemIndex(null); // Clear selection on period change
                 }}
               >
-                <option value="This Year">This Year</option>
-                <option value="By Year">All Years</option>
+                {CHART_PERIODS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
               </select>
             </div>
 
@@ -2005,7 +1971,7 @@ export default function BookingApprovals() {
                         {isClicked && (
                           <div className="wz-chart-tooltip wz-chart-tooltip-clicked" style={{ top: "-54px" }}>
                             <div className="wz-chart-tooltip-title">
-                              {chartPeriod === "This Year" ? `${item.label} Bookings` : `Year ${item.label}`}
+                              {item.description}
                             </div>
                             <div className="wz-chart-tooltip-summary" style={{ whiteSpace: "nowrap" }}>
                               <span style={{ color: "var(--wz-primary-red)" }}>{item.doneCount} done</span>,{" "}
@@ -2101,11 +2067,12 @@ export default function BookingApprovals() {
               ]}
               sort={{
                 value: sortBy,
-                defaultValue: "date_desc",
+                defaultValue: "created_desc",
                 onChange: setSortBy,
                 options: [
-                  { value: "date_desc", label: "Newest Date" },
-                  { value: "date_asc", label: "Oldest Date" },
+                  { value: "created_desc", label: "Newest Booking" },
+                  { value: "date_desc", label: "Latest Rental Start" },
+                  { value: "date_asc", label: "Earliest Rental Start" },
                   { value: "id_asc", label: "Booking ID" },
                   { value: "client_asc", label: "Member (A-Z)" },
                   { value: "client_desc", label: "Member (Z-A)" },
@@ -2156,21 +2123,6 @@ export default function BookingApprovals() {
                 <path d="M3 3v5h5" />
                 <path d="M12 7v5l3 2" />
               </svg>
-              {archivedHistoryBookings.length > 0 && (
-                <span
-                  style={{
-                    background: isHistoryView ? "#ffffff" : "#0f172a",
-                    color: isHistoryView ? "#0f172a" : "#ffffff",
-                    borderRadius: "999px",
-                    padding: "1px 6px",
-                    fontSize: "0.7rem",
-                    fontWeight: 800,
-                    lineHeight: 1.3,
-                  }}
-                >
-                  {archivedHistoryBookings.length}
-                </span>
-              )}
             </button>
 
             {/* Add Booking Action Button */}
@@ -2347,11 +2299,27 @@ export default function BookingApprovals() {
                     <tr key={b.id}>
                       {/* Status Pill (First Column - No Dot) */}
                       <td>
-                        <span
-                          className={`wz-status-pill wz-status-${b.status.toLowerCase().replace(/\s+/g, "-")}`}
-                        >
-                          {b.status}
-                        </span>
+                        {canEditBookingStatus && b.rawId ? (
+                          <button
+                            type="button"
+                            className={`wz-status-pill wz-status-${b.status.toLowerCase().replace(/\s+/g, "-")} wz-booking-status-trigger`}
+                            aria-label={`Change status for booking ${b.id}: ${b.status}`}
+                            aria-haspopup="dialog"
+                            onClick={() => {
+                              handleOpenViewModal(b);
+                              setViewModalTab("status");
+                            }}
+                          >
+                            {b.status}
+                            <span aria-hidden="true">▾</span>
+                          </button>
+                        ) : (
+                          <span
+                            className={`wz-status-pill wz-status-${b.status.toLowerCase().replace(/\s+/g, "-")}`}
+                          >
+                            {b.status}
+                          </span>
+                        )}
                       </td>
 
                       {/* Booking ID */}
@@ -2539,41 +2507,15 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
             role="dialog"
             aria-modal="true"
             aria-labelledby="wz-addbook-title"
+            aria-describedby="wz-addbook-description"
           >
             <div className="wz-addbook-header">
-              {selectedAddUnit?.imageUrl ? (
-                <img
-                  className="wz-addbook-thumb"
-                  src={selectedAddUnit.imageUrl}
-                  alt={selectedAddUnit.name}
-                />
-              ) : (
-                <div className="wz-addbook-thumb-fallback" aria-hidden="true">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-                    <line x1="16" y1="2" x2="16" y2="6" />
-                    <line x1="8" y1="2" x2="8" y2="6" />
-                    <line x1="3" y1="10" x2="21" y2="10" />
-                  </svg>
-                </div>
-              )}
               <div className="wz-addbook-head-main">
-                <h3 id="wz-addbook-title" className="wz-addbook-title">
-                  Add New Machinery Booking
-                </h3>
-                <p className="wz-addbook-meta">
-                  {selectedAddUnit
-                    ? [selectedAddUnit.name, selectedAddUnit.category, selectedAddUnit.brand, selectedAddUnit.model]
-                        .filter(Boolean)
-                        .join(" · ")
-                    : "Select member account and machinery unit"}
+                <h3 id="wz-addbook-title" className="wz-addbook-title">Add New Machinery Booking</h3>
+                <p className="wz-addbook-meta" id="wz-addbook-description">
+                  Reserve a machinery unit for a cooperative member.
                 </p>
               </div>
-              {selectedAddUnit && (
-                <span className="wz-addbook-rate-pill">
-                  {formatAddBookPrice(addUnitRatePerHectare)} / ha
-                </span>
-              )}
               <button
                 type="button"
                 className="wz-addbook-close"
@@ -2589,669 +2531,687 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
 
             <form className="wz-addbook-form" onSubmit={handleCreateBooking}>
               <div className="wz-addbook-body">
-                {/* Section 1: Member & Machinery */}
-                <div className="wz-addbook-section">
-                  <div className="wz-addbook-section-head">
-                    <h4 className="wz-addbook-section-title">Member & Machinery</h4>
-                    {selectedMember && (
-                      <button
-                        type="button"
-                        className="wz-addbook-link-btn"
-                        onClick={() => {
-                          setSelectedMemberEmail("");
-                          setMemberSearch("");
-                          setAddFormError("");
-                        }}
-                      >
-                        Change member
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="wz-addbook-field">
-                    <label className="wz-addbook-label" htmlFor="addbook-member-search">
-                      <span>
-                        Members <span className="wz-addbook-label-req">*</span>
-                      </span>
-                      {!selectedMember && (
-                        <span className="wz-addbook-unit-tag">
-                          {memberAccounts.length} registered
-                        </span>
+                <div className="wz-addbook-fields">
+                  {/* Section 1: Member & Machinery */}
+                  <div className="wz-addbook-section">
+                    <div className="wz-addbook-section-head">
+                      <h4 className="wz-addbook-section-title">Member and machinery</h4>
+                      {selectedMember && (
+                        <button
+                          type="button"
+                          className="wz-addbook-link-btn"
+                          onClick={() => {
+                            setSelectedMemberEmail("");
+                            setMemberSearch("");
+                            setAddFormError("");
+                          }}
+                        >
+                          Change member
+                        </button>
                       )}
-                    </label>
+                    </div>
 
-                    {!selectedMember ? (
-                      <>
-                        <div className="wz-addbook-input-wrap">
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <circle cx="11" cy="11" r="8" />
-                            <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                          </svg>
-                          <input
-                            id="addbook-member-search"
-                            className="wz-addbook-input"
-                            type="search"
-                            placeholder="Search member by name, email, or Coop ID..."
-                            value={memberSearch}
-                            onChange={(e) => setMemberSearch(e.target.value)}
-                          />
-                        </div>
+                    <div className="wz-addbook-field">
+                      <label className="wz-addbook-label" htmlFor="addbook-member-search">
+                        <span>
+                          Member <span className="wz-addbook-label-req">*</span>
+                        </span>
+                        {!selectedMember && (
+                          <span className="wz-addbook-unit-tag">
+                            {memberAccounts.length} registered
+                          </span>
+                        )}
+                      </label>
 
-                        <div className="wz-addbook-member-list" role="listbox" aria-label="Registered system members">
-                          {filteredMembers.length > 0 ? (
-                            filteredMembers.map((member) => (
-                              <button
-                                key={member.id || member.email}
-                                type="button"
-                                className="wz-addbook-member-option"
-                                onClick={() => handleSelectMemberAccount(member)}
-                              >
-                                {member.avatar ? (
-                                  <img
-                                    src={member.avatar}
-                                    alt={member.fullName}
-                                    className="wz-addbook-member-avatar"
-                                  />
-                                ) : (
-                                  <span className="wz-addbook-member-avatar">
-                                    {getMemberInitials(member.fullName, member.email)}
+                      {!selectedMember ? (
+                        <>
+                          <div className="wz-addbook-input-wrap">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <circle cx="11" cy="11" r="8" />
+                              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                            </svg>
+                            <input
+                              id="addbook-member-search"
+                              className="wz-addbook-input"
+                              type="search"
+                              placeholder="Search member by name, email, or Coop ID..."
+                              value={memberSearch}
+                              onChange={(e) => setMemberSearch(e.target.value)}
+                            />
+                          </div>
+
+                          <div className="wz-addbook-member-list" role="listbox" aria-label="Registered system members">
+                            {filteredMembers.length > 0 ? (
+                              filteredMembers.map((member) => (
+                                <button
+                                  key={member.id || member.email}
+                                  type="button"
+                                  className="wz-addbook-member-option"
+                                  onClick={() => handleSelectMemberAccount(member)}
+                                >
+                                  {member.avatar ? (
+                                    <img
+                                      src={member.avatar}
+                                      alt={member.fullName}
+                                      className="wz-addbook-member-avatar"
+                                    />
+                                  ) : (
+                                    <span className="wz-addbook-member-avatar">
+                                      {getMemberInitials(member.fullName, member.email)}
+                                    </span>
+                                  )}
+                                  <div className="wz-addbook-member-info">
+                                    <div className="wz-addbook-member-name">
+                                      <span>{member.fullName}</span>
+                                      {member.cooperativeId && (
+                                        <span className="wz-addbook-member-badge">
+                                          {member.cooperativeId}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="wz-addbook-member-sub">
+                                      {[member.email, member.phone || "No phone"].filter(Boolean).join(" · ")}
+                                    </div>
+                                  </div>
+                                </button>
+                              ))
+                            ) : (
+                              <div className="wz-addbook-member-empty">
+                                {memberAccounts.length === 0
+                                  ? "No active member accounts found in the system."
+                                  : "No matching member account found."}
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="wz-addbook-member-card">
+                          <div className="wz-addbook-member-card-left">
+                            {selectedMember.avatar ? (
+                              <img
+                                src={selectedMember.avatar}
+                                alt={selectedMember.fullName}
+                                className="wz-addbook-member-avatar"
+                              />
+                            ) : (
+                              <span className="wz-addbook-member-avatar">
+                                {getMemberInitials(selectedMember.fullName, selectedMember.email)}
+                              </span>
+                            )}
+                            <div className="wz-addbook-member-info">
+                              <div className="wz-addbook-member-name">
+                                <span>{selectedMember.fullName}</span>
+                                {selectedMember.cooperativeId && (
+                                  <span className="wz-addbook-member-badge">
+                                    {selectedMember.cooperativeId}
                                   </span>
                                 )}
-                                <div className="wz-addbook-member-info">
-                                  <div className="wz-addbook-member-name">
-                                    <span>{member.fullName}</span>
-                                    {member.cooperativeId && (
-                                      <span className="wz-addbook-member-badge">
-                                        {member.cooperativeId}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="wz-addbook-member-sub">
-                                    {[member.email, member.phone || "No phone"].filter(Boolean).join(" · ")}
-                                  </div>
-                                </div>
-                              </button>
-                            ))
-                          ) : (
-                            <div className="wz-addbook-member-empty">
-                              {memberAccounts.length === 0
-                                ? "No active member accounts found in the system."
-                                : "No matching member account found."}
-                            </div>
-                          )}
-                        </div>
-                      </>
-                    ) : (
-                      <div className="wz-addbook-member-card">
-                        <div className="wz-addbook-member-card-left">
-                          {selectedMember.avatar ? (
-                            <img
-                              src={selectedMember.avatar}
-                              alt={selectedMember.fullName}
-                              className="wz-addbook-member-avatar"
-                            />
-                          ) : (
-                            <span className="wz-addbook-member-avatar">
-                              {getMemberInitials(selectedMember.fullName, selectedMember.email)}
-                            </span>
-                          )}
-                          <div className="wz-addbook-member-info">
-                            <div className="wz-addbook-member-name">
-                              <span>{selectedMember.fullName}</span>
-                              {selectedMember.cooperativeId && (
-                                <span className="wz-addbook-member-badge">
-                                  {selectedMember.cooperativeId}
-                                </span>
-                              )}
-                            </div>
-                            <div className="wz-addbook-member-sub">
-                              {selectedMember.email}
+                              </div>
+                              <div className="wz-addbook-member-sub">
+                                {selectedMember.email}
+                              </div>
                             </div>
                           </div>
                         </div>
+                      )}
+                    </div>
+
+                    {selectedMember && (
+                      <div className="wz-addbook-field">
+                        <label className="wz-addbook-label" htmlFor="addbook-phone">
+                          <span>
+                            Mobile Number <span className="wz-addbook-label-req">*</span>
+                          </span>
+                        </label>
+                        <div className="wz-addbook-input-wrap">
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="5" y="2" width="14" height="20" rx="2" ry="2" />
+                            <line x1="12" y1="18" x2="12.01" y2="18" />
+                          </svg>
+                          <input
+                            id="addbook-phone"
+                            className="wz-addbook-input"
+                            type="tel"
+                            required
+                            placeholder="0917 123 4567"
+                            value={newBooking.memberPhone}
+                            onChange={(e) =>
+                              setNewBooking((prev) => ({ ...prev, memberPhone: e.target.value }))
+                            }
+                          />
+                        </div>
                       </div>
                     )}
-                  </div>
 
-                  {selectedMember && (
                     <div className="wz-addbook-field">
-                      <label className="wz-addbook-label" htmlFor="addbook-phone">
+                      <label className="wz-addbook-label" htmlFor="addbook-machinery">
                         <span>
-                          Mobile Number <span className="wz-addbook-label-req">*</span>
+                          Machinery <span className="wz-addbook-label-req">*</span>
                         </span>
                       </label>
                       <div className="wz-addbook-input-wrap">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <select
+                          id="addbook-machinery"
+                          className="wz-addbook-select"
+                          required
+                          value={
+                            selectedAddUnit?.unitId ||
+                            selectedAddUnit?._id ||
+                            selectedAddUnit?.name ||
+                            ""
+                          }
+                          onChange={(e) => handleSelectAddUnit(e.target.value)}
+                        >
+                          {machineryUnits.length > 0 ? (
+                            machineryUnits.map((u) => {
+                              const avail = getAddUnitAvailability(u);
+                              const rate = Number(u.ratePerHectare || u.memberRate || 2500);
+                              return (
+                                <option
+                                  key={u.unitId || u._id}
+                                  value={u.unitId || u._id || u.name}
+                                  disabled={avail !== "Available"}
+                                >
+                                  {u.name} ({u.category || "Equipment"}) — {formatAddBookPrice(rate)} / ha
+                                  {avail !== "Available" ? ` (${u.operatingCondition || avail})` : ""}
+                                </option>
+                              );
+                            })
+                          ) : (
+                            <option value="">No machinery units added yet</option>
+                          )}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Section 2: Farmland & Location (matches Member Portal Book Now) */}
+                  <div className="wz-addbook-section">
+                    <div className="wz-addbook-section-head">
+                      <h4 className="wz-addbook-section-title">Farm details</h4>
+                    </div>
+
+                    <div className="wz-addbook-field">
+                      <label className="wz-addbook-label" htmlFor="addbook-hectares">
+                        <span>
+                          Area <span className="wz-addbook-label-req">*</span>
+                        </span>
+                      </label>
+                      <div className="wz-addbook-input-wrap">
+                        <input
+                          id="addbook-hectares"
+                          className="wz-addbook-input"
+                          type="number"
+                          min="0.1"
+                          step="0.1"
+                          required
+                          placeholder="1.0"
+                          value={newBooking.hectares}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value);
+                            setNewBooking((prev) => ({
+                              ...prev,
+                              hectares: isNaN(val) ? "" : Math.max(0.1, val),
+                            }));
+                          }}
+                        />
+                        <span className="wz-addbook-unit-tag">ha</span>
+                      </div>
+
+                      <div className="wz-addbook-presets">
+                        {[0.5, 1, 2, 3, 5, 10].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setNewBooking((prev) => ({ ...prev, hectares: preset }))}
+                            className={`wz-addbook-preset-btn${
+                              Number(newBooking.hectares) === preset ? " active" : ""
+                            }`}
+                          >
+                            {preset} ha
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="wz-addbook-field">
+                      <label className="wz-addbook-label" htmlFor="addbook-location">
+                        <span>
+                          Farm location and map pin <span className="wz-addbook-label-req">*</span>
+                        </span>
+                      </label>
+                      <FarmLocationPicker
+                        height={190}
+                        placeholder="Barangay, Purok / Sitio, Landmark"
+                        value={{
+                          location: newBooking.location || "",
+                          formattedAddress: newBooking.formattedAddress || "",
+                          coordinates: newBooking.farmCoordinates || null,
+                          distanceKm: newBooking.deliveryDistanceKm ?? null,
+                          durationMinutes: newBooking.estimatedTravelMinutes ?? null,
+                        }}
+                        onChange={(geo) =>
+                          setNewBooking((prev) => ({
+                            ...prev,
+                            location: geo.location || "",
+                            formattedAddress: geo.formattedAddress || geo.location || "",
+                            farmCoordinates: geo.coordinates || null,
+                            deliveryDistanceKm: geo.distanceKm ?? null,
+                            estimatedTravelMinutes: geo.durationMinutes ?? null,
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  {/* Section 3: Schedule (matches Member Portal Book Now) */}
+                  <div className="wz-addbook-section">
+                    <div className="wz-addbook-section-head">
+                      <h4 className="wz-addbook-section-title">Schedule</h4>
+                      {newBooking.startDate && (
+                        <button
+                          type="button"
+                          className="wz-addbook-link-btn"
+                          onClick={handleAddClearDates}
+                        >
+                          Clear dates
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="wz-addbook-cal-box">
+                      <div className="wz-addbook-cal-head">
+                        <span className="wz-addbook-cal-month">{addMonthNameYear}</span>
+                        <div className="wz-addbook-cal-nav">
+                          <button
+                            type="button"
+                            className="wz-addbook-cal-nav-btn"
+                            onClick={handleAddPrevMonth}
+                            disabled={isAddPrevDisabled}
+                            aria-label="Previous month"
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <polyline points="15 18 9 12 15 6" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            className="wz-addbook-cal-nav-btn"
+                            onClick={handleAddNextMonth}
+                            aria-label="Next month"
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <polyline points="9 18 15 12 9 6" />
+                            </svg>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="wz-addbook-cal-weekdays">
+                        {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((dayName) => (
+                          <div key={dayName}>{dayName}</div>
+                        ))}
+                      </div>
+
+                      <div className="wz-addbook-cal-grid">
+                        {addCalendarGrid.map((d) => {
+                          if (d.isBlank) {
+                            return <div key={d.key} className="wz-addbook-cal-day is-blank" />;
+                          }
+                          if (d.isPast) {
+                            return (
+                              <button
+                                key={d.key}
+                                type="button"
+                                disabled
+                                className="wz-addbook-cal-day is-past"
+                              >
+                                {d.dayNum}
+                              </button>
+                            );
+                          }
+                          if (d.isBooked) {
+                            return (
+                              <button
+                                key={d.key}
+                                type="button"
+                                disabled
+                                title="Reserved"
+                                className="wz-addbook-cal-day is-booked"
+                              >
+                                {d.dayNum}
+                              </button>
+                            );
+                          }
+
+                          const isSelectedPoint =
+                            newBooking.startDate === d.key || newBooking.endDate === d.key;
+                          const inRange = Boolean(
+                            newBooking.startDate &&
+                              newBooking.endDate &&
+                              d.key >= newBooking.startDate &&
+                              d.key <= newBooking.endDate
+                          );
+
+                          return (
+                            <button
+                              key={d.key}
+                              type="button"
+                              onClick={() => handleAddCalendarDayClick(d.key)}
+                              className={`wz-addbook-cal-day${
+                                isSelectedPoint ? " is-selected" : inRange ? " is-in-range" : ""
+                              }`}
+                            >
+                              {d.dayNum}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="wz-addbook-cal-legend">
+                        <span className="wz-addbook-cal-legend-item">
+                          <span className="wz-addbook-cal-dot" />
+                          Available
+                        </span>
+                        <span className="wz-addbook-cal-legend-item">
+                          <span className="wz-addbook-cal-dot selected" />
+                          Selected
+                        </span>
+                        <span className="wz-addbook-cal-legend-item">
+                          <span className="wz-addbook-cal-dot booked" />
+                          Booked
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="wz-addbook-date-row">
+                      <div className="wz-addbook-field">
+                        <label className="wz-addbook-label" htmlFor="addbook-start">
+                          Start Date
+                        </label>
+                        <div
+                          className="wz-addbook-input-wrap"
+                          style={isAddStartBooked ? { borderColor: "#dc2626" } : undefined}
+                        >
+                          <input
+                            id="addbook-start"
+                            className="wz-addbook-input"
+                            required
+                            type="date"
+                            min={addMinDate}
+                            value={newBooking.startDate}
+                            onChange={(e) => handleAddStartDateChange(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="wz-addbook-field">
+                        <label className="wz-addbook-label" htmlFor="addbook-end">
+                          End Date
+                        </label>
+                        <div
+                          className="wz-addbook-input-wrap"
+                          style={
+                            isAddEndBooked || isAddRangeBlocked
+                              ? { borderColor: "#dc2626" }
+                              : undefined
+                          }
+                        >
+                          <input
+                            id="addbook-end"
+                            className="wz-addbook-input"
+                            required
+                            type="date"
+                            min={newBooking.startDate || addMinDate}
+                            value={newBooking.endDate}
+                            onChange={(e) => handleAddEndDateChange(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {newBooking.startDate && newBooking.endDate && !isAddDatesInvalid ? (
+                      <div className="wz-addbook-status-pill">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                        <span>
+                          {addScheduledDaysCount} day{addScheduledDaysCount > 1 ? "s" : ""} ·{" "}
+                          {formatAddDisplayDate(newBooking.startDate)} –{" "}
+                          {formatAddDisplayDate(newBooking.endDate)}
+                        </span>
+                      </div>
+                    ) : newBooking.startDate &&
+                      (!newBooking.endDate || newBooking.startDate === newBooking.endDate) ? (
+                      <div className="wz-addbook-status-pill">
+                        <span>
+                          Start: {formatAddDisplayDate(newBooking.startDate)} — tap an end date
+                        </span>
+                      </div>
+                    ) : null}
+
+                    {addDateError && (
+                      <div className="wz-addbook-status-pill is-warn">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <circle cx="12" cy="12" r="10" />
+                          <line x1="12" y1="8" x2="12" y2="12" />
+                          <line x1="12" y1="16" x2="12.01" y2="16" />
+                        </svg>
+                        <span>{addDateError}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="wz-addbook-review">
+                  {/* Section 4: Payment (matches Member Portal Book Now) */}
+                  <div className="wz-addbook-section">
+                    <div className="wz-addbook-section-head">
+                      <h4 className="wz-addbook-section-title">Payment</h4>
+                    </div>
+
+                    <div className="wz-addbook-pay-tabs">
+                      <button
+                        type="button"
+                        onClick={() => setAddPaymentMethod("Cash")}
+                        className={`wz-addbook-pay-tab${addPaymentMethod === "Cash" ? " active" : ""}`}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <rect x="2" y="6" width="20" height="12" rx="2" />
+                          <circle cx="12" cy="12" r="2" />
+                          <path d="M6 12h.01M18 12h.01" />
+                        </svg>
+                        <div>
+                          <span className="wz-addbook-pay-tab-title">Cash</span>
+                          <span className="wz-addbook-pay-tab-sub">Depot or field</span>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setAddPaymentMethod("GCash")}
+                        className={`wz-addbook-pay-tab${addPaymentMethod === "GCash" ? " active" : ""}`}
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                           <rect x="5" y="2" width="14" height="20" rx="2" ry="2" />
                           <line x1="12" y1="18" x2="12.01" y2="18" />
                         </svg>
-                        <input
-                          id="addbook-phone"
-                          className="wz-addbook-input"
-                          type="tel"
-                          required
-                          placeholder="0917 123 4567"
-                          value={newBooking.memberPhone}
-                          onChange={(e) =>
-                            setNewBooking((prev) => ({ ...prev, memberPhone: e.target.value }))
-                          }
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="wz-addbook-field">
-                    <label className="wz-addbook-label" htmlFor="addbook-machinery">
-                      <span>
-                        Machinery <span className="wz-addbook-label-req">*</span>
-                      </span>
-                    </label>
-                    <div className="wz-addbook-input-wrap">
-                      <select
-                        id="addbook-machinery"
-                        className="wz-addbook-select"
-                        required
-                        value={
-                          selectedAddUnit?.unitId ||
-                          selectedAddUnit?._id ||
-                          selectedAddUnit?.name ||
-                          ""
-                        }
-                        onChange={(e) => handleSelectAddUnit(e.target.value)}
-                      >
-                        {machineryUnits.length > 0 ? (
-                          machineryUnits.map((u) => {
-                            const avail = getAddUnitAvailability(u);
-                            const rate = Number(u.ratePerHectare || u.memberRate || 2500);
-                            return (
-                              <option
-                                key={u.unitId || u._id}
-                                value={u.unitId || u._id || u.name}
-                                disabled={avail !== "Available"}
-                              >
-                                {u.name} ({u.category || "Equipment"}) — {formatAddBookPrice(rate)} / ha
-                                {avail !== "Available" ? ` (${u.operatingCondition || avail})` : ""}
-                              </option>
-                            );
-                          })
-                        ) : (
-                          <option value="">No machinery units added yet</option>
-                        )}
-                      </select>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Section 2: Farmland & Location (matches Member Portal Book Now) */}
-                <div className="wz-addbook-section">
-                  <div className="wz-addbook-section-head">
-                    <h4 className="wz-addbook-section-title">Farmland & Location</h4>
-                    <span className="wz-addbook-subtotal">
-                      {formatAddBookPrice(addUnitRatePerHectare)} × {addRequestedHectares} ha ={" "}
-                      {formatAddBookPrice(addEstimatedCost)}
-                    </span>
-                  </div>
-
-                  <div className="wz-addbook-field">
-                    <label className="wz-addbook-label" htmlFor="addbook-hectares">
-                      <span>
-                        Area <span className="wz-addbook-label-req">*</span>
-                      </span>
-                    </label>
-                    <div className="wz-addbook-input-wrap">
-                      <input
-                        id="addbook-hectares"
-                        className="wz-addbook-input"
-                        type="number"
-                        min="0.1"
-                        step="0.1"
-                        required
-                        placeholder="1.0"
-                        value={newBooking.hectares}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value);
-                          setNewBooking((prev) => ({
-                            ...prev,
-                            hectares: isNaN(val) ? "" : Math.max(0.1, val),
-                          }));
-                        }}
-                      />
-                      <span className="wz-addbook-unit-tag">ha</span>
+                        <div>
+                          <span className="wz-addbook-pay-tab-title">GCash</span>
+                          <span className="wz-addbook-pay-tab-sub">Upload receipt</span>
+                        </div>
+                      </button>
                     </div>
 
-                    <div className="wz-addbook-presets">
-                      {[0.5, 1, 2, 3, 5, 10].map((preset) => (
+                    {addPaymentMethod === "Cash" && (
+                      <div className="wz-addbook-pay-subrow">
                         <button
-                          key={preset}
                           type="button"
-                          onClick={() => setNewBooking((prev) => ({ ...prev, hectares: preset }))}
-                          className={`wz-addbook-preset-btn${
-                            Number(newBooking.hectares) === preset ? " active" : ""
+                          onClick={() => setAddCashTiming("Upon Pickup")}
+                          className={`wz-addbook-pay-subbtn${
+                            addCashTiming === "Upon Pickup" ? " active" : ""
                           }`}
                         >
-                          {preset} ha
+                          Upon Pickup
                         </button>
-                      ))}
-                    </div>
-                  </div>
+                        <button
+                          type="button"
+                          onClick={() => setAddCashTiming("Upon Return")}
+                          className={`wz-addbook-pay-subbtn${
+                            addCashTiming === "Upon Return" ? " active" : ""
+                          }`}
+                        >
+                          Upon Return
+                        </button>
+                      </div>
+                    )}
 
-                  <div className="wz-addbook-field">
-                    <label className="wz-addbook-label" htmlFor="addbook-location">
-                      <span>
-                        Farm Location &amp; Map Pin (PSGC + OpenStreetMap) <span className="wz-addbook-label-req">*</span>
-                      </span>
-                    </label>
-                    <FarmLocationPicker
-                      height={190}
-                      placeholder="Barangay, Purok / Sitio, Landmark"
-                      value={{
-                        location: newBooking.location || "",
-                        formattedAddress: newBooking.formattedAddress || "",
-                        coordinates: newBooking.farmCoordinates || null,
-                        distanceKm: newBooking.deliveryDistanceKm ?? null,
-                        durationMinutes: newBooking.estimatedTravelMinutes ?? null,
-                      }}
-                      onChange={(geo) =>
-                        setNewBooking((prev) => ({
-                          ...prev,
-                          location: geo.location || "",
-                          formattedAddress: geo.formattedAddress || geo.location || "",
-                          farmCoordinates: geo.coordinates || null,
-                          deliveryDistanceKm: geo.distanceKm ?? null,
-                          estimatedTravelMinutes: geo.durationMinutes ?? null,
-                        }))
-                      }
-                    />
-                  </div>
-                </div>
+                    {addPaymentMethod === "GCash" && (
+                      <div className="wz-addbook-gcash-panel">
+                        <div className="wz-addbook-gcash-bar">
+                          <div>
+                            <div className="wz-addbook-gcash-num">0926 463 8983</div>
+                            <div className="wz-addbook-gcash-name">
+                              KIMPC · Kalilangan Irrigators MPC
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="wz-addbook-gcash-copy-btn"
+                            onClick={handleAddCopyGcash}
+                          >
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                            </svg>
+                            <span>{addCopiedGcash ? "Copied" : "Copy"}</span>
+                          </button>
+                        </div>
 
-                {/* Section 3: Schedule (matches Member Portal Book Now) */}
-                <div className="wz-addbook-section">
-                  <div className="wz-addbook-section-head">
-                    <h4 className="wz-addbook-section-title">Schedule</h4>
-                    {newBooking.startDate && (
-                      <button
-                        type="button"
-                        className="wz-addbook-link-btn"
-                        onClick={handleAddClearDates}
-                      >
-                        Clear
-                      </button>
+                        {!addGcashPreview ? (
+                          <label className="wz-addbook-gcash-upload">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0284c7" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <polyline points="16 16 12 12 8 16" />
+                              <line x1="12" y1="12" x2="12" y2="21" />
+                              <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" />
+                            </svg>
+                            <span>Upload GCash receipt (PNG/JPG, max 5MB)</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={handleAddGCashFileChange}
+                              style={{ display: "none" }}
+                            />
+                          </label>
+                        ) : (
+                          <div className="wz-addbook-gcash-preview">
+                            <div className="wz-addbook-gcash-preview-left">
+                              <img
+                                className="wz-addbook-gcash-preview-img"
+                                src={addGcashPreview}
+                                alt="GCash receipt"
+                              />
+                              <span className="wz-addbook-gcash-preview-name">
+                                Receipt attached
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="wz-addbook-link-btn"
+                              style={{ color: "#dc2626" }}
+                              onClick={() => {
+                                addReceiptRequest.current += 1;
+                                setAddGcashOcrScanning(false);
+                                setAddGcashProof("");
+                                setAddGcashPreview("");
+                                setAddGcashOcr(null);
+                                setAddGcashOcrError("");
+                              }}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        )}
+                        {addGcashPreview && (
+                          <GcashOcrBadge
+                            ocr={addGcashOcr}
+                            scanning={addGcashOcrScanning}
+                            error={addGcashOcrError}
+                            expectedAmount={addEstimatedCost}
+                            onScanClick={() => scanAddGcashImage(addGcashProof)}
+                          />
+                        )}
+                        {receiptIssue && (
+                          <p className="wz-addbook-error" role="alert">{receiptIssue}</p>
+                        )}
+                      </div>
                     )}
                   </div>
 
-                  <div className="wz-addbook-cal-box">
-                    <div className="wz-addbook-cal-head">
-                      <span className="wz-addbook-cal-month">{addMonthNameYear}</span>
-                      <div className="wz-addbook-cal-nav">
-                        <button
-                          type="button"
-                          className="wz-addbook-cal-nav-btn"
-                          onClick={handleAddPrevMonth}
-                          disabled={isAddPrevDisabled}
-                          aria-label="Previous month"
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <polyline points="15 18 9 12 15 6" />
-                          </svg>
-                        </button>
-                        <button
-                          type="button"
-                          className="wz-addbook-cal-nav-btn"
-                          onClick={handleAddNextMonth}
-                          aria-label="Next month"
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <polyline points="9 18 15 12 9 6" />
-                          </svg>
-                        </button>
-                      </div>
+                  <aside className="wz-addbook-summary" aria-labelledby="wz-addbook-summary-title">
+                    <h4 id="wz-addbook-summary-title" className="wz-addbook-section-title">Booking summary</h4>
+                    <div className="wz-addbook-summary-row">
+                      <span>Machinery</span>
+                      <span className="wz-addbook-summary-val">{selectedAddUnit?.name || "Not selected"}</span>
                     </div>
-
-                    <div className="wz-addbook-cal-weekdays">
-                      {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((dayName) => (
-                        <div key={dayName}>{dayName}</div>
-                      ))}
-                    </div>
-
-                    <div className="wz-addbook-cal-grid">
-                      {addCalendarGrid.map((d) => {
-                        if (d.isBlank) {
-                          return <div key={d.key} className="wz-addbook-cal-day is-blank" />;
-                        }
-                        if (d.isPast) {
-                          return (
-                            <button
-                              key={d.key}
-                              type="button"
-                              disabled
-                              className="wz-addbook-cal-day is-past"
-                            >
-                              {d.dayNum}
-                            </button>
-                          );
-                        }
-                        if (d.isBooked) {
-                          return (
-                            <button
-                              key={d.key}
-                              type="button"
-                              disabled
-                              title="Reserved"
-                              className="wz-addbook-cal-day is-booked"
-                            >
-                              {d.dayNum}
-                            </button>
-                          );
-                        }
-
-                        const isSelectedPoint =
-                          newBooking.startDate === d.key || newBooking.endDate === d.key;
-                        const inRange = Boolean(
-                          newBooking.startDate &&
-                            newBooking.endDate &&
-                            d.key >= newBooking.startDate &&
-                            d.key <= newBooking.endDate
-                        );
-
-                        return (
-                          <button
-                            key={d.key}
-                            type="button"
-                            onClick={() => handleAddCalendarDayClick(d.key)}
-                            className={`wz-addbook-cal-day${
-                              isSelectedPoint ? " is-selected" : inRange ? " is-in-range" : ""
-                            }`}
-                          >
-                            {d.dayNum}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="wz-addbook-cal-legend">
-                      <span className="wz-addbook-cal-legend-item">
-                        <span className="wz-addbook-cal-dot" />
-                        Available
-                      </span>
-                      <span className="wz-addbook-cal-legend-item">
-                        <span className="wz-addbook-cal-dot selected" />
-                        Selected
-                      </span>
-                      <span className="wz-addbook-cal-legend-item">
-                        <span className="wz-addbook-cal-dot booked" />
-                        Booked
+                    <div className="wz-addbook-summary-row">
+                      <span>Rental dates</span>
+                      <span className="wz-addbook-summary-val">
+                        {newBooking.startDate && newBooking.endDate && !isAddDatesInvalid
+                          ? [newBooking.startDate, newBooking.endDate].map(formatAddDisplayDate).join(" – ")
+                          : "Choose dates"}
                       </span>
                     </div>
-                  </div>
-
-                  <div className="wz-addbook-date-row">
-                    <div className="wz-addbook-field">
-                      <label className="wz-addbook-label" htmlFor="addbook-start">
-                        Start Date
-                      </label>
-                      <div
-                        className="wz-addbook-input-wrap"
-                        style={isAddStartBooked ? { borderColor: "#dc2626" } : undefined}
-                      >
-                        <input
-                          id="addbook-start"
-                          className="wz-addbook-input"
-                          required
-                          type="date"
-                          min={addMinDate}
-                          value={newBooking.startDate}
-                          onChange={(e) => handleAddStartDateChange(e.target.value)}
-                        />
-                      </div>
+                    <div className="wz-addbook-summary-row">
+                      <span>Member</span>
+                      <span className="wz-addbook-summary-val">
+                        {selectedMember ? selectedMember.fullName : "Not selected"}
+                      </span>
                     </div>
-
-                    <div className="wz-addbook-field">
-                      <label className="wz-addbook-label" htmlFor="addbook-end">
-                        End Date
-                      </label>
-                      <div
-                        className="wz-addbook-input-wrap"
-                        style={
-                          isAddEndBooked || isAddRangeBlocked
-                            ? { borderColor: "#dc2626" }
-                            : undefined
-                        }
-                      >
-                        <input
-                          id="addbook-end"
-                          className="wz-addbook-input"
-                          required
-                          type="date"
-                          min={newBooking.startDate || addMinDate}
-                          value={newBooking.endDate}
-                          onChange={(e) => handleAddEndDateChange(e.target.value)}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {newBooking.startDate && newBooking.endDate && !isAddDatesInvalid ? (
-                    <div className="wz-addbook-status-pill">
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <polyline points="20 6 9 17 4 12" />
-                      </svg>
+                    <div className="wz-addbook-summary-row">
                       <span>
-                        {addScheduledDaysCount} day{addScheduledDaysCount > 1 ? "s" : ""} ·{" "}
-                        {formatAddDisplayDate(newBooking.startDate)} –{" "}
-                        {formatAddDisplayDate(newBooking.endDate)}
+                        Rate ({formatAddBookPrice(addUnitRatePerHectare)} × {addRequestedHectares} ha)
+                      </span>
+                      <span className="wz-addbook-summary-val">
+                        {formatAddBookPrice(addEstimatedCost)}
                       </span>
                     </div>
-                  ) : newBooking.startDate &&
-                    (!newBooking.endDate || newBooking.startDate === newBooking.endDate) ? (
-                    <div className="wz-addbook-status-pill">
-                      <span>
-                        Start: {formatAddDisplayDate(newBooking.startDate)} — tap an end date
+                    <div className="wz-addbook-summary-row">
+                      <span>Operator</span>
+                      <span className="wz-addbook-summary-val">
+                        {selectedAddUnit?.operatorIncluded === false
+                          ? Number(selectedAddUnit?.additionalOperatorFee) > 0
+                            ? selectedAddUnit?.operatorFeeBasis === "per %"
+                              ? `${Number(selectedAddUnit.additionalOperatorFee)}% of rate`
+                              : `+${formatAddBookPrice(selectedAddUnit.additionalOperatorFee)} ${
+                                  selectedAddUnit.operatorFeeBasis || "per day"
+                                }`
+                            : "Not included"
+                          : "Included"}
                       </span>
                     </div>
-                  ) : null}
-
-                  {addDateError && (
-                    <div className="wz-addbook-status-pill is-warn">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <circle cx="12" cy="12" r="10" />
-                        <line x1="12" y1="8" x2="12" y2="12" />
-                        <line x1="12" y1="16" x2="12.01" y2="16" />
-                      </svg>
-                      <span>{addDateError}</span>
+                    <div className="wz-addbook-summary-row">
+                      <span>Payment</span>
+                      <span className="wz-addbook-summary-val">
+                        {addPaymentMethod === "Cash"
+                          ? `Cash (${addCashTiming})`
+                          : addGcashProof
+                          ? "GCash (Attached)"
+                          : "GCash (Receipt needed)"}
+                      </span>
                     </div>
-                  )}
-                </div>
-
-                {/* Section 4: Payment (matches Member Portal Book Now) */}
-                <div className="wz-addbook-section">
-                  <div className="wz-addbook-section-head">
-                    <h4 className="wz-addbook-section-title">Payment</h4>
-                  </div>
-
-                  <div className="wz-addbook-pay-tabs">
-                    <button
-                      type="button"
-                      onClick={() => setAddPaymentMethod("Cash")}
-                      className={`wz-addbook-pay-tab${addPaymentMethod === "Cash" ? " active" : ""}`}
-                    >
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <rect x="2" y="6" width="20" height="12" rx="2" />
-                        <circle cx="12" cy="12" r="2" />
-                        <path d="M6 12h.01M18 12h.01" />
-                      </svg>
-                      <div>
-                        <span className="wz-addbook-pay-tab-title">Cash</span>
-                        <span className="wz-addbook-pay-tab-sub">Depot or field</span>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setAddPaymentMethod("GCash")}
-                      className={`wz-addbook-pay-tab${addPaymentMethod === "GCash" ? " active" : ""}`}
-                    >
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <rect x="5" y="2" width="14" height="20" rx="2" ry="2" />
-                        <line x1="12" y1="18" x2="12.01" y2="18" />
-                      </svg>
-                      <div>
-                        <span className="wz-addbook-pay-tab-title">GCash</span>
-                        <span className="wz-addbook-pay-tab-sub">Upload receipt</span>
-                      </div>
-                    </button>
-                  </div>
-
-                  {addPaymentMethod === "Cash" && (
-                    <div className="wz-addbook-pay-subrow">
-                      <button
-                        type="button"
-                        onClick={() => setAddCashTiming("Upon Pickup")}
-                        className={`wz-addbook-pay-subbtn${
-                          addCashTiming === "Upon Pickup" ? " active" : ""
-                        }`}
-                      >
-                        Upon Pickup
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setAddCashTiming("Upon Return")}
-                        className={`wz-addbook-pay-subbtn${
-                          addCashTiming === "Upon Return" ? " active" : ""
-                        }`}
-                      >
-                        Upon Return
-                      </button>
+                    <div className="wz-addbook-summary-total">
+                      <span>Total Estimate</span>
+                      <span className="wz-addbook-summary-amount">
+                        {formatAddBookPrice(addEstimatedCost)}
+                      </span>
                     </div>
-                  )}
-
-                  {addPaymentMethod === "GCash" && (
-                    <div className="wz-addbook-gcash-panel">
-                      <div className="wz-addbook-gcash-bar">
-                        <div>
-                          <div className="wz-addbook-gcash-num">0926 463 8983</div>
-                          <div className="wz-addbook-gcash-name">
-                            KIMPC · Kalilangan Irrigators MPC
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          className="wz-addbook-gcash-copy-btn"
-                          onClick={handleAddCopyGcash}
-                        >
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                          </svg>
-                          <span>{addCopiedGcash ? "Copied" : "Copy"}</span>
-                        </button>
-                      </div>
-
-                      {!addGcashPreview ? (
-                        <label className="wz-addbook-gcash-upload">
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0284c7" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <polyline points="16 16 12 12 8 16" />
-                            <line x1="12" y1="12" x2="12" y2="21" />
-                            <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" />
-                          </svg>
-                          <span>Upload GCash receipt (PNG/JPG, max 5MB)</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            onChange={handleAddGCashFileChange}
-                            style={{ display: "none" }}
-                          />
-                        </label>
-                      ) : (
-                        <div className="wz-addbook-gcash-preview">
-                          <div className="wz-addbook-gcash-preview-left">
-                            <img
-                              className="wz-addbook-gcash-preview-img"
-                              src={addGcashPreview}
-                              alt="GCash receipt"
-                            />
-                            <span className="wz-addbook-gcash-preview-name">
-                              Receipt attached
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            className="wz-addbook-link-btn"
-                            style={{ color: "#dc2626" }}
-                            onClick={() => {
-                              setAddGcashProof("");
-                              setAddGcashPreview("");
-                              setAddGcashOcr(null);
-                              setAddGcashOcrError("");
-                            }}
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      )}
-                      {addGcashPreview && (
-                        <GcashOcrBadge
-                          ocr={addGcashOcr}
-                          scanning={addGcashOcrScanning}
-                          error={addGcashOcrError}
-                          expectedAmount={addEstimatedCost}
-                          onScanClick={() => scanAddGcashImage(addGcashProof)}
-                        />
-                      )}
-                    </div>
-                  )}
+                  </aside>
                 </div>
+              </div>
 
-                {/* Section 5: Booking Summary (matches Member Portal Book Now) */}
-                <div className="wz-addbook-summary">
-                  <div className="wz-addbook-summary-row">
-                    <span>Member</span>
-                    <span className="wz-addbook-summary-val">
-                      {selectedMember ? selectedMember.fullName : "Not selected"}
-                    </span>
-                  </div>
-                  <div className="wz-addbook-summary-row">
-                    <span>
-                      Rate ({formatAddBookPrice(addUnitRatePerHectare)} × {addRequestedHectares} ha)
-                    </span>
-                    <span className="wz-addbook-summary-val">
-                      {formatAddBookPrice(addEstimatedCost)}
-                    </span>
-                  </div>
-                  <div className="wz-addbook-summary-row">
-                    <span>Operator</span>
-                    <span className="wz-addbook-summary-val">
-                      {selectedAddUnit?.operatorIncluded === false
-                        ? Number(selectedAddUnit?.additionalOperatorFee) > 0
-                          ? selectedAddUnit?.operatorFeeBasis === "per %"
-                            ? `${Number(selectedAddUnit.additionalOperatorFee)}% of rate`
-                            : `+${formatAddBookPrice(selectedAddUnit.additionalOperatorFee)} ${
-                                selectedAddUnit.operatorFeeBasis || "per day"
-                              }`
-                          : "Not included"
-                        : "Included"}
-                    </span>
-                  </div>
-                  <div className="wz-addbook-summary-row">
-                    <span>Payment</span>
-                    <span className="wz-addbook-summary-val">
-                      {addPaymentMethod === "Cash"
-                        ? `Cash (${addCashTiming})`
-                        : addGcashProof
-                        ? "GCash (Attached)"
-                        : "GCash (Receipt needed)"}
-                    </span>
-                  </div>
-                  <div className="wz-addbook-summary-total">
-                    <span>Total Estimate</span>
-                    <span className="wz-addbook-summary-amount">
-                      {formatAddBookPrice(addEstimatedCost)}
-                    </span>
-                  </div>
-                </div>
-
-                {addFormError && (
-                  <div className="wz-addbook-error">
+              {addFormError && (
+                  <div className="wz-addbook-error" role="alert">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <circle cx="12" cy="12" r="10" />
                       <line x1="12" y1="8" x2="12" y2="12" />
@@ -3259,8 +3219,7 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                     </svg>
                     <span>{addFormError}</span>
                   </div>
-                )}
-              </div>
+              )}
 
               <div className="wz-addbook-footer">
                 <button
@@ -3279,7 +3238,7 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                     !selectedAddUnit ||
                     getAddUnitAvailability(selectedAddUnit) !== "Available" ||
                     isAddDatesInvalid ||
-                    (addPaymentMethod === "GCash" && !addGcashProof)
+                    (addPaymentMethod === "GCash" && !receiptReady)
                   }
                 >
                   {addSubmitting
@@ -3290,9 +3249,9 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                     ? "Select Machinery"
                     : isAddDatesInvalid
                     ? "Select Dates"
-                    : addPaymentMethod === "GCash" && !addGcashProof
-                    ? "Attach GCash Receipt"
-                    : `Confirm Booking · ${formatAddBookPrice(addEstimatedCost)}`}
+                    : addPaymentMethod === "GCash" && !receiptReady
+                    ? addGcashOcrScanning ? "Scanning receipt…" : "GCash receipt required"
+                    : "Confirm booking"}
                 </button>
               </div>
             </form>
@@ -3307,16 +3266,23 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
           onClick={handleCloseViewModal}
         >
           <div
-            className="wz-booking-modal-container"
+            className={`wz-booking-modal-container${viewModalTab === "status" ? "" : " wz-manager-booking-details"}`}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="manager-booking-details-title"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
             <div className="wz-booking-modal-header" style={{ padding: "16px 24px" }}>
               <div>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <h3 style={{ margin: 0, fontSize: "1.2rem", fontWeight: "800", color: "var(--wz-text-main, #0f172a)" }}>
-                    {viewingBooking.id}
+                <div className="wz-booking-detail-heading">
+                  <h3 id="manager-booking-details-title">
+                    {viewModalTab === "status" ? "Update booking status" : "Booking details"}
                   </h3>
+                  <span className="wz-booking-detail-id">{viewingBooking.id}</span>
+                </div>
+                <div className="wz-booking-detail-meta">{viewingBooking.machineryModel}</div>
+                <div className="wz-booking-detail-badges">
                   <span
                     className={`wz-status-pill wz-status-${viewingBooking.status.toLowerCase().replace(/\s+/g, "-")}`}
                     style={{ fontSize: "0.74rem" }}
@@ -3338,9 +3304,6 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                     Payment: {viewingBooking.paymentStatus}
                   </span>
                 </div>
-                <div style={{ fontSize: "0.78rem", color: "var(--wz-text-muted, #64748b)", marginTop: "3px" }}>
-                  Booked on {viewingBooking.bookingDate} • {viewingBooking.machineryModel}
-                </div>
               </div>
               <button
                 type="button"
@@ -3359,14 +3322,14 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                   color: "var(--wz-text-muted, #64748b)",
                   transition: "all 0.15s ease",
                 }}
-                title="Close without saving"
+                aria-label="Close booking dialog"
               >
                 ✕
               </button>
             </div>
 
             {/* Clean Segmented Tab Bar */}
-            <div className="wz-modal-tab-bar">
+            {viewModalTab !== "status" && <div className="wz-modal-tab-bar">
               <button
                 type="button"
                 className={`wz-modal-tab-btn ${viewModalTab === "overview" ? "active" : ""}`}
@@ -3412,315 +3375,11 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                 </svg>
                 <span>Activity History</span>
               </button>
-            </div>
+            </div>}
 
             {/* Modal Body */}
             <div className="wz-booking-modal-body" style={{ padding: "18px 24px", gap: "16px" }}>
-              {viewModalTab === "overview" && (
-                <>
-                  {/* 1. Clean Booking Summary Strip */}
-                  <div className="wz-clean-summary-strip">
-                    <div>
-                      <span className="wz-clean-kv-label">Booking Placed</span>
-                      <span className="wz-clean-kv-value">{viewingBooking.bookingDate}</span>
-                    </div>
-                    <div>
-                      <span className="wz-clean-kv-label">Rental Schedule</span>
-                      <span className="wz-clean-kv-value">{viewingBooking.dateRange}</span>
-                    </div>
-                    <div>
-                      <span className="wz-clean-kv-label">Duration &amp; Scope</span>
-                      <span className="wz-clean-kv-value" style={{ color: "#059669" }}>{viewingBooking.plan}</span>
-                    </div>
-                    <div>
-                      <span className="wz-clean-kv-label">Total Payable</span>
-                      <span className="wz-clean-kv-value">{viewingBooking.paymentAmount || "₱0.00"}</span>
-                    </div>
-                  </div>
-
-                  {/* Cancellation Requested Alert & Actions */}
-                  {(viewingBooking.status === "Cancellation Requested" || viewingBooking.cancellationRequested) && (
-                    <div
-                      style={{
-                        background: "#fff1f2",
-                        border: "1px solid #fecdd3",
-                        borderRadius: "10px",
-                        padding: "14px 16px",
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#dc2626" strokeWidth="2.5">
-                            <circle cx="12" cy="12" r="10" />
-                            <line x1="12" y1="8" x2="12" y2="12" />
-                            <line x1="12" y1="16" x2="12.01" y2="16" />
-                          </svg>
-                          <strong style={{ color: "#9f1239", fontSize: "0.9rem" }}>
-                            Member Requested Booking Cancellation
-                          </strong>
-                        </div>
-                        {viewingBooking.cancellationRequestedAt && (
-                          <span style={{ fontSize: "0.75rem", color: "#9f1239" }}>
-                            Requested {new Date(viewingBooking.cancellationRequestedAt).toLocaleDateString()}
-                          </span>
-                        )}
-                      </div>
-                      <p style={{ margin: "6px 0 12px", fontSize: "0.83rem", color: "#881337" }}>
-                        <strong>Reason given:</strong>{" "}
-                        {viewingBooking.cancellationReason || "Member requested cancellation through the member portal."}
-                      </p>
-                      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-                        <button
-                          type="button"
-                          onClick={() => handleGrantCancellation(viewingBooking.rawId || viewingBooking.id)}
-                          style={{
-                            padding: "6px 14px",
-                            borderRadius: "8px",
-                            border: "none",
-                            background: "#dc2626",
-                            color: "#ffffff",
-                            fontWeight: "600",
-                            fontSize: "0.8rem",
-                            cursor: "pointer",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "6px",
-                          }}
-                        >
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                            <polyline points="20 6 9 17 4 12" />
-                          </svg>
-                          Grant Cancellation
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeclineCancellation(viewingBooking.rawId || viewingBooking.id)}
-                          style={{
-                            padding: "6px 14px",
-                            borderRadius: "8px",
-                            border: "1px solid #cbd5e1",
-                            background: "#ffffff",
-                            color: "var(--wz-text-main, #334155)",
-                            fontWeight: "600",
-                            fontSize: "0.8rem",
-                            cursor: "pointer",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "6px",
-                          }}
-                        >
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <line x1="18" y1="6" x2="6" y2="18" />
-                            <line x1="6" y1="6" x2="18" y2="18" />
-                          </svg>
-                          Decline Request
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 2 & 3. Two-Column Clean Grid: Member & Request | Unit & Operator */}
-                  <div className="wz-clean-two-col">
-                    {/* Left Card: Member & Rental Request */}
-                    <div className="wz-clean-card">
-                      <h5 className="wz-clean-card-title">
-                        <span>Member &amp; Farm Site</span>
-                        <span className="wz-modal-coop-badge" style={{ fontSize: "0.68rem", padding: "2px 8px" }}>
-                          {viewingBooking.coopId || "COOP MEMBER"}
-                        </span>
-                      </h5>
-
-                      <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                        <img
-                          src={
-                            viewingBooking.clientAvatar ||
-                            `https://ui-avatars.com/api/?name=${encodeURIComponent(viewingBooking.clientName)}&background=0284c7&color=fff&bold=true`
-                          }
-                          alt={viewingBooking.clientName}
-                          style={{
-                            width: "44px",
-                            height: "44px",
-                            borderRadius: "50%",
-                            objectFit: "cover",
-                            border: "1px solid #e2e8f0",
-                            flexShrink: 0,
-                          }}
-                          onError={(e) => {
-                            e.currentTarget.onerror = null;
-                            e.currentTarget.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(viewingBooking.clientName)}&background=0284c7&color=fff&bold=true`;
-                          }}
-                        />
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: "0.95rem", fontWeight: 700, color: "var(--wz-text-main, #0f172a)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {viewingBooking.clientName}
-                          </div>
-                          <div style={{ fontSize: "0.78rem", color: "var(--wz-text-muted, #64748b)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {viewingBooking.clientPhone || "No phone"}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "0.8rem", color: "var(--wz-text-muted, #475569)" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: "7px" }}>
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" style={{ flexShrink: 0 }}>
-                            <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
-                            <polyline points="22,6 12,13 2,6" />
-                          </svg>
-                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {viewingBooking.clientEmail || "client@example.com"}
-                          </span>
-                        </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: "7px" }}>
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" style={{ flexShrink: 0 }}>
-                            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
-                            <circle cx="12" cy="10" r="3" />
-                          </svg>
-                          <span>{viewingBooking.clientAddress || "Kalilangan, Bukidnon"}</span>
-                        </div>
-                      </div>
-
-                      <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: "10px", marginTop: "2px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                        <div>
-                          <span className="wz-clean-kv-label">Service Area</span>
-                          <span className="wz-clean-kv-value" style={{ fontSize: "0.82rem" }}>
-                            {viewingBooking.hectares ? `${viewingBooking.hectares} Hectare${viewingBooking.hectares === 1 ? "" : "s"}` : viewingBooking.plan}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="wz-clean-kv-label">Farm Location</span>
-                          <span className="wz-clean-kv-value" style={{ fontSize: "0.82rem", display: "block" }}>
-                            {viewingBooking.farmFormattedAddress || viewingBooking.farmLocation || "Kalilangan, Bukidnon"}
-                          </span>
-                          {viewingBooking.deliveryDistanceKm != null && (
-                            <span style={{ fontSize: "0.74rem", color: "#15803d", fontWeight: 700, display: "inline-block", marginTop: "3px" }}>
-                              {viewingBooking.deliveryDistanceKm} km from Depot
-                              {viewingBooking.estimatedTravelMinutes ? ` • ~${viewingBooking.estimatedTravelMinutes} min drive` : ""}
-                            </span>
-                          )}
-                          {viewingBooking.farmCoordinates?.lat && viewingBooking.farmCoordinates?.lng && (
-                            <a
-                              href={`https://www.openstreetmap.org/?mlat=${viewingBooking.farmCoordinates.lat}&mlon=${viewingBooking.farmCoordinates.lng}#map=15/${viewingBooking.farmCoordinates.lat}/${viewingBooking.farmCoordinates.lng}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              style={{ fontSize: "0.72rem", color: "#0284c7", textDecoration: "none", fontWeight: 600, display: "inline-block", marginTop: "2px", marginLeft: viewingBooking.deliveryDistanceKm != null ? "8px" : 0 }}
-                            >
-                              Open Map ↗
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                      {viewingBooking.farmCoordinates?.lat && viewingBooking.farmCoordinates?.lng && (
-                        <div style={{ marginTop: "12px", borderTop: "1px solid #f1f5f9", paddingTop: "10px" }}>
-                          <span className="wz-clean-kv-label" style={{ display: "block", marginBottom: "6px" }}>
-                            Dispatch Route Preview (Depot → Farm)
-                          </span>
-                          <FarmLocationPicker
-                            readOnly
-                            height={180}
-                            value={{
-                              location: viewingBooking.farmLocation,
-                              formattedAddress: viewingBooking.farmFormattedAddress,
-                              coordinates: viewingBooking.farmCoordinates,
-                              distanceKm: viewingBooking.deliveryDistanceKm,
-                              durationMinutes: viewingBooking.estimatedTravelMinutes,
-                            }}
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Right Card: Unit & Operator Assignment */}
-                    <div className="wz-clean-card">
-                      <h5 className="wz-clean-card-title">
-                        <span>Unit &amp; Operator</span>
-                        <span className="wz-machinery-badge" style={{ fontSize: "0.68rem" }}>
-                          {viewingBooking.category}
-                        </span>
-                      </h5>
-
-                      <div>
-                        <span className="wz-clean-kv-label">Machinery Model</span>
-                        <div style={{ fontSize: "0.94rem", fontWeight: 700, color: "var(--wz-text-main, #0f172a)" }}>
-                          {viewingBooking.machineryModel}
-                        </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "4px" }}>
-                          {viewingBooking.machineryUnitId && (
-                            <span style={{ fontSize: "0.72rem", color: "#0284c7", background: "#f0f9ff", padding: "2px 7px", borderRadius: "4px", fontWeight: 600, border: "1px solid #bae6fd" }}>
-                              Unit: {viewingBooking.machineryUnitId}
-                            </span>
-                          )}
-                          <span style={{ fontSize: "0.76rem", color: "var(--wz-text-muted, #64748b)" }}>
-                            Rate: <strong style={{ color: "var(--wz-text-main, #0f172a)" }}>₱{Number(viewingBooking.dailyRate || 2800).toLocaleString()}</strong>/day
-                          </span>
-                        </div>
-                      </div>
-
-                      <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: "10px", marginTop: "auto" }}>
-                        <span className="wz-clean-kv-label">Assigned Operator</span>
-                        <div style={{ fontSize: "0.9rem", fontWeight: 700, color: "var(--wz-text-main, #0f172a)" }}>
-                          {viewingBooking.hasDriver
-                            ? (viewingBooking.assignedDriver || "Coop Operator Assigned")
-                            : "Self-Operated by Member"}
-                        </div>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", marginTop: "4px" }}>
-                          <span style={{ fontSize: "0.74rem", color: viewingBooking.hasDriver ? "#059669" : "#64748b", fontWeight: 600 }}>
-                            {viewingBooking.hasDriver ? "Coop Operator Included" : "Member Certified"}
-                          </span>
-                          <span style={{ fontSize: "0.76rem", color: "var(--wz-text-muted, #64748b)" }}>
-                            {viewingBooking.driverPhone || (viewingBooking.hasDriver ? "+63 917 123 4567" : viewingBooking.clientPhone || "N/A")}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* BUG-020: Compact payment snapshot next to the status decision controls */}
-                  <div className="wz-decision-payment-strip">
-                    <div>
-                      <span className="wz-clean-kv-label">Payment Status</span>
-                      <span className="wz-clean-kv-value">{viewingBooking.paymentStatus || "Unpaid"}</span>
-                    </div>
-                    <div>
-                      <span className="wz-clean-kv-label">Amount Due</span>
-                      <span className="wz-clean-kv-value">₱{Number(viewingBooking.totalAmountNum || 0).toLocaleString()}</span>
-                    </div>
-                    <div>
-                      <span className="wz-clean-kv-label">Paid</span>
-                      <span className="wz-clean-kv-value" style={{ color: "#059669" }}>₱{Number(viewingBooking.paidAmountNum || 0).toLocaleString()}</span>
-                    </div>
-                    <div>
-                      <span className="wz-clean-kv-label">Balance</span>
-                      <span className="wz-clean-kv-value" style={{ color: Number(viewingBooking.balanceAmountNum || 0) > 0 ? "#b45309" : "#059669" }}>
-                        ₱{Number(viewingBooking.balanceAmountNum || 0).toLocaleString()}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="wz-clean-kv-label">Receipt Check ({viewingBooking.paymentMethod || "Cash"})</span>
-                      {viewingBooking.proofOfPayment || viewingBooking.gcashProof ? (
-                        viewingPaymentRisk.hasScan ? (
-                          viewingPaymentRisk.flags.length > 0 ? (
-                            <span className="wz-clean-kv-value wz-verify-bad">
-                              {[
-                                viewingPaymentRisk.isDuplicateReference ? "Duplicate ref." : null,
-                                viewingPaymentRisk.amountMismatch ? "Amount mismatch" : null,
-                              ].filter(Boolean).join(" · ")}
-                            </span>
-                          ) : (
-                            <span className="wz-clean-kv-value wz-verify-ok">OCR verified</span>
-                          )
-                        ) : (
-                          <span className="wz-clean-kv-value wz-verify-pending">Not scanned</span>
-                        )
-                      ) : (
-                        <span className="wz-clean-kv-value wz-verify-pending">No receipt attached</span>
-                      )}
-                      <button type="button" className="wz-decision-link" onClick={() => setViewModalTab("payment")}>
-                        View payment details
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Clean Status Switcher Toolbar */}
+              {viewModalTab === "status" && (
                   <div className="wz-clean-card" style={{ background: "#f8fafc", padding: "14px 16px" }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
                       <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--wz-text-main, #334155)", textTransform: "uppercase", letterSpacing: "0.4px" }}>
@@ -3897,6 +3556,309 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                       </div>
                     )}
                   </div>
+              )}
+
+              {viewModalTab === "overview" && (
+                <>
+                  <h4 className="wz-booking-detail-section-title">Rental summary</h4>
+                  <div className="wz-clean-summary-strip">
+                    <div>
+                      <span className="wz-clean-kv-label">Booking Placed</span>
+                      <span className="wz-clean-kv-value">{viewingBooking.bookingDate}</span>
+                    </div>
+                    <div>
+                      <span className="wz-clean-kv-label">Rental Schedule</span>
+                      <span className="wz-clean-kv-value">{viewingBooking.dateRange}</span>
+                    </div>
+                    <div>
+                      <span className="wz-clean-kv-label">Duration &amp; Scope</span>
+                      <span className="wz-clean-kv-value" style={{ color: "#059669" }}>{viewingBooking.plan}</span>
+                    </div>
+                    <div>
+                      <span className="wz-clean-kv-label">Total Payable</span>
+                      <span className="wz-clean-kv-value">{viewingBooking.paymentAmount || "₱0.00"}</span>
+                    </div>
+                  </div>
+
+                  {/* Cancellation Requested Alert & Actions */}
+                  {(viewingBooking.status === "Cancellation Requested" || viewingBooking.cancellationRequested) && (
+                    <div
+                      style={{
+                        background: "#fff1f2",
+                        border: "1px solid #fecdd3",
+                        borderRadius: "10px",
+                        padding: "14px 16px",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#dc2626" strokeWidth="2.5">
+                            <circle cx="12" cy="12" r="10" />
+                            <line x1="12" y1="8" x2="12" y2="12" />
+                            <line x1="12" y1="16" x2="12.01" y2="16" />
+                          </svg>
+                          <strong style={{ color: "#9f1239", fontSize: "0.9rem" }}>
+                            Member Requested Booking Cancellation
+                          </strong>
+                        </div>
+                        {viewingBooking.cancellationRequestedAt && (
+                          <span style={{ fontSize: "0.75rem", color: "#9f1239" }}>
+                            Requested {new Date(viewingBooking.cancellationRequestedAt).toLocaleDateString()}
+                          </span>
+                        )}
+                      </div>
+                      <p style={{ margin: "6px 0 12px", fontSize: "0.83rem", color: "#881337" }}>
+                        <strong>Reason given:</strong>{" "}
+                        {viewingBooking.cancellationReason || "Member requested cancellation through the member portal."}
+                      </p>
+                      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={() => handleGrantCancellation(viewingBooking.rawId || viewingBooking.id)}
+                          style={{
+                            padding: "6px 14px",
+                            borderRadius: "8px",
+                            border: "none",
+                            background: "#dc2626",
+                            color: "#ffffff",
+                            fontWeight: "600",
+                            fontSize: "0.8rem",
+                            cursor: "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "6px",
+                          }}
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                            <polyline points="20 6 9 17 4 12" />
+                          </svg>
+                          Grant Cancellation
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeclineCancellation(viewingBooking.rawId || viewingBooking.id)}
+                          style={{
+                            padding: "6px 14px",
+                            borderRadius: "8px",
+                            border: "1px solid #cbd5e1",
+                            background: "#ffffff",
+                            color: "var(--wz-text-main, #334155)",
+                            fontWeight: "600",
+                            fontSize: "0.8rem",
+                            cursor: "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "6px",
+                          }}
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <line x1="18" y1="6" x2="6" y2="18" />
+                            <line x1="6" y1="6" x2="18" y2="18" />
+                          </svg>
+                          Decline Request
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="wz-booking-detail-sections">
+                    <div className="wz-clean-card">
+                      <h4 className="wz-clean-card-title">
+                        <span>Member &amp; Farm Site</span>
+                        <span className="wz-modal-coop-badge" style={{ fontSize: "0.68rem", padding: "2px 8px" }}>
+                          {viewingBooking.coopId || "COOP MEMBER"}
+                        </span>
+                      </h4>
+
+                      <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                        <img
+                          src={
+                            viewingBooking.clientAvatar ||
+                            `https://ui-avatars.com/api/?name=${encodeURIComponent(viewingBooking.clientName)}&background=0284c7&color=fff&bold=true`
+                          }
+                          alt={viewingBooking.clientName}
+                          style={{
+                            width: "44px",
+                            height: "44px",
+                            borderRadius: "50%",
+                            objectFit: "cover",
+                            border: "1px solid #e2e8f0",
+                            flexShrink: 0,
+                          }}
+                          onError={(e) => {
+                            e.currentTarget.onerror = null;
+                            e.currentTarget.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(viewingBooking.clientName)}&background=0284c7&color=fff&bold=true`;
+                          }}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: "0.95rem", fontWeight: 700, color: "var(--wz-text-main, #0f172a)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {viewingBooking.clientName}
+                          </div>
+                          <div style={{ fontSize: "0.78rem", color: "var(--wz-text-muted, #64748b)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {viewingBooking.clientPhone || "No phone"}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "0.8rem", color: "var(--wz-text-muted, #475569)" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "7px" }}>
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" style={{ flexShrink: 0 }}>
+                            <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
+                            <polyline points="22,6 12,13 2,6" />
+                          </svg>
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {viewingBooking.clientEmail || "client@example.com"}
+                          </span>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: "7px" }}>
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" style={{ flexShrink: 0 }}>
+                            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                            <circle cx="12" cy="10" r="3" />
+                          </svg>
+                          <span>{viewingBooking.clientAddress || "Kalilangan, Bukidnon"}</span>
+                        </div>
+                      </div>
+
+                      <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: "10px", marginTop: "2px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                        <div>
+                          <span className="wz-clean-kv-label">Service Area</span>
+                          <span className="wz-clean-kv-value" style={{ fontSize: "0.82rem" }}>
+                            {viewingBooking.hectares ? `${viewingBooking.hectares} Hectare${viewingBooking.hectares === 1 ? "" : "s"}` : viewingBooking.plan}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="wz-clean-kv-label">Farm Location</span>
+                          <span className="wz-clean-kv-value" style={{ fontSize: "0.82rem", display: "block" }}>
+                            {viewingBooking.farmFormattedAddress || viewingBooking.farmLocation || "Kalilangan, Bukidnon"}
+                          </span>
+                          {viewingBooking.deliveryDistanceKm != null && (
+                            <span style={{ fontSize: "0.74rem", color: "#15803d", fontWeight: 700, display: "inline-block", marginTop: "3px" }}>
+                              {viewingBooking.deliveryDistanceKm} km from Depot
+                              {viewingBooking.estimatedTravelMinutes ? ` • ~${viewingBooking.estimatedTravelMinutes} min drive` : ""}
+                            </span>
+                          )}
+                          {viewingBooking.farmCoordinates?.lat && viewingBooking.farmCoordinates?.lng && (
+                            <a
+                              href={`https://www.openstreetmap.org/?mlat=${viewingBooking.farmCoordinates.lat}&mlon=${viewingBooking.farmCoordinates.lng}#map=15/${viewingBooking.farmCoordinates.lat}/${viewingBooking.farmCoordinates.lng}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{ fontSize: "0.72rem", color: "#0284c7", textDecoration: "none", fontWeight: 600, display: "inline-block", marginTop: "2px", marginLeft: viewingBooking.deliveryDistanceKm != null ? "8px" : 0 }}
+                            >
+                              Open Map ↗
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      {viewingBooking.farmCoordinates?.lat && viewingBooking.farmCoordinates?.lng && (
+                        <div style={{ marginTop: "12px", borderTop: "1px solid #f1f5f9", paddingTop: "10px" }}>
+                          <span className="wz-clean-kv-label" style={{ display: "block", marginBottom: "6px" }}>
+                            Dispatch Route Preview (Depot → Farm)
+                          </span>
+                          <FarmLocationPicker
+                            readOnly
+                            height={180}
+                            value={{
+                              location: viewingBooking.farmLocation,
+                              formattedAddress: viewingBooking.farmFormattedAddress,
+                              coordinates: viewingBooking.farmCoordinates,
+                              distanceKm: viewingBooking.deliveryDistanceKm,
+                              durationMinutes: viewingBooking.estimatedTravelMinutes,
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="wz-clean-card">
+                      <h4 className="wz-clean-card-title">
+                        <span>Unit &amp; Operator</span>
+                        <span className="wz-machinery-badge" style={{ fontSize: "0.68rem" }}>
+                          {viewingBooking.category}
+                        </span>
+                      </h4>
+
+                      <div>
+                        <span className="wz-clean-kv-label">Machinery Model</span>
+                        <div style={{ fontSize: "0.94rem", fontWeight: 700, color: "var(--wz-text-main, #0f172a)" }}>
+                          {viewingBooking.machineryModel}
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "4px" }}>
+                          {viewingBooking.machineryUnitId && (
+                            <span style={{ fontSize: "0.72rem", color: "#0284c7", background: "#f0f9ff", padding: "2px 7px", borderRadius: "4px", fontWeight: 600, border: "1px solid #bae6fd" }}>
+                              Unit: {viewingBooking.machineryUnitId}
+                            </span>
+                          )}
+                          <span style={{ fontSize: "0.76rem", color: "var(--wz-text-muted, #64748b)" }}>
+                            Rate: <strong style={{ color: "var(--wz-text-main, #0f172a)" }}>₱{Number(viewingBooking.dailyRate || 2800).toLocaleString()}</strong>/day
+                          </span>
+                        </div>
+                      </div>
+
+                      <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: "10px", marginTop: "auto" }}>
+                        <span className="wz-clean-kv-label">Assigned Operator</span>
+                        <div style={{ fontSize: "0.9rem", fontWeight: 700, color: "var(--wz-text-main, #0f172a)" }}>
+                          {viewingBooking.hasDriver
+                            ? (viewingBooking.assignedDriver || "Coop Operator Assigned")
+                            : "Self-Operated by Member"}
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", marginTop: "4px" }}>
+                          <span style={{ fontSize: "0.74rem", color: viewingBooking.hasDriver ? "#059669" : "#64748b", fontWeight: 600 }}>
+                            {viewingBooking.hasDriver ? "Coop Operator Included" : "Member Certified"}
+                          </span>
+                          <span style={{ fontSize: "0.76rem", color: "var(--wz-text-muted, #64748b)" }}>
+                            {viewingBooking.driverPhone || (viewingBooking.hasDriver ? "+63 917 123 4567" : viewingBooking.clientPhone || "N/A")}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <h4 className="wz-booking-detail-section-title">Payment snapshot</h4>
+                  <div className="wz-decision-payment-strip">
+                    <div>
+                      <span className="wz-clean-kv-label">Payment Status</span>
+                      <span className="wz-clean-kv-value">{viewingBooking.paymentStatus || "Unpaid"}</span>
+                    </div>
+                    <div>
+                      <span className="wz-clean-kv-label">Amount Due</span>
+                      <span className="wz-clean-kv-value">₱{Number(viewingBooking.totalAmountNum || 0).toLocaleString()}</span>
+                    </div>
+                    <div>
+                      <span className="wz-clean-kv-label">Paid</span>
+                      <span className="wz-clean-kv-value" style={{ color: "#059669" }}>₱{Number(viewingBooking.paidAmountNum || 0).toLocaleString()}</span>
+                    </div>
+                    <div>
+                      <span className="wz-clean-kv-label">Balance</span>
+                      <span className="wz-clean-kv-value" style={{ color: Number(viewingBooking.balanceAmountNum || 0) > 0 ? "#b45309" : "#059669" }}>
+                        ₱{Number(viewingBooking.balanceAmountNum || 0).toLocaleString()}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="wz-clean-kv-label">Receipt Check ({viewingBooking.paymentMethod || "Cash"})</span>
+                      {viewingBooking.proofOfPayment || viewingBooking.gcashProof ? (
+                        viewingPaymentRisk.hasScan ? (
+                          viewingPaymentRisk.flags.length > 0 ? (
+                            <span className="wz-clean-kv-value wz-verify-bad">
+                              {[
+                                viewingPaymentRisk.isDuplicateReference ? "Duplicate ref." : null,
+                                viewingPaymentRisk.amountMismatch ? "Amount mismatch" : null,
+                              ].filter(Boolean).join(" · ")}
+                            </span>
+                          ) : (
+                            <span className="wz-clean-kv-value wz-verify-ok">OCR verified</span>
+                          )
+                        ) : (
+                          <span className="wz-clean-kv-value wz-verify-pending">Not scanned</span>
+                        )
+                      ) : (
+                        <span className="wz-clean-kv-value wz-verify-pending">No receipt attached</span>
+                      )}
+                      <button type="button" className="wz-decision-link" onClick={() => setViewModalTab("payment")}>
+                        View payment details
+                      </button>
+                    </div>
+                  </div>
+
                 </>
               )}
 
@@ -4127,53 +4089,55 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                 >
                   Close
                 </button>
-                <button
-                  type="button"
-                  className="wz-modal-btn-save"
-                  style={{
-                    backgroundColor: getConfirmationButtonDetails().bg,
-                  }}
-                  onClick={handleSaveModalStatus}
-                  disabled={isSaveBlocked}
-                  aria-disabled={isSaveBlocked}
-                  title={
-                    approvalNeedsOverride && !approvalOverrideValid
-                      ? "Payment verification failed: confirm manual verification and enter a reason to approve"
-                      : `${getConfirmationButtonDetails().label} for booking ${viewingBooking?.id || ""}`
-                  }
-                >
-                  {modalStatus === "Approved" && (
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                      <polyline points="20 6 9 17 4 12" />
-                    </svg>
-                  )}
-                  {modalStatus === "Rescheduled" && (
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-                      <line x1="16" y1="2" x2="16" y2="6" />
-                      <line x1="8" y1="2" x2="8" y2="6" />
-                      <line x1="3" y1="10" x2="21" y2="10" />
-                    </svg>
-                  )}
-                  {modalStatus === "Rejected" && (
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  )}
-                  {modalStatus === "Voided" && (
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <circle cx="12" cy="12" r="10" />
-                      <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
-                    </svg>
-                  )}
-                  {modalStatus !== "Approved" && modalStatus !== "Rescheduled" && modalStatus !== "Rejected" && modalStatus !== "Voided" && (
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                      <polyline points="20 6 9 17 4 12" />
-                    </svg>
-                  )}
-                  {getConfirmationButtonDetails().label}
-                </button>
+                {viewModalTab === "status" && (
+                  <button
+                    type="button"
+                    className="wz-modal-btn-save"
+                    style={{
+                      backgroundColor: getConfirmationButtonDetails().bg,
+                    }}
+                    onClick={handleSaveModalStatus}
+                    disabled={isSaveBlocked}
+                    aria-disabled={isSaveBlocked}
+                    title={
+                      approvalNeedsOverride && !approvalOverrideValid
+                        ? "Payment verification failed: confirm manual verification and enter a reason to approve"
+                        : `${getConfirmationButtonDetails().label} for booking ${viewingBooking?.id || ""}`
+                    }
+                  >
+                    {modalStatus === "Approved" && (
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    )}
+                    {modalStatus === "Rescheduled" && (
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                        <line x1="16" y1="2" x2="16" y2="6" />
+                        <line x1="8" y1="2" x2="8" y2="6" />
+                        <line x1="3" y1="10" x2="21" y2="10" />
+                      </svg>
+                    )}
+                    {modalStatus === "Rejected" && (
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
+                    )}
+                    {modalStatus === "Voided" && (
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="12" cy="12" r="10" />
+                        <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
+                      </svg>
+                    )}
+                    {modalStatus !== "Approved" && modalStatus !== "Rescheduled" && modalStatus !== "Rejected" && modalStatus !== "Voided" && (
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    )}
+                    {getConfirmationButtonDetails().label}
+                  </button>
+                )}
               </div>
             </div>
           </div>

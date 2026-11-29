@@ -152,7 +152,7 @@ export default function ManagerCalendar() {
   const [syncingCalendar, setSyncingCalendar] = useState(false);
   const [calendarNotice, setCalendarNotice] = useState("");
 
-  // 3-Day Weather Forecast State for Kalilangan, Bukidnon (WeatherAPI.com)
+  // 7-Day Weather Forecast State for Kalilangan, Bukidnon (WeatherAPI.com)
   const [weatherData, setWeatherData] = useState(null);
   const [weatherLoading, setWeatherLoading] = useState(true);
   const [weatherError, setWeatherError] = useState("");
@@ -205,11 +205,11 @@ export default function ManagerCalendar() {
       }
     });
 
-    // Fetch 3-day weather forecast for Kalilangan, Bukidnon
+    // Fetch weather forecast for Kalilangan, Bukidnon
     fetchWeather();
   }, []);
 
-  // Fetch 3-Day Forecast for Kalilangan from Manager-only Express endpoint
+  // Fetch 7-Day Forecast for Kalilangan from Manager-only Express endpoint
   const fetchWeather = async (force = false) => {
     setWeatherLoading(true);
     setWeatherError("");
@@ -886,7 +886,7 @@ export default function ManagerCalendar() {
               title={
                 weatherDisabled
                   ? "Kalilangan Weather Forecast is disabled by administrator. Click to view details."
-                  : "Click to view 3-day Kalilangan, Bukidnon weather forecast"
+                  : "Click to view Kalilangan, Bukidnon weather forecast"
               }
             >
               {weatherLoading ? (
@@ -976,7 +976,7 @@ export default function ManagerCalendar() {
           </div>
         </div>
 
-        {/* 3-Day Weather Forecast Details Panel for Kalilangan, Bukidnon */}
+        {/* 7-Day Weather Forecast Details Panel for Kalilangan, Bukidnon */}
         {showWeatherCard && (
           <div
             className="wz-cal-weather-card"
@@ -995,7 +995,7 @@ export default function ManagerCalendar() {
                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                   <span style={{ fontSize: "1.2rem" }}>🌤️</span>
                   <span style={{ fontSize: "0.92rem", fontWeight: 800, color: "#0369a1" }}>
-                    Kalilangan, Bukidnon • 3-Day Weather Forecast
+                    Kalilangan, Bukidnon • {weatherData?.forecast?.length ? `${weatherData.forecast.length}-Day Weather Forecast` : "Weather Forecast"}
                   </span>
                   {weatherData?.location && (
                     <span style={{ fontSize: "0.72rem", background: "#e0f2fe", color: "#0284c7", padding: "2px 8px", borderRadius: "12px", fontWeight: 600 }}>
@@ -1114,7 +1114,7 @@ export default function ManagerCalendar() {
                       </span>
                     </div>
                     <div style={{ fontSize: "0.76rem", color: "#78350f", marginTop: "3px", lineHeight: 1.45 }}>
-                      The Kalilangan 3-day weather forecast integration has been turned OFF by an administrator in <strong>Authentication &amp; Security Settings</strong>. All calendar bookings, equipment schedules, and dispatch operations remain fully functional.
+                      The Kalilangan weather forecast integration has been turned OFF by an administrator in <strong>Authentication &amp; Security Settings</strong>. All calendar bookings, equipment schedules, and dispatch operations remain fully functional.
                     </div>
                   </div>
                 </div>
@@ -1182,7 +1182,11 @@ export default function ManagerCalendar() {
               </div>
             )}
 
-            {/* Weather 3-Day Forecast Cards */}
+            {/* Weather 7-Day Forecast Cards */}
+            {weatherData?.forecast?.length > 0 && weatherData.forecast.length < 7 && (
+              <p role="status">The weather provider returned {weatherData.forecast.length} of 7 forecast days.</p>
+            )}
+
             {weatherData?.forecast && weatherData.forecast.length > 0 && (
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
                 {weatherData.forecast.map((day, idx) => {

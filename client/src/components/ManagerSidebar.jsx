@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { useAdminNotificationPreferences } from "../utils/adminNotificationPreferences";
 import AdminSidebar from "./AdminSidebar";
 import { getCoverPermissions, accessFor } from "../services/coverAccess";
 import { useSidebarDrawerBehavior, SidebarDrawerBackdrop, setSidebarDrawerOpen, SIDEBAR_DRAWER_ID } from "./SidebarDrawer";
@@ -11,6 +12,8 @@ export default function ManagerSidebar() {
 }
 
 function ManagerNavigation() {
+  const { user } = useAuth();
+  const { preferences } = useAdminNotificationPreferences(user?.email);
   const location = useLocation();
   const navigate = useNavigate();
   const currentPath = location.pathname;
@@ -57,7 +60,7 @@ function ManagerNavigation() {
     <SidebarDrawerBackdrop open={drawerOpen} />
     <aside
       id={SIDEBAR_DRAWER_ID}
-      className={`wz-sidebar wz-manager-sidebar ${drawerOpen ? "is-open" : ""}`}
+      className={`wz-sidebar wz-manager-sidebar ${drawerOpen ? "is-open" : ""} ${preferences.compactSidebar ? "wz-sidebar--compact" : ""}`}
       aria-label="Main navigation"
       onClick={(e) => { if (e.target.closest("a")) setSidebarDrawerOpen(false); }}
     >
@@ -284,7 +287,7 @@ function ManagerNavigation() {
         )}
 
         {/* Audit Logs: only for staff covering for the manager who were granted it */}
-        {coverPerms?.auditLogs && (
+        {can("auditLogs") && (
           <Link
             to="/manager/audit-logs"
             className={`wz-nav-item ${currentPath === "/manager/audit-logs" ? "active" : ""}`}

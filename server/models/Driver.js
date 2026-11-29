@@ -58,6 +58,7 @@ const driverSchema = new mongoose.Schema(
       type: [mongoose.Schema.Types.Mixed],
       default: [],
     },
+    archivedAt: { type: Date, default: null },
   },
   { timestamps: true, versionKey: "version", optimisticConcurrency: true }
 );

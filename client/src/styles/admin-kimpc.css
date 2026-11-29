@@ -14,6 +14,23 @@
   --wz-badge-red-text: #e11d48;
 }
 
+.wz-page-error {
+  width: min(34rem, calc(100% - 2rem));
+  box-sizing: border-box;
+  margin: 10vh auto;
+  padding: 1.5rem;
+  background: var(--wz-card-bg);
+  color: var(--wz-text-main, #182538);
+  border: 1px solid var(--wz-border);
+  border-radius: 14px;
+}
+
+.wz-page-error h1 {
+  margin: 0;
+  font-size: 1.4rem;
+  letter-spacing: normal;
+}
+
 .wz-dashboard-container {
   display: flex;
   height: 100vh;
@@ -309,11 +326,18 @@
   align-items: center;
   box-sizing: border-box;
   width: min(280px, 30vw);
-  height: 38px;
-  padding-inline: 4px;
+  height: 40px;
+  gap: 4px;
+  padding-inline: 5px;
   border: 1px solid var(--wz-border);
-  border-radius: 20px;
+  border-radius: 12px;
   background: var(--wz-card-bg);
+  color: var(--wz-text-muted, #53617a);
+}
+
+.wz-admin-search-field:focus-within {
+  border-color: var(--teal, #0f766e);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--teal, #0f766e) 18%, transparent);
 }
 
 .wz-admin-search-field :is(input, button) {
@@ -329,14 +353,33 @@
 .wz-admin-search-field input {
   flex: 1;
   min-width: 0;
+  width: 100%;
+  padding-inline: 2px;
+  outline: none;
+  box-shadow: none;
+}
+
+.wz-admin-search-field input::placeholder { color: var(--wz-text-muted, #53617a); }
+.wz-admin-search-field input::-webkit-search-cancel-button { display: none; }
+
+.wz-admin-search-field > svg {
+  flex: 0 0 auto;
+  margin-inline: 7px;
 }
 
 .wz-admin-search-field button {
   display: grid;
   place-items: center;
-  background: var(--wz-bg);
+  flex: 0 0 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  color: inherit;
   cursor: pointer;
 }
+
+.wz-admin-search-field button:hover { background: var(--wz-bg); }
+.wz-admin-search-field button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 
 @media (max-width: 768px) {
   .wz-content-wrapper:has(> .wz-admin-topbar) {

@@ -109,7 +109,7 @@ async function nextCooperativeId() {
 function isSameMachineryMatch(appMachineryUnitId, appEquipment, targetUnitId, targetEquipment) {
   const u1 = (appMachineryUnitId || "").trim().toUpperCase();
   const u2 = (targetUnitId || "").trim().toUpperCase();
-  if (u1 && u2 && u1 === u2) return true;
+  if (u1 && u2) return u1 === u2;
 
   const e1 = (appEquipment || "").trim().toLowerCase();
   const e2 = (targetEquipment || "").trim().toLowerCase();

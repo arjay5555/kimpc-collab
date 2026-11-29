@@ -24,7 +24,7 @@ export function downloadReportCsv({ title, scope, headers, rows, totals, section
   download(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }), `${title}.csv`);
 }
 
-export async function downloadReportPdf(report) {
+export async function downloadReportPdf(report, preview = false) {
   const response = await fetch("/api/admin/reports/export-pdf", {
     method: "POST",
     headers: { Authorization: "Bearer " + getAuthToken(), "Content-Type": "application/json" },
@@ -34,5 +34,7 @@ export async function downloadReportPdf(report) {
     const error = await response.json().catch(() => null);
     throw new Error(error?.error || "Could not download the PDF.");
   }
-  download(await response.blob(), `${report.title}.pdf`);
+  const pdf = await response.blob();
+  if (preview) return pdf;
+  download(pdf, `${report.title}.pdf`);
 }

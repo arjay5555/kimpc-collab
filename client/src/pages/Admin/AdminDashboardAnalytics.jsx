@@ -3,14 +3,13 @@ import AdminTablePagination from "../../components/AdminTablePagination";
 import { useAdminTablePage } from "../../utils/adminTablePagination";
 import { Link } from "react-router-dom";
 import AdminCashFlowChart from "./AdminCashFlowChart";
+import BookingSchedule from "../../components/BookingSchedule";
 import PremiumIcon from "../../components/PremiumIcon";
 import { listCashMovements } from "../../utils/paymentSummary";
 
 const localDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" });
 const localHour = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Manila", hour: "2-digit", hourCycle: "h23" });
-const dateHeading = new Intl.DateTimeFormat("en-PH", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" });
 const shortDate = new Intl.DateTimeFormat("en-PH", { timeZone: "UTC", month: "short", day: "numeric" });
-const shortDay = new Intl.DateTimeFormat("en-PH", { timeZone: "UTC", weekday: "short" });
 const money = new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", maximumFractionDigits: 2 });
 const count = new Intl.NumberFormat("en-PH");
 const fleetStages = [
@@ -23,16 +22,6 @@ const fleetStages = [
 function dateKey(date) {
   const parts = Object.fromEntries(localDate.formatToParts(date).map(({ type, value }) => [type, value]));
   return `${parts.year}-${parts.month.padStart(2, "0")}-${parts.day.padStart(2, "0")}`;
-}
-
-function weekFor(today) {
-  const date = new Date(today + "T00:00:00Z");
-  const monday = date.getUTCDate() - (date.getUTCDay() + 6) % 7;
-  return Array.from({ length: 7 }, (_, index) => {
-    const day = new Date(date);
-    day.setUTCDate(monday + index);
-    return day;
-  });
 }
 
 function bookingDate(value) {
@@ -55,45 +44,6 @@ function summarize(bookings, units, today) {
     else fleet[3] += 1;
   }
   return { pending, rented, overdue, cancellations, fleet };
-}
-
-function BookingSchedule({ bookings, loading, today }) {
-  const [selectedDay, setSelectedDay] = useState(null);
-  const days = weekFor(today);
-  const day = days.find((entry) => entry.toISOString().slice(0, 10) === selectedDay)
-    ?? new Date(today + "T00:00:00Z");
-  const key = day.toISOString().slice(0, 10);
-  const events = (bookings ?? []).flatMap((booking) => {
-    const items = [];
-    if (booking.status === "Approved" && booking.startDate === key) items.push({ booking, label: "Pick-up" });
-    if (["Approved", "Checked-Out"].includes(booking.status) && booking.endDate === key) items.push({ booking, label: "Return" });
-    return items;
-  });
-
-  return (
-    <section className="admin-chart admin-schedule" aria-labelledby="schedule-heading">
-      <div className="admin-overview-heading">
-        <div><h2 id="schedule-heading">Booking schedule</h2><p>{dateHeading.format(day)}</p></div>
-        <Link className="admin-overview-link" to="/manager/calendar"><PremiumIcon name="calendar" size={18} /> Calendar</Link>
-      </div>
-      <div className="admin-schedule-week" aria-label="Select a day this week">
-        {days.map((entry) => {
-          const value = entry.toISOString().slice(0, 10);
-          return <button type="button" key={value} aria-pressed={key === value} aria-label={dateHeading.format(entry)} onClick={() => setSelectedDay(value)}>
-            <span>{shortDay.format(entry)}</span><strong>{entry.getUTCDate()}</strong>
-          </button>;
-        })}
-      </div>
-      {events.length ? (
-        <ul className="admin-ops-list admin-schedule-events">
-            {events.map(({ booking, label }) => <li key={booking._id + label}>
-              <span><strong>{booking.equipment || "Machinery booking"}</strong><small>{booking.memberName}</small></span>
-              <span className="admin-ops-pill">{label}</span>
-            </li>)}
-        </ul>
-      ) : <p className="admin-ops-empty">{bookings ? "No scheduled handovers for this day." : loading ? "Loading schedule…" : "Schedule unavailable."}</p>}
-    </section>
-  );
 }
 
 export default function AdminDashboardAnalytics({ name, units, bookings, accounts, expenses, loading, onRefresh }) {

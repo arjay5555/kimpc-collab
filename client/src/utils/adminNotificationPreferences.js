@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 const preferenceEvent = "kimpc:admin-notification-preferences";
 const preferenceKey = (email) => "kimpc-admin-notification-preferences:" + (email || "");
-const defaults = { approval: true, otp: true, compactSidebar: false, showRole: true };
+const defaults = { approval: true, otp: true, booking: true, cancellation: true, compactSidebar: false, showRole: true };
 
 function readPreferences(email) {
   try {
@@ -10,6 +10,8 @@ function readPreferences(email) {
     return {
       approval: saved?.approval !== false,
       otp: saved?.otp !== false,
+      booking: saved?.booking !== false,
+      cancellation: saved?.cancellation !== false,
       compactSidebar: saved?.compactSidebar === true,
       showRole: saved?.showRole !== false,
     };

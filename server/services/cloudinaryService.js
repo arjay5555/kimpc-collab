@@ -181,6 +181,7 @@ async function deleteImage(publicId) {
 }
 
 module.exports = {
+  normalizeImageInput,
   uploadImage,
   deleteImage,
   isConfigured,

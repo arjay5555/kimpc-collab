@@ -58,6 +58,12 @@ export default function App() {
     <VersionConflictBanner />
     <ModalScrollLockWatcher />
     <Routes>
+      <Route path="/manager/notifications" element={
+        <ProtectedRoute allowedRoles={["manager"]}><AdminNotificationsPage manager /></ProtectedRoute>
+      } />
+      <Route path="/manager/settings" element={
+        <ProtectedRoute allowedRoles={["manager"]}><AdminSettings manager /></ProtectedRoute>
+      } />
       <Route path="/admin/system-settings/:section?" element={
         <ProtectedRoute allowedRoles={["admin"]}>
           <AdminSystemSettings />
@@ -374,7 +380,7 @@ export default function App() {
           </ProtectedRoute>
         }
       />
-      {/* Read-only audit logs for staff covering for the manager */}
+      {/* Manager account audit history */}
       <Route
         path="/manager/audit-logs"
         element={

@@ -3,12 +3,14 @@ const PDFDocument = require("pdfkit");
 const { requireAdmin, fail } = require("./routeHelpers");
 const { Account, Application, MachineryUnit, MachineryMaintenance, MachineryUsage } = require("../models");
 const { listCashMovements } = require("../utils/paymentSummary");
+const { drawReportLetterhead, drawReportFooter, getPHTNowString } = require("../services/reportService");
+const { readUploadedLogo } = require("../services/publicPortalSettings");
 
 const router = express.Router();
 const manilaDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", dateStyle: "short" });
 
-router.post("/admin/reports/export-pdf", requireAdmin, (req, res) => {
-  const { title, scope, headers, rows, totals = [], currencyFrom } = req.body || {};
+router.post("/admin/reports/export-pdf", requireAdmin, async (req, res) => {
+  const { title, scope, headers, rows, totals = [], currencyFrom, paperSize } = req.body || {};
   const text = (value, limit) => typeof value === "string" && value.length <= limit;
   const cell = (value) => value == null || text(value, 1000) || Number.isFinite(value);
   if (!text(title, 100) || !Array.isArray(scope) || scope.length > 6 || !scope.every((line) => text(line, 350)) ||
@@ -18,23 +20,17 @@ router.post("/admin/reports/export-pdf", requireAdmin, (req, res) => {
       (currencyFrom !== undefined && (!Number.isInteger(currencyFrom) || currencyFrom < 0 || currencyFrom >= headers.length))) {
     return fail(res, 400, "The report is too large or invalid. Try a shorter date range.");
   }
-  const pdf = new PDFDocument({ size: "A4", layout: "landscape", margin: 36 });
+  const logo = await readUploadedLogo().catch(() => null);
+  const generatedAt = getPHTNowString();
+  const generatedBy = req.admin.fullName || req.admin.email || "Administrator";
+  const pdf = new PDFDocument({ size: ["LETTER", "A4", "LEGAL"].includes(paperSize) ? paperSize : "A4", layout: "landscape", margin: 40, bufferPages: true });
   res.type("pdf").set("Cache-Control", "no-store");
   pdf.pipe(res);
-  const width = pdf.page.width - 72;
-  const bottom = pdf.page.height - 44;
+  const width = pdf.page.width - 80;
+  const bottom = pdf.page.height - 55;
   const amount = new Intl.NumberFormat("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  let page = 0;
   let y;
-
-  const heading = () => {
-    page += 1;
-    pdf.font("Helvetica-Bold").fontSize(19).fillColor("#173b30").text(title, 36, 32, { width });
-    pdf.font("Helvetica").fontSize(9).fillColor("#475569");
-    for (const line of scope) pdf.text(line, { width });
-    y = pdf.y + 14;
-    pdf.fontSize(8).text(`Page ${page}`, 36, bottom + 8, { width, align: "right", lineBreak: false });
-  };
+  const heading = () => { y = drawReportLetterhead(pdf, title.replace(/^KIMPC\s+/i, ""), scope, logo?.buffer); };
 
   const table = (labels, values, moneyStart) => {
     const columnWidth = width / labels.length;
@@ -43,8 +39,8 @@ router.post("/admin/reports/export-pdf", requireAdmin, (req, res) => {
     const header = () => {
       pdf.font("Helvetica-Bold").fontSize(8);
       const height = measure(labels);
-      pdf.rect(36, y, width, height).fill("#173b30");
-      labels.forEach((label, index) => pdf.fillColor("#ffffff").text(label, 42 + index * columnWidth, y + 6, options(index)));
+      pdf.rect(40, y, width, height).fill("#1e293b");
+      labels.forEach((label, index) => pdf.fillColor("#ffffff").text(label, 46 + index * columnWidth, y + 6, options(index)));
       y += height;
     };
     if (y > bottom - 65) { pdf.addPage(); heading(); }
@@ -52,13 +48,15 @@ router.post("/admin/reports/export-pdf", requireAdmin, (req, res) => {
     values.forEach((row, rowIndex) => {
       const cells = row.map((value, index) => typeof value === "number" && index >= moneyStart ? amount.format(value) : String(value ?? ""));
       pdf.font("Helvetica").fontSize(8);
-      const height = Math.min(measure(cells), bottom - 175);
+      const measuredHeight = measure(cells);
+      let height = Math.min(measuredHeight, bottom - 240);
       if (y + height > bottom) {
         pdf.addPage(); heading(); header();
         pdf.font("Helvetica").fontSize(8);
+        height = Math.min(measuredHeight, bottom - y);
       }
-      if (rowIndex % 2 === 0) pdf.rect(36, y, width, height).fill("#f1f5f3");
-      cells.forEach((value, index) => pdf.fillColor("#182630").text(value, 42 + index * columnWidth, y + 6,
+      pdf.rect(40, y, width, height).fillAndStroke(rowIndex % 2 === 0 ? "#ffffff" : "#f8fafc", "#e2e8f0");
+      cells.forEach((value, index) => pdf.fillColor("#334155").text(value, 46 + index * columnWidth, y + 6,
         { ...options(index), height: height - 12, ellipsis: true }));
       y += height;
     });
@@ -67,7 +65,8 @@ router.post("/admin/reports/export-pdf", requireAdmin, (req, res) => {
   heading();
   if (totals.length) table(["Summary", "Amount (PHP)"], totals, 1);
   if (rows.length) table(headers, rows, currencyFrom ?? Infinity);
-  else pdf.fontSize(10).fillColor("#475569").text("No matching records.", 36, y);
+  else pdf.fontSize(10).fillColor("#475569").text("No matching records.", 40, y);
+  drawReportFooter(pdf, generatedAt, generatedBy);
   pdf.end();
 });
 

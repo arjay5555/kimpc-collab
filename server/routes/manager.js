@@ -208,20 +208,24 @@ router.delete("/messages/:id", async (req, res) => {
 // ==========================================
 
 // Preview Report Data
-router.get("/reports/preview", async (req, res) => {
+router.route("/reports/preview").get(previewReport).post(previewReport);
+
+async function previewReport(req, res) {
   try {
-    const reportData = await reportService.getReportData(req.query);
+    const reportData = await reportService.getReportData(req.query, req.body?.browserExpenses);
     res.json({ ok: true, report: reportData });
   } catch (err) {
     console.error("Report preview error:", err);
     res.status(500).json({ ok: false, error: "Failed to generate report preview: " + err.message });
   }
-});
+}
 
 // Download Report PDF
-router.get("/reports/pdf", async (req, res) => {
+router.route("/reports/pdf").get(pdfReport).post(pdfReport);
+
+async function pdfReport(req, res) {
   try {
-    const reportData = await reportService.getReportData(req.query);
+    const reportData = await reportService.getReportData(req.query, req.body?.browserExpenses);
     const cleanTitle = (reportData.reportTitle || "Report").replace(/[^a-zA-Z0-9]/g, "-");
     const filename = `KIMPC-${cleanTitle}-${reportData.period.startDate}-to-${reportData.period.endDate}.pdf`;
 
@@ -256,6 +260,7 @@ router.get("/reports/pdf", async (req, res) => {
     const logo = await require("../services/publicPortalSettings").readUploadedLogo().catch(() => null);
     reportService.generateReportPDF(reportData, res, {
       loggedInManager,
+      paperSize: req.query.paperSize,
       logo: logo?.buffer,
     });
   } catch (err) {
@@ -264,6 +269,6 @@ router.get("/reports/pdf", async (req, res) => {
       res.status(500).json({ ok: false, error: "Failed to generate report PDF: " + err.message });
     }
   }
-});
+}
 
 module.exports = router;

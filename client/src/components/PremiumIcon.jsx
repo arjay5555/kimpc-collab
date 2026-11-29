@@ -22,6 +22,12 @@ export function PremiumIconDefs() {
 const F = {};
 
 const GLYPHS = {
+  search: (
+    <>
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="m16 16 4 4" />
+    </>
+  ),
   fleet: (
     <>
       <circle cx="7" cy="16" r="3.6" {...F} />

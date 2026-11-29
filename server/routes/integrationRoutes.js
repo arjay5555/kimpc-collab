@@ -1,3 +1,4 @@
+const { requireIntegrationApproval } = require("../services/integrationApproval");
 /**
  * Admin "Test & Save" flow for integration credentials.
  *
@@ -384,7 +385,7 @@ router.get(registry.OAUTH_TEST_CALLBACK_PATH.replace(/^\/api/, ""), async (req, 
 
 // ---------------------------------------------------------------- activate / default
 
-router.post("/admin/integrations/:provider/activate", requireAdmin, async (req, res) => {
+router.post("/admin/integrations/:provider/activate", requireAdmin, requireIntegrationApproval, async (req, res) => {
   const provider = providerParam(req, res);
   if (!provider) return;
   const p = registry.getProvider(provider);
@@ -430,7 +431,7 @@ router.post("/admin/integrations/:provider/activate", requireAdmin, async (req, 
   res.json({ ok: true, provider: state, message: `${p.label} now uses your custom settings.` });
 });
 
-router.post("/admin/integrations/:provider/use-default", requireAdmin, async (req, res) => {
+router.post("/admin/integrations/:provider/use-default", requireAdmin, requireIntegrationApproval, async (req, res) => {
   const provider = providerParam(req, res);
   if (!provider) return;
   const p = registry.getProvider(provider);

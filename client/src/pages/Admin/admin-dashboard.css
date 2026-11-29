@@ -985,3 +985,57 @@
     grid-template-columns: minmax(0, 2.5fr) minmax(245px, 1fr);
   }
 }
+
+.admin-cash-flow-card {
+  --cash-income: #0c9a76;
+  --cash-expenses: #d6354c;
+}
+
+[data-theme="dark"] .admin-cash-flow-card {
+  --cash-income: #37cda1;
+  --cash-expenses: #ff7989;
+}
+
+.admin-cash-flow-plot .admin-cash-flow-series-line {
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.admin-cash-flow-plot .admin-cash-flow-area {
+  opacity: 1;
+}
+
+.admin-cash-flow-key i,
+.admin-cash-flow-key i[data-series="expenses"] {
+  width: 8px;
+  height: 8px;
+  border: 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.admin-cash-flow-card .admin-cash-flow-range {
+  border-radius: 20px;
+  background: var(--admin-panel);
+}
+
+.admin-cash-flow-card .admin-overview-heading {
+  margin-bottom: 12px;
+}
+
+.admin-cash-flow-card .admin-cash-flow-key {
+  margin-bottom: 10px;
+}
+
+.admin-cash-flow-plot line {
+  stroke-dasharray: none;
+}
+
+.admin-cash-flow-plot .admin-cash-flow-crosshair {
+  stroke-dasharray: 3 4;
+}
+
+.admin-cash-flow-plot .admin-cash-flow-zero {
+  stroke: var(--admin-rule);
+}

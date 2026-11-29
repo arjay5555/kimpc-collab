@@ -1,26 +1,25 @@
 import React, { useMemo, useState } from "react";
+import { CHART_PERIODS } from "../../utils/chartPeriods";
+import { cashFlowScale } from "../../utils/cashFlowScale";
 
-const ranges = [
-  { id: "month", label: "This month" },
-  { id: "year", label: "This year" },
-  { id: "last-year", label: "Last year" },
-  { id: "five-years", label: "Last 5 years" },
-];
-const baseTicks = [0, 5000, 10000, 15000, 20000, 30000, 50000];
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const peso = new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", maximumFractionDigits: 2 });
 const compact = new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", notation: "compact", maximumFractionDigits: 1 });
 const series = [
-  { key: "income", label: "Income", color: "var(--chart-blue)" },
-  { key: "expenses", label: "Expenses", color: "var(--chart-teal)" },
+  { key: "income", label: "Income", color: "var(--cash-income)" },
+  { key: "expenses", label: "Expenses", color: "var(--cash-expenses)" },
 ];
 
 function groupCashFlow(income, expenses, today, range) {
-  const [year, month, day] = today.split("-").map(Number);
-  const selectedYear = range === "last-year" ? year - 1 : year;
-  let labels = months.slice(0, range === "year" ? month : 12);
-  if (range === "month") labels = Array.from({ length: Math.ceil(day / 7) }, (_, index) => `Week ${index + 1}`);
-  if (range === "five-years") labels = Array.from({ length: 5 }, (_, index) => String(year - 4 + index));
+  const [year, month] = today.split("-").map(Number);
+  const monthsBack = range === "eight-months" ? 8 : range === "six-months" ? 6 : month;
+  const firstMonth = year * 12 + month - monthsBack;
+  let labels = Array.from({ length: monthsBack }, (_, index) => months[(firstMonth + index) % 12]);
+  if (range === "month") {
+    const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    labels = Array.from({ length: Math.ceil(days / 7) }, (_, index) => "Week " + (index + 1));
+  }
+  if (range === "eight-years") labels = Array.from({ length: 8 }, (_, index) => String(year - 7 + index));
   const rows = labels.map((label) => ({ label, income: income && 0, expenses: expenses && 0 }));
 
   for (const [key, entries] of [["income", income], ["expenses", expenses]]) {
@@ -31,11 +30,10 @@ function groupCashFlow(income, expenses, today, range) {
       if (range === "month") {
         if (entryYear !== year || entryMonth !== month) continue;
         index = Math.floor((entryDay - 1) / 7);
-      } else if (range === "five-years") {
-        index = entryYear - year + 4;
+      } else if (range === "eight-years") {
+        index = entryYear - year + 7;
       } else {
-        if (entryYear !== selectedYear) continue;
-        index = entryMonth - 1;
+        index = entryYear * 12 + entryMonth - 1 - firstMonth;
       }
       if (rows[index]) rows[index][key] += amount;
     }
@@ -43,40 +41,13 @@ function groupCashFlow(income, expenses, today, range) {
   return rows;
 }
 
-function niceStep(value) {
-  const magnitude = 10 ** Math.floor(Math.log10(value));
-  return [1, 2, 2.5, 5, 10].map((factor) => factor * magnitude).find((step) => step >= value);
-}
-
-function axisTicks(rows) {
-  const values = rows.flatMap(({ income, expenses }) => [income ?? 0, expenses ?? 0]);
-  const max = Math.max(0, ...values);
-  const min = Math.min(0, ...values);
-  const positive = max <= 50000 ? baseTicks : (() => {
-    const step = niceStep(max / 5);
-    return Array.from({ length: Math.ceil(max / step) + 1 }, (_, index) => index * step);
-  })();
-  if (min >= 0) return positive;
-  const step = niceStep(Math.max(5000, -min / 3));
-  const negative = Array.from({ length: Math.ceil(-min / step) }, (_, index) => -(index + 1) * step);
-  return [...negative.reverse(), ...positive];
-}
-
 export default function AdminCashFlowChart({ income, expenses, today, loading }) {
   const [range, setRange] = useState("year");
   const [selectedIndex, setSelectedIndex] = useState(null);
   const [previewIndex, setPreviewIndex] = useState(null);
   const rows = useMemo(() => groupCashFlow(income, expenses, today, range), [income, expenses, today, range]);
-  const ticks = axisTicks(rows);
-  const min = ticks[0];
-  const max = ticks.at(-1);
-  const year = Number(today.slice(0, 4));
-  const rangeDescription = {
-    month: "Weeks begin on the 1st, 8th, 15th, 22nd, and 29th",
-    year: `${year} year to date`,
-    "last-year": String(year - 1),
-    "five-years": `${year - 4}–${year} · current year to date`,
-  }[range];
+  const values = rows.flatMap((row) => [row.income ?? 0, row.expenses ?? 0]);
+  const { ticks, min, max } = cashFlowScale(Math.max(0, ...values), Math.min(0, ...values));
   const x = (index) => rows.length === 1 ? 326 : 59 + index * 534 / (rows.length - 1);
   const y = (value) => 14 + (max - value) / (max - min) * 154;
   const activeIndex = previewIndex ?? selectedIndex;
@@ -86,38 +57,51 @@ export default function AdminCashFlowChart({ income, expenses, today, loading })
   return (
     <section className="admin-chart admin-cash-flow-card" aria-labelledby="cash-flow-heading">
       <div className="admin-overview-heading">
-        <div><h2 id="cash-flow-heading">Income and expenses</h2><p>{rangeDescription}</p></div>
+        <h2 id="cash-flow-heading">Income and expenses</h2>
         <div className="admin-cash-flow-controls">
+          <select className="admin-cash-flow-range" aria-label="Income and expenses date range" value={range} onChange={(event) => {
+            setRange(event.target.value);
+            setSelectedIndex(null);
+            setPreviewIndex(null);
+          }}>
+            {CHART_PERIODS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </div>
+      </div>
           <div className="admin-cash-flow-key">
             {series.map(({ key, label, color }) => <span key={key}>
               <i aria-hidden="true" data-series={key} style={{ color }} />
               {label}{(key === "income" ? !income : !expenses) && " unavailable"}
             </span>)}
           </div>
-          <select className="admin-cash-flow-range" aria-label="Income and expenses date range" value={range} onChange={(event) => {
-            setRange(event.target.value);
-            setSelectedIndex(null);
-            setPreviewIndex(null);
-          }}>
-            {ranges.map(({ id, label }) => <option value={id} key={id}>{label}</option>)}
-          </select>
-        </div>
-      </div>
       {income || expenses ? (
         <>
           <div className="admin-cash-flow-scroll" role="region" aria-label="Cash flow line chart" tabIndex={0}>
             <svg className="admin-cash-flow-plot" viewBox="0 0 620 193" role="group" aria-label="Income and expense trends in Philippine pesos" onPointerLeave={() => setPreviewIndex(null)}>
+              <defs>
+                <linearGradient id="admin-cash-income-fill" x2="0%" y2="100%">
+                  <stop offset="0%" stopColor="var(--cash-income)" stopOpacity=".22" />
+                  <stop offset="100%" stopColor="var(--cash-income)" stopOpacity="0" />
+                </linearGradient>
+              </defs>
               {ticks.map((tick) => <g key={tick}>
                 <line className={tick === 0 ? "admin-cash-flow-zero" : undefined} x1="55" x2="597" y1={y(tick)} y2={y(tick)} />
                 <text x="47" y={y(tick) + 4} textAnchor="end">{compact.format(tick)}</text>
               </g>)}
+              <line className="admin-cash-flow-zero" x1="55" x2="597" y1={y(0)} y2={y(0)} />
+              <text x="47" y={y(0) + 4} textAnchor="end">{compact.format(0)}</text>
               {activeRow && <line className="admin-cash-flow-crosshair" x1={x(activeIndex)} x2={x(activeIndex)} y1="9" y2="169" />}
               {series.filter(({ key }) => key === "income" ? income : expenses).map(({ key, color }) => {
-                const points = rows.map((row, index) => `${x(index)},${y(row[key])}`).join(" ");
+                const path = rows.map((row, index) => {
+                  if (index === 0) return `M ${x(0)} ${y(row[key])}`;
+                  if (key === "expenses") return `L ${x(index)} ${y(row[key])}`;
+                  const middle = (x(index - 1) + x(index)) / 2;
+                  return `C ${middle} ${y(rows[index - 1][key])}, ${middle} ${y(row[key])}, ${x(index)} ${y(row[key])}`;
+                }).join(" ");
                 return (
                   <g key={key} fill={color} stroke={color} data-series={key}>
-                    {key === "income" && <polygon className="admin-cash-flow-area" points={`${x(0)},${y(0)} ${points} ${x(rows.length - 1)},${y(0)}`} />}
-                    <polyline fill="none" points={points} />
+                    {key === "income" && <path className="admin-cash-flow-area" fill="url(#admin-cash-income-fill)" d={`${path} L ${x(rows.length - 1)} ${y(0)} L ${x(0)} ${y(0)} Z`} />}
+                    <path className="admin-cash-flow-series-line" fill="none" d={path} />
                     {rows.map((row, index) => <circle key={row.label} cx={x(index)} cy={y(row[key])} r={activeIndex === index ? 5 : 2.7} />)}
                   </g>
                 );
@@ -152,13 +136,6 @@ export default function AdminCashFlowChart({ income, expenses, today, loading })
               </g>}
             </svg>
           </div>
-          <details className="admin-cash-flow-details">
-            <summary>View chart values</summary>
-            <table className="admin-ops-table">
-              <thead><tr><th>Period</th><th>Income</th><th>Expenses</th></tr></thead>
-              <tbody>{rows.map((row) => <tr key={row.label}><th scope="row">{row.label}</th><td>{row.income == null ? "—" : peso.format(row.income)}</td><td>{row.expenses == null ? "—" : peso.format(row.expenses)}</td></tr>)}</tbody>
-            </table>
-          </details>
         </>
       ) : <p className="admin-chart-empty">{loading ? "Loading financial data…" : "Financial data is unavailable."}</p>}
       {expenses && <p className="admin-cash-flow-note">Expense records are stored in this browser.</p>}

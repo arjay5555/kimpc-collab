@@ -2,13 +2,15 @@ import React, { useEffect, useState } from "react";
 import { api } from "../../services/api";
 
 const sections = [
-  ["Payment methods", [["cashEnabled", "Accept cash"], ["managerRecording", "Allow managers to record payments manually"]]],
+  ["Payment methods", [["cashEnabled", "Accept cash"], ["managerRecording", "Allow managers to record payments manually"],
+    ["gcashEnabled", "Accept GCash"], ["gcashInstructions", "GCash account details", "textarea"],
+    ["bankTransferEnabled", "Accept bank transfers"], ["bankTransferInstructions", "Bank transfer account details", "textarea"]]],
   ["Payment rules", [["fullPayment", "Require full payment"], ["partialPayments", "Allow installments after down payment"],
     ["downPaymentType", "Down payment type", { percent: "Percentage", fixed: "Fixed amount (PHP)" }],
-    ["downPayment", "Minimum down payment"], ["dueDaysBefore", "Days before rental start that payment is due", 365, 1],
-    ["latePaymentFee", "One-time late payment fee (PHP)"], ["securityDeposit", "Security deposit (PHP)"]]],
+    ["downPayment", "Minimum down payment", 10000000], ["dueDaysBefore", "Days before rental start that payment is due", 365, 1],
+    ["latePaymentFee", "One-time late payment fee (PHP)", 10000000], ["securityDeposit", "Security deposit (PHP)", 10000000]]],
   ["Refunds", [["refundsEnabled", "Allow refunds"], ["adminRefundApproval", "Require an admin to approve and record refunds"],
-    ["cancellationFee", "Default cancellation fee (PHP)"], ["refundPolicy", "Refund policy", "textarea"]]],
+    ["cancellationFee", "Default cancellation fee (PHP)", 10000000], ["refundPolicy", "Refund policy", "textarea"]]],
   ["Receipts and invoices", [["receiptPrefix", "Receipt number prefix", "prefix"], ["autoReceipt", "Generate a receipt when a payment is recorded"],
     ["businessName", "Business name", "text"], ["contact", "Business contact details", "textarea"],
     ["receiptFooter", "Receipt footer", "textarea"], ["terms", "Payment terms", "textarea"]]],
@@ -18,18 +20,31 @@ const sections = [
     ["overdueAlerts", "Overdue payment reminders"], ["refundAlerts", "Refund status updates"]]],
 ];
 
+function isPaymentSettings(data) {
+  return data && sections.every(([, fields]) =>
+    fields.every(([key, , type]) => {
+      const value = data[key];
+      if (type === undefined) return typeof value === "boolean";
+      if (typeof type === "number") return Number.isFinite(value);
+      return typeof value === "string";
+    }));
+}
+
 export default function PaymentSettings() {
   const [saved, setSaved] = useState(null);
   const [draft, setDraft] = useState(null);
   const [feedback, setFeedback] = useState(null);
   const [saving, setSaving] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [categoryName, setCategoryName] = useState("");
   useEffect(() => {
     let active = true;
     api("/admin/payment-settings", { skipCache: true }).then(({ ok, data }) => {
       if (!active) return;
-      if (ok && typeof data?.cashEnabled === "boolean") { setDraft(data); setSaved(data); }
-      else setFeedback({ error: true, text: data?.error || "Could not load payment settings." });
+      if (ok && isPaymentSettings(data) && Array.isArray(data.expenseCategories)) { setDraft(data); setSaved(data); }
+      else setFeedback({ error: true, text: typeof data?.error === "string" ? data.error : "Could not load payment settings." });
+    }).catch(() => {
+      if (active) setFeedback({ error: true, text: "Could not load payment settings." });
     });
     return () => { active = false; };
   }, [attempt]);
@@ -48,8 +63,10 @@ export default function PaymentSettings() {
       key, typeof saved[key] === "number" ? Number(value) : value,
     ]));
     const { ok, data } = await api("/admin/payment-settings", { method: "PUT", body });
-    if (ok) { setSaved(data); setDraft(data); }
-    setFeedback({ error: !ok, text: ok ? "Payment settings saved." : data?.error || "Could not save payment settings." });
+    const valid = ok && isPaymentSettings(data);
+    if (valid) { setSaved(data); setDraft(data); }
+    setFeedback({ error: !valid, text: valid ? "Payment settings saved." :
+      typeof data?.error === "string" ? data.error : "Could not save payment settings." });
     setSaving(false);
   }
 
@@ -91,6 +108,36 @@ export default function PaymentSettings() {
           </fieldset>
         </section>
       ))}
+      <section className="wz-org-section">
+        <header><h2>Expense categories</h2><p>Disabled categories stay on existing expense records.</p></header>
+        <fieldset className="wz-org-fields" aria-label="Expense categories" disabled={saving}>
+          {draft.expenseCategories.map(({ name, enabled }) => (
+            <label key={name} className="wz-admin-preference">
+              <strong>{name}</strong>
+              <input type="checkbox" aria-label={`Enable ${name}`} checked={enabled} onChange={(event) =>
+                update("expenseCategories", draft.expenseCategories.map((item) =>
+                  item.name === name ? { ...item, enabled: event.target.checked } : item))} />
+            </label>
+          ))}
+          <div className="wz-form-group">
+            <label htmlFor="new-expense-category">New category</label>
+            <input id="new-expense-category" className="wz-form-input" maxLength={80} value={categoryName}
+              onChange={(event) => setCategoryName(event.target.value)} />
+          </div>
+          <button type="button" className="wz-org-secondary"
+            disabled={!categoryName.trim() || draft.expenseCategories.length >= 100}
+            onClick={() => {
+              const name = categoryName.trim();
+              if (draft.expenseCategories.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+                setFeedback({ error: true, text: "That expense category already exists." });
+                return;
+              }
+              update("expenseCategories", [...draft.expenseCategories, { name, enabled: true }]);
+              setCategoryName("");
+              setFeedback(null);
+            }}>Add category</button>
+        </fieldset>
+      </section>
       <div className="wz-org-actions">
         <p role={feedback?.error ? "alert" : "status"}>{feedback?.text || (dirty ? "You have unsaved changes." : "Payment settings are up to date.")}</p>
         <div>

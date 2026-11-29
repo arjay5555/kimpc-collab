@@ -2,9 +2,8 @@ const https = require("https");
 const SystemSetting = require("../models/SystemSetting");
 const { getEffectiveWeatherKey } = require("./apiKeyManager");
 
-// In-memory cache for the 3-day forecast
-let cachedForecast = null;
-let cacheExpiry = 0;
+// Cache each forecast length independently.
+const forecastCache = new Map();
 const CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes TTL to prevent excessive external API calls
 
 // Confirmed geographic coordinates for Kalilangan, Bukidnon
@@ -60,15 +59,15 @@ function normalizeIcon(iconUrl) {
 }
 
 /**
- * Fetches and formats 3-day forecast for Kalilangan, Bukidnon.
+ * Fetches and formats a daily forecast for Kalilangan, Bukidnon.
  * Verifies that the returned location matches Kalilangan, or uses confirmed coordinates.
  */
-async function getKalilanganForecast(forceRefresh = false) {
+async function getKalilanganForecast(forceRefresh = false, days = 3) {
   // Check system setting toggle
   try {
     const settingDoc = await SystemSetting.findOne({ key: "weatherEnabled" });
     if (settingDoc && settingDoc.value === false) {
-      cachedForecast = null;
+      forecastCache.clear();
       return {
         ok: false,
         disabled: true,
@@ -82,9 +81,10 @@ async function getKalilanganForecast(forceRefresh = false) {
   const now = Date.now();
 
   // Return cached result if valid and not expired
-  if (!forceRefresh && cachedForecast && now < cacheExpiry) {
+  const cachedForecast = forecastCache.get(days);
+  if (!forceRefresh && cachedForecast && now < cachedForecast.expiresAt) {
     return {
-      ...cachedForecast,
+      ...cachedForecast.result,
       cached: true,
     };
   }
@@ -100,7 +100,7 @@ async function getKalilanganForecast(forceRefresh = false) {
   try {
     // 1. Attempt query using "Kalilangan,Bukidnon"
     let queryParam = "Kalilangan,Bukidnon";
-    let url = `https://api.weatherapi.com/v1/forecast.json?key=${apiKey}&q=${encodeURIComponent(queryParam)}&days=3&aqi=no&alerts=no`;
+    let url = `https://api.weatherapi.com/v1/forecast.json?key=${apiKey}&q=${encodeURIComponent(queryParam)}&days=${days}&aqi=no&alerts=no`;
 
     let data;
     try {
@@ -108,7 +108,7 @@ async function getKalilanganForecast(forceRefresh = false) {
     } catch (primaryErr) {
       // Fall back to confirmed coordinates
       queryParam = KALILANGAN_COORDS;
-      url = `https://api.weatherapi.com/v1/forecast.json?key=${apiKey}&q=${encodeURIComponent(queryParam)}&days=3&aqi=no&alerts=no`;
+      url = `https://api.weatherapi.com/v1/forecast.json?key=${apiKey}&q=${encodeURIComponent(queryParam)}&days=${days}&aqi=no&alerts=no`;
       data = await fetchJson(url);
     }
 
@@ -120,14 +120,14 @@ async function getKalilanganForecast(forceRefresh = false) {
     if (!isKalilanganMatch) {
       // Re-fetch with confirmed coordinates if name didn't match
       queryParam = KALILANGAN_COORDS;
-      url = `https://api.weatherapi.com/v1/forecast.json?key=${apiKey}&q=${encodeURIComponent(queryParam)}&days=3&aqi=no&alerts=no`;
+      url = `https://api.weatherapi.com/v1/forecast.json?key=${apiKey}&q=${encodeURIComponent(queryParam)}&days=${days}&aqi=no&alerts=no`;
       data = await fetchJson(url);
     }
 
     // 3. Transform and extract the required fields
     const forecastDays = Array.isArray(data?.forecast?.forecastday) ? data.forecast.forecastday : [];
 
-    const formattedForecast = forecastDays.slice(0, 3).map((f) => {
+    const formattedForecast = forecastDays.slice(0, days).map((f) => {
       const d = f.day || {};
       const cond = d.condition || {};
       const dateObj = new Date(f.date);
@@ -135,7 +135,7 @@ async function getKalilanganForecast(forceRefresh = false) {
 
       return {
         date: f.date, // "YYYY-MM-DD"
-        dayName: !isNaN(dateObj.getTime()) ? dayNames[dateObj.getDay()] : "",
+        dayName: !isNaN(dateObj.getTime()) ? dayNames[dateObj.getUTCDay()] : "",
         temp_c: typeof d.avgtemp_c === "number" ? d.avgtemp_c : 0,
         min_temp_c: typeof d.mintemp_c === "number" ? d.mintemp_c : 0,
         max_temp_c: typeof d.maxtemp_c === "number" ? d.maxtemp_c : 0,
@@ -170,8 +170,7 @@ async function getKalilanganForecast(forceRefresh = false) {
     };
 
     // Cache the result
-    cachedForecast = result;
-    cacheExpiry = now + CACHE_TTL_MS;
+    forecastCache.set(days, { result, expiresAt: now + CACHE_TTL_MS });
 
     return result;
   } catch (err) {

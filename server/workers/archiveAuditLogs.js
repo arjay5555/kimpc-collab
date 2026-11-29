@@ -65,8 +65,9 @@ function toCsv(logs) {
   ];
 
   const escape = (v) => {
-    const s = String(v ?? "").replace(/"/g, '""');
-    return s.includes(",") || s.includes('"') || s.includes("\n") ? `"${s}"` : s;
+    const text = String(v ?? "");
+    const safe = /^[\s]*[=+\-@]|^[\t\r\n]/.test(text) ? "'" + text : text;
+    return `"${safe.replace(/"/g, '""')}"`;
   };
 
   const rows = logs.map((log) => {
@@ -125,10 +126,10 @@ async function runArchiveJob() {
 
     console.log(`[AuditArchive] Exported ${exportedCount} records to:\n  JSON: ${jsonPath}\n  CSV:  ${csvPath}`);
 
-    // 3. Hard-delete the archived rows from the active collection
     const ids = logsToArchive.map((l) => l._id);
-    const deleteResult = await AuditLog.deleteMany({ _id: { $in: ids } });
-    console.log(`[AuditArchive] Deleted ${deleteResult.deletedCount} record(s) from active collection.`);
+    const result = await AuditLog.updateMany({ _id: { $in: ids }, isArchived: { $ne: true } },
+      { $set: { isArchived: true, archivedAt: new Date() } });
+    console.log(`[AuditArchive] Archived ${result.modifiedCount} record(s).`);
 
     // 4. Record the archive run itself as an audit entry
     await logAudit({
@@ -137,7 +138,7 @@ async function runArchiveJob() {
       actorRole: "system",
       details: {
         recordsExported: exportedCount,
-        recordsDeleted: deleteResult.deletedCount,
+        recordsArchived: result.modifiedCount,
         cutoffDate: cutoff.toISOString(),
         archivePath: archivePath,
         jsonFile: jsonPath,

@@ -78,6 +78,7 @@ async function authenticate(req, res, next) {
 
     req.user = account;
     req.auth = {
+      coverPermissions: covering ? account.managerCover.permissions : null,
       isImpersonated: Boolean(payload.isImpersonated),
       impersonatedBy: payload.impersonatedBy || "",
       passwordChangeOnly,

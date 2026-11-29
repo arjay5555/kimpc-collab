@@ -6,7 +6,11 @@
 let mediaQueryListener = null;
 
 export function getStoredTheme() {
-  return localStorage.getItem("kimpc-theme") || "light";
+  try {
+    return localStorage.getItem("kimpc-theme") || "light";
+  } catch {
+    return "light";
+  }
 }
 
 function resolveDeviceTheme() {
@@ -43,8 +47,14 @@ export function applyTheme(mode) {
     document.body.setAttribute("data-theme", effectiveTheme);
   }
 
-  localStorage.setItem("kimpc-theme", mode);
-  window.dispatchEvent(new CustomEvent("kimpc-theme-change", { detail: { mode, effective: effectiveTheme } }));
+  try {
+    localStorage.setItem("kimpc-theme", mode);
+  } catch {
+    // The current theme can still be applied when browser storage is unavailable.
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("kimpc-theme-change", { detail: { mode, effective: effectiveTheme } }));
+  }
   return effectiveTheme;
 }
 

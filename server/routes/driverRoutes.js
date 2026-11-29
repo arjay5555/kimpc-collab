@@ -147,10 +147,12 @@ const INITIAL_SEEDED_DRIVERS = [
 // GET /drivers - Fetch all registered drivers (seeds default drivers if collection empty)
 router.get("/drivers", authManager, async (req, res) => {
   try {
-    let drivers = await Driver.find().sort({ name: 1 });
-    if (!drivers || drivers.length === 0) {
+    const archived = req.query.archived === "true";
+    const filter = archived ? { archivedAt: { $ne: null } } : { archivedAt: null };
+    let drivers = await Driver.find(filter).sort({ name: 1 });
+    if (!archived && drivers.length === 0 && !(await Driver.exists({}))) {
       await Driver.insertMany(INITIAL_SEEDED_DRIVERS);
-      drivers = await Driver.find().sort({ name: 1 });
+      drivers = await Driver.find(filter).sort({ name: 1 });
     }
     return res.json({ ok: true, data: drivers });
   } catch (error) {
@@ -256,11 +258,12 @@ router.put("/drivers/:id", authManager, async (req, res) => {
 router.delete("/drivers/:id", authManager, async (req, res) => {
   try {
     const id = req.params.id;
-    const deleted = await Driver.findByIdAndDelete(id);
+    const deleted = await Driver.findOneAndUpdate({ _id: id, archivedAt: null },
+      { $set: { archivedAt: new Date() }, $inc: { version: 1 } });
     if (!deleted) return fail(res, 404, "Driver not found.");
 
     await logAudit({
-      action: "DRIVER_DELETED",
+      action: "DRIVER_ARCHIVED",
       module: "Machinery Fleet",
       actorEmail: req.user?.email || "manager",
       actorName: req.user?.fullName || "",
@@ -271,7 +274,7 @@ router.delete("/drivers/:id", authManager, async (req, res) => {
       req,
     });
 
-    return res.json({ ok: true, message: "Driver removed." });
+    return res.json({ ok: true, message: "Driver archived." });
   } catch (error) {
     console.error("Error deleting driver:", error);
     return res.status(500).json({ ok: false, error: "Failed to delete driver." });

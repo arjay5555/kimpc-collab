@@ -158,7 +158,7 @@ export default function GcashOcrBadge({
         </span>
         {ocr.dateTime && (
           <span>
-            <strong>Date:</strong> {ocr.dateTime}
+            <strong>Date and time:</strong> {ocr.dateTime}
           </span>
         )}
       </div>

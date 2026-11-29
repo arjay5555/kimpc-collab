@@ -60,7 +60,7 @@ const btn = (variant, disabled) => ({
   color: variant === "primary" ? "#ffffff" : variant === "danger" ? "#be123c" : "#334155",
 });
 
-export default function IntegrationTestPanel({ state, onStateChange, onReload }) {
+export default function IntegrationTestPanel({ state, onStateChange, onReload, authorizeChange }) {
   const providerId = state?.provider;
   const [tab, setTab] = useState(state?.mode === "custom" ? "custom" : "default");
   const [values, setValues] = useState(() => initialValues(state));
@@ -140,10 +140,7 @@ export default function IntegrationTestPanel({ state, onStateChange, onReload })
 
     setOutcome({ ...result, status: "passed" });
     setBusy("activating");
-    const res = await api(`/admin/integrations/${providerId}/activate`, {
-      method: "POST",
-      body: { testId: test.id, values: t.values, expectedVersion: t.expectedVersion },
-    });
+    const res = await authorizeChange(`/admin/integrations/${providerId}/activate`, { testId: test.id, values: t.values, expectedVersion: t.expectedVersion }, "Activate " + state.label + " tested credentials");
     if (!mountedRef.current) return;
     setBusy("");
     if (res.ok && res.data?.provider) {
@@ -365,7 +362,7 @@ export default function IntegrationTestPanel({ state, onStateChange, onReload })
     if (!window.confirm(`Switch ${state.label} back to the default server configuration?`)) return;
     abandonTest("cancelled");
     setBusy("switching");
-    const res = await api(`/admin/integrations/${providerId}/use-default`, { method: "POST", body: { expectedVersion: state.version } });
+    const res = await authorizeChange(`/admin/integrations/${providerId}/use-default`, { expectedVersion: state.version }, "Restore " + state.label + " defaults");
     if (!mountedRef.current) return;
     setBusy("");
     if (res.ok && res.data?.provider) {

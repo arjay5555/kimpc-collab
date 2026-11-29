@@ -115,14 +115,13 @@ test("admin profile updates persist and leave account ownership fields intact", 
 test("forgot password does not send email for an unregistered account", async () => {
   const before = deliveries.length;
   const unknown = await request(app).post(forgotPath)
-    .send({ identifier: "unregistered@recovery.test", requestAdminPassword: true }).expect(404);
-  assert.match(unknown.body.error, /not registered/i);
+    .send({ identifier: "unregistered@recovery.test", requestAdminPassword: true }).expect(200);
   assert.equal(deliveries.length, before);
   const account = await makeMember("registered@recovery.test");
   const known = await request(app).post(forgotPath).send({ identifier: account.email }).expect(200);
   assert.equal(deliveries.length, before + 1);
   assert.equal(deliveries.at(-1).toEmail, account.email);
-  assert.equal(known.body.message, "A password reset link will be sent to your registered email.");
+  assert.deepEqual(known.body, unknown.body);
 });
 const confirmEmail = (email) => {
   const message = activationEmails.findLast(({ to }) => to === email);

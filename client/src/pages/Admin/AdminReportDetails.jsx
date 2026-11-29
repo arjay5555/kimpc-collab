@@ -1,3 +1,5 @@
+import ReportPaperView, { ReportPaperSize, ReportViewToggle } from "../../components/ReportPaperPreview";
+import { useAuth } from "../../context/AuthContext";
 import React, { useEffect, useState } from "react";
 import AdminTablePagination from "../../components/AdminTablePagination";
 import { useAdminTablePage } from "../../utils/adminTablePagination";
@@ -31,7 +33,7 @@ function reportRows(report, data, unit, start, end) {
   const unitLabel = (id) => data.units.find(({ unitId }) => unitId === id)?.name || id || "Unassigned";
   const payments = data.payments.filter(byUnit);
   const expenses = [...data.expenses, ...(readStoredExpenses() || [])
-    .filter((row) => row.status === "Completed" && row.date >= start && row.date <= end && Number(row.amount) > 0)
+    .filter((row) => row.date >= start && row.date <= end && Number(row.amount) > 0)
     .map((row) => ({ ...row, amount: Number(row.amount), category: categoryOf(row.category), description: row.title, source: "Browser expense" }))]
     .filter(byUnit);
   const collected = sum(payments.filter(({ amount }) => amount > 0));
@@ -80,6 +82,10 @@ function reportRows(report, data, unit, start, end) {
 }
 
 export default function AdminReportDetails({ report }) {
+  const [paperSize, setPaperSize] = useState("A4");
+  const [view, setView] = useState("paper");
+  const [orientation, setOrientation] = useState(null);
+  const { user } = useAuth();
   const [status, setStatus] = useState("all");
   const [start, setStart] = useState(() => today().slice(0, 8) + "01");
   const [end, setEnd] = useState(today);
@@ -108,9 +114,9 @@ export default function AdminReportDetails({ report }) {
     scope: accounts ? [`Account status: ${statuses[status]}`] : [
       `Period: ${start} to ${end} (Philippine time)`,
       `Machinery: ${unit === "all" ? "All machinery" : current?.data?.units.find(({ unitId }) => unitId === unit)?.name || unit}`,
-      ...(report === "income" ? [] : ["Includes completed manual expenses available in this browser."]),
+      ...(report === "income" ? [] : ["Includes manual expenses available in this browser."]),
     ],
-    headers, rows, totals, currencyFrom,
+    headers, rows, totals, currencyFrom, paperSize,
   };
   async function exportPdf() {
     setExporting(true);
@@ -133,16 +139,23 @@ export default function AdminReportDetails({ report }) {
           </select></label>
         </>}
         <div className="wz-admin-report-downloads">
+          <ReportViewToggle value={view} onChange={setView} />
+          <ReportPaperSize value={paperSize} onChange={setPaperSize} />
           <button type="button" className="wz-rpt-export-btn" disabled={!current?.data || exporting} onClick={exportPdf}>{exporting ? "Preparing PDF…" : "Download PDF"}</button>
           <button type="button" className="wz-rpt-export-btn" disabled={!current?.data} onClick={() => downloadReportCsv(exportData)}>Download CSV</button>
         </div>
       </div>
       {exportError && <p role="alert">{exportError}</p>}
       {!accounts && report !== "income" && <p className="wz-admin-report-note">Manual expenses are saved in this browser. Expenses without a machinery assignment appear only under All machinery. Maintenance logs and manually entered expenses are separate records.</p>}
-      {totals && <dl className="wz-admin-report-totals">{totals.map(([label, amount]) => <div key={label}><dt>{label}</dt><dd>{money(amount)}</dd></div>)}</dl>}
+      {totals && view === "table" && <dl className="wz-admin-report-totals">{totals.map(([label, amount]) => <div key={label}><dt>{label}</dt><dd>{money(amount)}</dd></div>)}</dl>}
       {!valid ? <p role="alert">Choose a valid date range.</p> :
         !current ? <p role="status">Loading report…</p> :
         current.error ? <p role="alert">{current.error} <button type="button" onClick={() => setAttempt(attempt + 1)}>Try again</button></p> :
+        view === "paper" ? <ReportPaperView title={exportData.title} scope={exportData.scope} headers={headers}
+          rows={rows.map((row) => row.map((value, i) => i >= currencyFrom ? money(value) : String(value ?? "")))}
+          numeric={headers.map((_, i) => i >= currencyFrom)} totals={totals?.map(([label, amount]) => [label, money(amount)])}
+          paperSize={paperSize} orientation={orientation} onOrientationChange={setOrientation}
+          preparedBy={user?.fullName} preparedRole="System Administrator" /> :
         !rows.length ? <p>No matching records.</p> : <>
           <div className="wz-table-responsive">
             <table className="wz-table">

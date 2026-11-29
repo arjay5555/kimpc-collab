@@ -89,7 +89,6 @@ export default function AdminIntegrations() {
     isFirstPin: false,
   });
   // Page-session PIN authorization (persists across actions while on this page, resets upon navigating away)
-  const [isPinAuthorized, setIsPinAuthorized] = useState(false);
   const [adminHasPin, setAdminHasPin] = useState(null);
   const [pinDigits, setPinDigits] = useState(["", "", "", "", "", ""]);
   const [confirmPinDigits, setConfirmPinDigits] = useState(["", "", "", "", "", ""]);
@@ -155,6 +154,7 @@ export default function AdminIntegrations() {
   }, [resendCooldown]);
 
   const handleClosePinModal = () => {
+    pinModal.onCancel?.();
     if (devPollTimerRef.current) {
       clearInterval(devPollTimerRef.current);
     }
@@ -180,11 +180,10 @@ export default function AdminIntegrations() {
           setDevAuthStatus("APPROVED");
           const callback = devAuthCallbackRef.current;
           setTimeout(() => {
-            setIsPinAuthorized(true);
             setPinModal({ open: false, actionDescription: "", onSuccess: null, isFirstPin: false });
             setDevAuthStep(false);
             if (typeof callback === "function") {
-              callback();
+              callback(reqId);
             }
           }, 900);
         } else if (st === "DENIED") {
@@ -212,7 +211,9 @@ export default function AdminIntegrations() {
     return () => window.removeEventListener("focus", handleFocusCheck);
   }, [devAuthStep, devAuthStatus, devAuthRequestId]);
 
-  const startDeveloperAuthorization = async (actionDesc, callback) => {
+  const currentPinProof = useRef(null);
+  const startDeveloperAuthorization = async (actionDesc, callback, pinProof = currentPinProof.current) => {
+    currentPinProof.current = pinProof;
     devPollResolvedRef.current = false;
     devAuthCallbackRef.current = callback;
     setDevAuthStep(true);
@@ -228,6 +229,8 @@ export default function AdminIntegrations() {
         body: {
           adminEmail,
           actionDescription: actionDesc || "Modify System Integrations",
+          pinProof,
+          ...pinModal.change,
         },
       });
 
@@ -294,11 +297,10 @@ export default function AdminIntegrations() {
       setDevAuthStatus("APPROVED");
       const callback = pinModal.onSuccess;
       setTimeout(() => {
-        setIsPinAuthorized(true);
         setPinModal({ open: false, actionDescription: "", onSuccess: null, isFirstPin: false });
         setDevAuthStep(false);
         if (typeof callback === "function") {
-          callback();
+          callback(devAuthRequestId);
         }
       }, 1200);
     } catch (err) {
@@ -388,15 +390,7 @@ export default function AdminIntegrations() {
     checkPinStatus();
   }, [user?.email]);
 
-  const requestPinAuthorization = async (actionDescription, onSuccess) => {
-    // If already authorized during this visit on the integrations page, proceed immediately!
-    if (isPinAuthorized) {
-      if (typeof onSuccess === "function") {
-        onSuccess();
-      }
-      return;
-    }
-
+  const requestPinAuthorization = async (actionDescription, onSuccess, change, onCancel) => {
     setPinDigits(["", "", "", "", "", ""]);
     setConfirmPinDigits(["", "", "", "", "", ""]);
     setPinError("");
@@ -416,7 +410,7 @@ export default function AdminIntegrations() {
     setPinModal({
       open: true,
       actionDescription,
-      onSuccess,
+      onSuccess, change, onCancel,
       isFirstPin: !hasPin,
     });
     setTimeout(() => {
@@ -458,7 +452,7 @@ export default function AdminIntegrations() {
       }
 
       // PIN Verified successfully! Now proceed to Step 2: System Developer Dual-Control Authorization
-      await startDeveloperAuthorization(pinModal.actionDescription, pinModal.onSuccess);
+      await startDeveloperAuthorization(pinModal.actionDescription, pinModal.onSuccess, res.data.deleteToken);
     } catch (err) {
       setPinError("Network error while verifying PIN.");
       setPinLoading(false);
@@ -505,8 +499,14 @@ export default function AdminIntegrations() {
       }
 
       setAdminHasPin(true);
-      // Initial PIN set! Now proceed to Step 2: System Developer Dual-Control Authorization
-      await startDeveloperAuthorization(pinModal.actionDescription, pinModal.onSuccess);
+      const proof = await api("/admin/verify-pin", { method: "POST", body: { pin: newPin } });
+      if (!proof.ok) {
+        setPinError(proof.data?.error || "PIN verification failed. Try again.");
+        setPinModal((modal) => ({ ...modal, isFirstPin: false }));
+        setPinLoading(false);
+        return;
+      }
+      await startDeveloperAuthorization(pinModal.actionDescription, pinModal.onSuccess, proof.data.deleteToken);
     } catch (err) {
       setPinError("Network error while setting initial PIN.");
       setPinLoading(false);
@@ -627,13 +627,11 @@ export default function AdminIntegrations() {
     }
   };
 
-  const handleRequestEdit = (serviceKey, serviceName) => {
+  const handleRequestEdit = (serviceKey) => {
     if (expandedKeys[serviceKey]) {
       setExpandedKeys((p) => ({ ...p, [serviceKey]: false }));
     } else {
-      requestPinAuthorization(`edit ${serviceName} credentials`, () => {
-        setExpandedKeys((p) => ({ ...p, [serviceKey]: true }));
-      });
+      setExpandedKeys((p) => ({ ...p, [serviceKey]: true }));
     }
   };
 
@@ -689,6 +687,14 @@ export default function AdminIntegrations() {
     fetchSettingsAndKeys();
   }, []);
 
+  const authorizedIntegrationChange = (endpoint, change, description) => new Promise((resolve) => {
+    requestPinAuthorization(description, async (approvalId) => {
+      try { resolve(await api(endpoint, { method: "POST", body: { ...change, approvalId } })); }
+      catch { resolve({ ok: false, data: { error: "Could not save the approved change." } }); }
+    }, { endpoint, change: { enabled: change.enabled, expectedVersion: change.expectedVersion, testId: change.testId } },
+    () => resolve({ ok: false, data: { error: "Approval cancelled." } }));
+  });
+
   // Update a single setting switch with dual-route guarantee (dedicated endpoint + fallback PUT)
   const updateSetting = async (endpoint, key, value, label) => {
     const previous = settings[key];
@@ -696,19 +702,7 @@ export default function AdminIntegrations() {
     setFeedback({ message: `Updating ${label}...`, isError: false });
 
     try {
-      // 1. Try dedicated endpoint first (e.g. /admin/settings/google-login)
-      let res = await api(endpoint, {
-        method: "POST",
-        body: { enabled: value },
-      });
-
-      // 2. Also try PUT /admin/settings as reliable fallback
-      if (!res.ok) {
-        res = await api("/admin/settings", {
-          method: "PUT",
-          body: { [key]: value },
-        });
-      }
+      const res = await authorizedIntegrationChange(endpoint, { enabled: value }, (value ? "Enable " : "Disable ") + label);
 
       if (!res.ok) {
         setSettings((prev) => ({ ...prev, [key]: previous }));
@@ -730,58 +724,40 @@ export default function AdminIntegrations() {
   // Toggle handlers mapped to both dedicated routes and PUT with 6-digit PIN protection
   const handleToggleGoogle = () => {
     const nextState = !settings.googleLoginEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Google Sign-In`, () => {
-      updateSetting("/admin/settings/google-login", "googleLoginEnabled", nextState, "Google Sign-In");
-    });
+    updateSetting("/admin/settings/google-login", "googleLoginEnabled", nextState, "Google Sign-In");
   };
 
   const handleToggleRecaptcha = () => {
     const nextState = !settings.recaptchaEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Google reCAPTCHA v2`, () => {
-      updateSetting("/admin/settings/recaptcha", "recaptchaEnabled", nextState, "Google reCAPTCHA v2");
-    });
+    updateSetting("/admin/settings/recaptcha", "recaptchaEnabled", nextState, "Google reCAPTCHA v2");
   };
   const handleToggleWeather = () => {
     const nextState = !settings.weatherEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Kalilangan Weather Forecast API`, () => {
-      updateSetting("/admin/settings/weather", "weatherEnabled", nextState, "Kalilangan Weather Forecast API");
-    });
+    updateSetting("/admin/settings/weather", "weatherEnabled", nextState, "Kalilangan Weather Forecast API");
   };
   const handleToggleOrs = () => {
     const nextState = !settings.orsEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} OpenRouteService Maps & Routing`, () => {
-      updateSetting("/admin/settings/ors", "orsEnabled", nextState, "OpenRouteService Maps & Routing");
-    });
+    updateSetting("/admin/settings/ors", "orsEnabled", nextState, "OpenRouteService Maps & Routing");
   };
   const handleToggleOcrSpace = () => {
     const nextState = !settings.ocrSpaceEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} OCR.space GCash Receipt Scanner`, () => {
-      updateSetting("/admin/settings/ocr-space", "ocrSpaceEnabled", nextState, "OCR.space GCash Receipt Scanner");
-    });
+    updateSetting("/admin/settings/ocr-space", "ocrSpaceEnabled", nextState, "OCR.space GCash Receipt Scanner");
   };
   const handleToggleOneSignal = () => {
     const nextState = !settings.oneSignalEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} OneSignal Web Push`, () => {
-      updateSetting("/admin/settings/onesignal", "oneSignalEnabled", nextState, "OneSignal Web Push");
-    });
+    updateSetting("/admin/settings/onesignal", "oneSignalEnabled", nextState, "OneSignal Web Push");
   };
   const handleToggleCloudinary = () => {
     const nextState = !settings.cloudinaryEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Cloudinary Media Storage`, () => {
-      updateSetting("/admin/settings/cloudinary", "cloudinaryEnabled", nextState, "Cloudinary Media Storage");
-    });
+    updateSetting("/admin/settings/cloudinary", "cloudinaryEnabled", nextState, "Cloudinary Media Storage");
   };
   const handleToggleEmailReset = () => {
     const nextState = !settings.emailResetEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Gmail Password Reset Service`, () => {
-      updateSetting("/admin/settings/email-reset", "emailResetEnabled", nextState, "Gmail Password Reset Service");
-    });
+    updateSetting("/admin/settings/email-reset", "emailResetEnabled", nextState, "Gmail Password Reset Service");
   };
   const handleToggleGoogleCalendar = () => {
     const nextState = !settings.googleCalendarEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Google Calendar Integration`, () => {
-      updateSetting("/admin/settings/google-calendar", "googleCalendarEnabled", nextState, "Google Calendar Integration");
-    });
+    updateSetting("/admin/settings/google-calendar", "googleCalendarEnabled", nextState, "Google Calendar Integration");
   };
 
   // Save / Reset Handlers for Customizable Keys
@@ -985,6 +961,7 @@ export default function AdminIntegrations() {
                 state={apiKeys.google}
                 onStateChange={(next) => applyIntegrationState("google", next)}
                 onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
               />
             )}
           </div>
@@ -1105,6 +1082,7 @@ export default function AdminIntegrations() {
                 state={apiKeys.recaptcha}
                 onStateChange={(next) => applyIntegrationState("recaptcha", next)}
                 onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
               />
             )}
           </div>
@@ -1221,6 +1199,7 @@ export default function AdminIntegrations() {
                 state={apiKeys.weather}
                 onStateChange={(next) => applyIntegrationState("weather", next)}
                 onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
               />
             )}
           </div>
@@ -1341,6 +1320,7 @@ export default function AdminIntegrations() {
                 state={apiKeys.oneSignal}
                 onStateChange={(next) => applyIntegrationState("oneSignal", next)}
                 onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
               />
             )}
           </div>
@@ -1461,6 +1441,7 @@ export default function AdminIntegrations() {
                 state={apiKeys.cloudinary}
                 onStateChange={(next) => applyIntegrationState("cloudinary", next)}
                 onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
               />
             )}
           </div>
@@ -1581,6 +1562,7 @@ export default function AdminIntegrations() {
                 state={apiKeys.email}
                 onStateChange={(next) => applyIntegrationState("email", next)}
                 onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
               />
             )}
           </div>
@@ -1701,6 +1683,7 @@ export default function AdminIntegrations() {
                 state={apiKeys.calendar}
                 onStateChange={(next) => applyIntegrationState("calendar", next)}
                 onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
               />
             )}
           </div>
@@ -1818,6 +1801,7 @@ export default function AdminIntegrations() {
                 state={apiKeys.ors}
                 onStateChange={(next) => applyIntegrationState("ors", next)}
                 onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
               />
             )}
 
@@ -1935,6 +1919,7 @@ export default function AdminIntegrations() {
                 state={apiKeys.ocrSpace}
                 onStateChange={(next) => applyIntegrationState("ocrSpace", next)}
                 onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
               />
             )}
           </div>
@@ -2133,7 +2118,7 @@ export default function AdminIntegrations() {
                         </p>
                         <button
                           type="button"
-                          onClick={() => startDeveloperAuthorization(pinModal.actionDescription, pinModal.onSuccess)}
+                          onClick={() => setDevAuthStep(false)}
                           style={{
                             padding: "8px 22px",
                             borderRadius: "6px",
@@ -2406,7 +2391,7 @@ export default function AdminIntegrations() {
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "16px", paddingTop: "14px", borderTop: "1px solid #f1f5f9" }}>
                           <button
                             type="button"
-                            onClick={() => startDeveloperAuthorization(pinModal.actionDescription, pinModal.onSuccess)}
+                            onClick={() => setDevAuthStep(false)}
                             disabled={resendCooldown > 0 || pinLoading}
                             style={{
                               background: "none",

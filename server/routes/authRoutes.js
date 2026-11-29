@@ -1,3 +1,4 @@
+const { requireIntegrationApproval } = require("../services/integrationApproval");
 const express = require("express");
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
@@ -31,6 +32,16 @@ const {
 
 const router = express.Router();
 const paymentConfig = require("../services/paymentSettings");
+const authManager = require("../middleware/authManager");
+
+router.get("/manager/financials/payment-options", authManager, async (_req, res) => {
+  res.json(paymentConfig.recordingOptions(await paymentConfig.getPaymentSettings()));
+});
+
+router.get("/manager/financials/expense-categories", authManager, async (_req, res) => {
+  const { expenseCategories } = await paymentConfig.getPaymentSettings();
+  res.json(expenseCategories.filter(({ enabled }) => enabled).map(({ name }) => name));
+});
 
 router.get("/admin/payment-settings", requireAdmin, async (_req, res) => {
   res.json(await paymentConfig.getPaymentSettings());
@@ -40,7 +51,11 @@ router.put("/admin/payment-settings", requireAdmin, async (req, res) => {
   const values = paymentConfig.validatePaymentSettings(req.body);
   if (!values) return fail(res, 400, "Check payment values, percentages, and receipt prefix.");
   const prior = await paymentConfig.getPaymentSettings();
-  const changed = Object.keys(values).filter((key) => values[key] !== prior[key]);
+  if (prior.expenseCategories.some(({ name }) => !values.expenseCategories.some((category) => category.name === name))) {
+    return fail(res, 400, "Disable existing expense categories to keep expense history intact.");
+  }
+  const changed = Object.keys(values).filter((key) => key === "expenseCategories"
+    ? JSON.stringify(values[key]) !== JSON.stringify(prior[key]) : values[key] !== prior[key]);
   if (changed.length) {
     await setSystemSetting(paymentConfig.key, values, "Rental payment settings", req.admin.email);
     await logAudit({ action: "SETTINGS_UPDATED", module: "Financial Policies",
@@ -358,79 +373,9 @@ router.get("/admin/settings", requireAdmin, async (req, res) => {
   }
 });
 
-router.put("/admin/settings", requireAdmin, async (req, res) => {
-  try {
-    const updatedBy = req.admin?.email || "admin";
-    const allowedKeys = [
-      "googleLoginEnabled",
-      "recaptchaEnabled",
-      "weatherEnabled",
-      "oneSignalEnabled",
-      "cloudinaryEnabled",
-      "emailResetEnabled",
-      "googleCalendarEnabled",
-      "orsEnabled",
-      "ocrSpaceEnabled",
-    ];
-    if (allowedKeys.some((key) => Object.hasOwn(req.body || {}, key) && typeof req.body[key] !== "boolean")) {
-      return fail(res, 400, "Settings switches must be on or off.");
-    }
+router.put("/admin/settings", requireAdmin, (_req, res) => fail(res, 403, "Update integrations individually with developer approval."));
 
-    // All toggles in one request commit together (snapshot transaction); audit entries are
-    // written only after the commit.
-    const changed = await withTransaction(async () => {
-      const applied = [];
-      for (const key of allowedKeys) {
-        if (req.body[key] !== undefined) {
-          const val = Boolean(req.body[key]);
-          await setSystemSetting(key, val, `Administrator updated ${key}`, updatedBy);
-          applied.push([key, val]);
-        }
-      }
-      return applied;
-    });
-
-    for (const [key, val] of changed) {
-      await logAudit({
-        action: "SETTINGS_UPDATED",
-        actorEmail: updatedBy,
-        actorRole: req.admin?.role || "admin",
-        details: `Administrator toggled ${key} to ${val ? "enabled" : "disabled"}`,
-        status: "Success",
-        req,
-      });
-    }
-
-    const googleLoginEnabled = await getSystemSetting("googleLoginEnabled", true);
-    const recaptchaEnabled = await getSystemSetting("recaptchaEnabled", process.env.RECAPTCHA_ENABLED !== "false");
-    const weatherEnabled = await getSystemSetting("weatherEnabled", true);
-    const oneSignalEnabled = await getSystemSetting("oneSignalEnabled", true);
-    const cloudinaryEnabled = await getSystemSetting("cloudinaryEnabled", true);
-    const emailResetEnabled = await getSystemSetting("emailResetEnabled", true);
-    const googleCalendarEnabled = await getSystemSetting("googleCalendarEnabled", true);
-    const orsEnabled = await getSystemSetting("orsEnabled", true);
-    const ocrSpaceEnabled = await getSystemSetting("ocrSpaceEnabled", true);
-
-    res.json({
-      ok: true,
-      googleLoginEnabled: Boolean(googleLoginEnabled),
-      recaptchaEnabled: Boolean(recaptchaEnabled),
-      weatherEnabled: Boolean(weatherEnabled),
-      oneSignalEnabled: Boolean(oneSignalEnabled),
-      cloudinaryEnabled: Boolean(cloudinaryEnabled),
-      emailResetEnabled: Boolean(emailResetEnabled),
-      googleCalendarEnabled: Boolean(googleCalendarEnabled),
-      orsEnabled: Boolean(orsEnabled),
-      ocrSpaceEnabled: Boolean(ocrSpaceEnabled),
-      message: "Integration settings updated successfully.",
-    });
-  } catch (err) {
-    console.error("Error updating admin settings:", err);
-    fail(res, 500, "Failed to update settings.");
-  }
-});
-
-router.post("/admin/settings/google-login", requireAdmin, async (req, res) => {
+router.post("/admin/settings/google-login", requireAdmin, requireIntegrationApproval, async (req, res) => {
   try {
     const enabled = Boolean(req.body.enabled);
     const updatedBy = req.admin?.email || "admin";
@@ -461,7 +406,7 @@ router.post("/admin/settings/google-login", requireAdmin, async (req, res) => {
   }
 });
 
-router.post("/admin/settings/recaptcha", requireAdmin, async (req, res) => {
+router.post("/admin/settings/recaptcha", requireAdmin, requireIntegrationApproval, async (req, res) => {
   try {
     const enabled = Boolean(req.body.enabled);
     const updatedBy = req.admin?.email || "admin";
@@ -492,7 +437,7 @@ router.post("/admin/settings/recaptcha", requireAdmin, async (req, res) => {
   }
 });
 
-router.post("/admin/settings/weather", requireAdmin, async (req, res) => {
+router.post("/admin/settings/weather", requireAdmin, requireIntegrationApproval, async (req, res) => {
   try {
     const enabled = Boolean(req.body.enabled);
     const updatedBy = req.admin?.email || "admin";
@@ -523,7 +468,7 @@ router.post("/admin/settings/weather", requireAdmin, async (req, res) => {
   }
 });
 
-router.post("/admin/settings/ors", requireAdmin, async (req, res) => {
+router.post("/admin/settings/ors", requireAdmin, requireIntegrationApproval, async (req, res) => {
   try {
     const enabled = Boolean(req.body.enabled);
     const updatedBy = req.admin?.email || "admin";
@@ -554,7 +499,7 @@ router.post("/admin/settings/ors", requireAdmin, async (req, res) => {
   }
 });
 
-router.post("/admin/settings/ocr-space", requireAdmin, async (req, res) => {
+router.post("/admin/settings/ocr-space", requireAdmin, requireIntegrationApproval, async (req, res) => {
   try {
     const enabled = Boolean(req.body.enabled);
     const updatedBy = req.admin?.email || "admin";
@@ -585,7 +530,7 @@ router.post("/admin/settings/ocr-space", requireAdmin, async (req, res) => {
   }
 });
 
-router.post("/admin/settings/onesignal", requireAdmin, async (req, res) => {
+router.post("/admin/settings/onesignal", requireAdmin, requireIntegrationApproval, async (req, res) => {
   try {
     const enabled = Boolean(req.body.enabled);
     const updatedBy = req.admin?.email || "admin";
@@ -616,7 +561,7 @@ router.post("/admin/settings/onesignal", requireAdmin, async (req, res) => {
   }
 });
 
-router.post("/admin/settings/cloudinary", requireAdmin, async (req, res) => {
+router.post("/admin/settings/cloudinary", requireAdmin, requireIntegrationApproval, async (req, res) => {
   try {
     const enabled = Boolean(req.body.enabled);
     const updatedBy = req.admin?.email || "admin";
@@ -647,7 +592,7 @@ router.post("/admin/settings/cloudinary", requireAdmin, async (req, res) => {
   }
 });
 
-router.post("/admin/settings/email-reset", requireAdmin, async (req, res) => {
+router.post("/admin/settings/email-reset", requireAdmin, requireIntegrationApproval, async (req, res) => {
   try {
     const enabled = Boolean(req.body.enabled);
     const updatedBy = req.admin?.email || "admin";
@@ -678,7 +623,7 @@ router.post("/admin/settings/email-reset", requireAdmin, async (req, res) => {
   }
 });
 
-router.post("/admin/settings/google-calendar", requireAdmin, async (req, res) => {
+router.post("/admin/settings/google-calendar", requireAdmin, requireIntegrationApproval, async (req, res) => {
   try {
     const enabled = Boolean(req.body.enabled);
     const updatedBy = req.admin?.email || "admin";
@@ -1059,49 +1004,16 @@ router.post(
       ],
     });
 
-    // Unregistered identifier: stop here so the user can correct it (no reset link is sent).
-    if (!account) {
-      const wait = MIN_DELAY_MS - (Date.now() - startTime);
-      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-      return fail(res, 404, "This account is not registered in the system.");
+    if (account && canRecoverAccount(account)) {
+      try {
+        await emailRecoveryLink(account, { requestAdminPassword: req.body.requestAdminPassword === true, req });
+      } catch {
+        console.warn("Password recovery delivery failed.");
+      }
     }
-
-    // Enforce account eligibility rules
-    const isEligible = canRecoverAccount(account);
-
-    let sent = false;
-    if (isEligible) {
-      sent = await emailRecoveryLink(account, { requestAdminPassword: req.body.requestAdminPassword === true, req });
-    } else {
-      await logAudit({
-        action: "PASSWORD_RESET_REQUESTED",
-        actorEmail: rawIdentifier,
-        actorRole: "guest",
-        targetEmail: rawIdentifier,
-        details: "Password reset requested for an ineligible account.",
-        status: "Denied",
-        req,
-      });
-    }
-
-    // Constant-time artificial delay to prevent latency-based enumeration
-    const elapsed = Date.now() - startTime;
-    if (elapsed < MIN_DELAY_MS) {
-      await new Promise((resolve) => setTimeout(resolve, MIN_DELAY_MS - elapsed));
-    }
-
-    if (!isEligible) {
-      return fail(res, 403, "This account is registered but can’t reset its password yet. Check that your email is activated and your account is active.");
-    }
-    if (!sent) {
-      return fail(res, 502, req.body.requestAdminPassword === true
-        ? "The reset email could not be sent. Your one-time password request is available to an administrator."
-        : "The reset email could not be sent. Please try again later.");
-    }
-    return res.json({
-      ok: true,
-      message: "A password reset link will be sent to your registered email.",
-    });
+    const wait = MIN_DELAY_MS - (Date.now() - startTime);
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    return res.json({ ok: true, message: "If the account is eligible, we’ll send a reset link to its registered email." });
   } catch (error) {
     console.error("Forgot password error:", error);
     const elapsed = Date.now() - startTime;
@@ -1512,7 +1424,7 @@ router.patch("/auth/profile", authenticate, async (req, res) => {
     if (req.body.address !== undefined) account.address = clean(req.body.address);
     if (req.body.city !== undefined) account.city = clean(req.body.city);
 
-    if (account.role === "admin") {
+    if (["admin", "manager"].includes(account.role)) {
       for (const field of ["address2", "region", "postalCode", "country"]) {
         if (req.body[field] === undefined) continue;
         if (typeof req.body[field] !== "string" || req.body[field].length > 200) {

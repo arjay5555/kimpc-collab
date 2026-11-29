@@ -47,6 +47,24 @@ function isValidCoord(coords) {
   );
 }
 
+function normalizePlace(value) {
+  return String(value || "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
+    .replace(/^(barangay|brgy\.?|municipality of|city of)\s+/, "")
+    .replace(/\s+city$/, "").replace(/[^a-z0-9]/g, "");
+}
+
+function matchesSelection(result, municipality, barangay) {
+  const address = result.address || {};
+  const belongsToMunicipality = [address.city, address.town, address.municipality, address.city_district, address.village]
+    .some((name) => normalizePlace(name) === normalizePlace(municipality));
+  const matchesProvince = [address.province, address.state, address.county]
+    .some((name) => normalizePlace(name) === "bukidnon");
+  const matchesBarangay = !barangay ||
+    [address.village, address.suburb, address.quarter, address.neighbourhood, address.hamlet, address.locality, address.city_district, address.municipality]
+      .some((name) => normalizePlace(name) === normalizePlace(barangay));
+  return belongsToMunicipality && matchesProvince && matchesBarangay && isValidCoord(result);
+}
+
 export default function FarmLocationPicker({
   value,
   onChange,
@@ -86,6 +104,7 @@ export default function FarmLocationPicker({
   const [municipalities, setMunicipalities] = useState([]);
   const [municipalityCode, setMunicipalityCode] = useState("101307000");
   const [barangays, setBarangays] = useState([]);
+  const locationRequestRef = useRef(0);
   const [selectedBarangay, setSelectedBarangay] = useState("");
   const [searchText, setSearchText] = useState(currentLocation);
   const [candidates, setCandidates] = useState([]);
@@ -174,11 +193,13 @@ export default function FarmLocationPicker({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readOnly, routeInfo.isRoadRoute]);
 
-  const fetchRouteAndNotify = useCallback(async (lat, lng, nextLocation, nextFormatted) => {
+  const fetchRouteAndNotify = useCallback(async (lat, lng, nextLocation, nextFormatted, request = locationRequestRef.current) => {
     const res = await api("/geo/route", {
       method: "POST",
       body: { lat, lng },
     });
+
+    if (request !== locationRequestRef.current) return null;
 
     if (res.ok && res.data?.ok) {
       const info = {
@@ -200,11 +221,19 @@ export default function FarmLocationPicker({
       }
       return info;
     }
+    const coordinates = { lat, lng };
+    drawRouteOnMap(null, coordinates, depot);
+    setRouteInfo({ distanceKm: null, durationMinutes: null, isRoadRoute: false, source: "" });
+    if (!readOnly) emitChange({
+      location: nextLocation, formattedAddress: nextFormatted || nextLocation,
+      coordinates, distanceKm: null, durationMinutes: null,
+    });
     return null;
   }, [depot, drawRouteOnMap, emitChange, readOnly]);
 
   const handleCoordinatePicked = useCallback(async (lat, lng, shouldReverse = true) => {
     if (readOnly) return;
+    const request = ++locationRequestRef.current;
     setBusy(true);
     setStatusMsg("Resolving farm address & driving route...");
     const cleanLat = Number(Number(lat).toFixed(6));
@@ -215,11 +244,12 @@ export default function FarmLocationPicker({
 
     if (shouldReverse) {
       const rev = await api(`/geo/reverse?lat=${cleanLat}&lng=${cleanLng}`);
+      if (request !== locationRequestRef.current) return;
       if (rev.ok && rev.data?.result?.formattedAddress) {
         formatted = rev.data.result.formattedAddress;
         const shortParts = [
           rev.data.result.barangay,
-          rev.data.result.municipality || "Kalilangan",
+          rev.data.result.municipality,
           rev.data.result.province || "Bukidnon",
         ].filter(Boolean);
         label = shortParts.length >= 2 ? shortParts.join(", ") : formatted;
@@ -227,7 +257,8 @@ export default function FarmLocationPicker({
       }
     }
 
-    await fetchRouteAndNotify(cleanLat, cleanLng, label, formatted);
+    await fetchRouteAndNotify(cleanLat, cleanLng, label, formatted, request);
+    if (request !== locationRequestRef.current) return;
     setBusy(false);
     setStatusMsg("");
   }, [currentLocation, currentFormatted, fetchRouteAndNotify, readOnly]);
@@ -402,10 +433,12 @@ export default function FarmLocationPicker({
       setStatusMsg("Enter a barangay, purok, or street in Bukidnon to search.");
       return;
     }
+    const request = ++locationRequestRef.current;
     setBusy(true);
     setCandidates([]);
     setStatusMsg("Searching OpenStreetMap...");
     const res = await api(`/geo/geocode?q=${encodeURIComponent(q)}`);
+    if (request !== locationRequestRef.current) return;
     setBusy(false);
 
     if (!res.ok || !Array.isArray(res.data?.results) || res.data.results.length === 0) {
@@ -413,36 +446,67 @@ export default function FarmLocationPicker({
       return;
     }
 
-    const list = res.data.results;
+    const list = selectedBarangay
+      ? res.data.results.filter((result) => matchesSelection(result, municipalityName(municipalityCode), selectedBarangay))
+      : res.data.results;
+    if (list.length === 0) {
+      setStatusMsg("No match in the selected barangay. Click the exact farm location to place a pin.");
+      return;
+    }
     setCandidates(list);
     setStatusMsg("");
     // Auto-select top match
     const top = list[0];
-    await fetchRouteAndNotify(top.lat, top.lng, q, top.formattedAddress);
+    await fetchRouteAndNotify(top.lat, top.lng, q, top.formattedAddress, request);
   };
 
-  // Pan/zoom to the chosen municipality so the barangay list and map agree before a pin is set.
+  const municipalityName = (code) =>
+    code === "101307000" ? "Kalilangan" : municipalities.find((item) => item.code === code)?.name;
+
+  const clearSelectionPin = (location) => {
+    setCandidates([]);
+    setSearchText(location);
+    drawRouteOnMap(null, null, depot);
+    setRouteInfo({ distanceKm: null, durationMinutes: null, isRoadRoute: false, source: "" });
+    lastLoadedCoordKeyRef.current = "";
+    emitChange({ location, formattedAddress: location, coordinates: null, distanceKm: null, durationMinutes: null });
+  };
+
   const focusMunicipality = async (code) => {
-    const muniName =
-      code === "101307000" ? "Kalilangan" : municipalities.find((m) => m.code === code)?.name;
-    if (!muniName || !mapRef.current) return;
-    const res = await api(`/geo/geocode?q=${encodeURIComponent(`${muniName}, Bukidnon`)}`);
-    const top = res.ok && Array.isArray(res.data?.results) ? res.data.results[0] : null;
-    if (top && mapRef.current && Number.isFinite(Number(top.lat)) && Number.isFinite(Number(top.lng))) {
+    const name = municipalityName(code);
+    const request = ++locationRequestRef.current;
+    clearSelectionPin("");
+    setBusy(false);
+    setStatusMsg("");
+    if (!name) return;
+    const res = await api("/geo/geocode?q=" + encodeURIComponent(name + ", Bukidnon"));
+    if (request !== locationRequestRef.current) return;
+    const match = res.data?.results?.find((result) => matchesSelection(result, name));
+    if (match && mapRef.current) {
       mapRef.current.invalidateSize();
-      mapRef.current.setView([Number(top.lat), Number(top.lng)], MUNICIPALITY_ZOOM);
+      mapRef.current.setView([match.lat, match.lng], MUNICIPALITY_ZOOM);
     }
   };
 
-  const handleBarangaySelect = async (brgyName) => {
-    setSelectedBarangay(brgyName);
-    if (!brgyName) return;
-    const muniObj = municipalities.find((m) => m.code === municipalityCode);
-    const muniName = muniObj?.name || "Kalilangan";
-    const composed = `Barangay ${brgyName}, ${muniName}, Bukidnon`;
-    setSearchText(composed);
-    emitChange({ location: composed, formattedAddress: composed });
-    await handleSearchAddress(composed);
+  const handleBarangaySelect = async (name) => {
+    const request = ++locationRequestRef.current;
+    setSelectedBarangay(name);
+    const municipality = municipalityName(municipalityCode);
+    const location = name && municipality ? [name, municipality, "Bukidnon"].join(", ") : "";
+    clearSelectionPin(location);
+    setBusy(Boolean(location));
+    setStatusMsg(location ? "Finding barangay on the map…" : "");
+    if (!location) return;
+
+    const res = await api("/geo/geocode?q=" + encodeURIComponent(location));
+    if (request !== locationRequestRef.current) return;
+    const match = res.data?.results?.find((result) => matchesSelection(result, municipality, name));
+    if (match) await fetchRouteAndNotify(match.lat, match.lng, location, match.formattedAddress, request);
+    if (request !== locationRequestRef.current) return;
+    setBusy(false);
+    setStatusMsg(match
+      ? "Barangay located. Move the pin to the exact farm site."
+      : "This barangay could not be confirmed on the map. Click the exact farm location to place a pin.");
   };
 
   const handleUseMyGps = () => {
@@ -477,6 +541,7 @@ export default function FarmLocationPicker({
                   const code = e.target.value;
                   setMunicipalityCode(code);
                   setSelectedBarangay("");
+                  setBarangays([]);
                   focusMunicipality(code);
                 }}
                 style={{ padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "0.85rem", background: "#fff" }}

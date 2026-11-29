@@ -173,6 +173,9 @@ test("update to a nonexistent id returns 404, not 409", async () => {
 });
 
 test("transaction: POS booking leaves no booking behind when the ledger write fails", async () => {
+  const { manilaTodayKey } = require("../utils/bookingDateRules");
+  const date = manilaTodayKey();
+  const unit = await require("../models/MachineryUnit").create({ unitId: "TR-POS", name: "Tractor", category: "Tractor", memberRate: 500 });
   const original = Transaction.create;
   Transaction.create = async () => {
     throw new Error("ledger down");
@@ -181,13 +184,39 @@ test("transaction: POS booking leaves no booking behind when the ledger write fa
     await request(app)
       .post("/api/manager/pos-booking")
       .set(auth(managerToken))
-      .send({ farmerName: "Walk In", equipment: "Tractor", startDate: "2099-03-01", endDate: "2099-03-01", isPaid: true })
+      .send({ farmerName: "Walk In", machineryUnitId: unit.unitId, startDate: date, endDate: date, isPaid: true })
       .expect(500);
   } finally {
     Transaction.create = original;
   }
   assert.equal(await Application.countDocuments({ isWalkIn: true }), 0);
   assert.equal(await Transaction.countDocuments({}), 0);
+});
+
+test("concurrent approvals reserve the same machinery unit only once", async () => {
+  const fields = { memberEmail: "mem@test.local", memberName: "Mem", equipment: "Tractor",
+    machineryUnitId: "TR-RACE", startDate: "2099-01-01", endDate: "2099-01-02", status: "Pending" };
+  const bookings = await Application.create([fields, fields]);
+  const results = await Promise.all(bookings.map((booking) => request(app)
+    .patch(`/api/manager/bookings/${booking.id}/approve`).set(auth(managerToken)).send({ version: booking.version })));
+  assert.deepEqual(results.map(({ status }) => status).sort(), [200, 409]);
+  assert.equal(await Application.countDocuments({ status: "Approved" }), 1);
+});
+
+test("settlement applies once using the saved rental and rejects deductions without a reason", async () => {
+  const { manilaTodayKey } = require("../utils/bookingDateRules");
+  const date = manilaTodayKey();
+  const booking = await Application.create({
+    memberEmail: "mem@test.local", memberName: "Mem", equipment: "Tractor", startDate: date, endDate: date,
+    status: "Checked-Out", totalAmount: 1000,
+  });
+  const settle = (body) => request(app).post("/api/manager/pos-settlement").set(auth(managerToken))
+    .send({ rentalId: booking.id, ...body });
+  await settle({ repairCost: 50 }).expect(400);
+  await settle({}).expect(200);
+  await settle({}).expect(409);
+  assert.equal((await Application.findById(booking.id)).status, "Returned");
+  assert.equal(await Transaction.countDocuments(), 0);
 });
 
 test("member self-service save still works (req.user loaded with a field selection)", async () => {

@@ -5,6 +5,7 @@ import { api } from "../services/api";
 import { getStoredTheme, applyTheme } from "../services/theme";
 import { validatePhone, sanitizePhoneInput, PHONE_MAX_LENGTH } from "../utils/phone";
 import PremiumIcon from "./PremiumIcon";
+import { getCoverPermissions } from "../services/coverAccess";
 
 const adminProfileFields = [
   ["username", "Username", "username"],
@@ -26,6 +27,7 @@ export default function SettingsModal({
   const { user, updateProfile } = useAuth();
   const navigate = useNavigate();
   const isAdmin = user?.role === "admin";
+  const canEditStaffProfile = isAdmin || (user?.role === "manager" && !getCoverPermissions());
 
   const [activeTab, setActiveTab] = useState(initialTab === "oauth" ? "account" : initialTab);
   const showAccountSections = !inline && activeTab === "account";
@@ -192,7 +194,7 @@ export default function SettingsModal({
       body: {
         fullName: profileData.fullName.trim(),
         phone: phoneCheck.value,
-        ...(isAdmin && {
+        ...(canEditStaffProfile && {
           ...Object.fromEntries(adminProfileFields.filter(([field]) =>
             field !== "username" || (profileData.username !== undefined && profileData.username !== profileData.savedUsername))
             .map(([field]) => [field, profileData[field]])),
@@ -207,7 +209,7 @@ export default function SettingsModal({
       setProfileFeedback({ message: res.data?.error || "Failed to update profile.", isError: true });
     } else {
       setProfileData((prev) => ({ ...prev, phone: phoneCheck.value }));
-      updateProfile({ fullName: res.data.user.fullName, ...(isAdmin && { avatar: res.data.user.avatar || "" }) });
+      updateProfile({ fullName: res.data.user.fullName, ...(canEditStaffProfile && { avatar: res.data.user.avatar || "" }) });
       setProfileFeedback({ message: "Profile details updated successfully!", isError: false });
       setTimeout(() => setProfileFeedback({ message: "", isError: false }), 4000);
     }
@@ -373,7 +375,7 @@ export default function SettingsModal({
                 )}
 
                 <form onSubmit={handleProfileSubmit}>
-                  {isAdmin && (
+                  {canEditStaffProfile && (
                     <div className="wz-admin-profile-photo">
                       <span className="wz-avatar" aria-hidden="true">
                         {profileData.avatar ? <img src={profileData.avatar} alt="" /> : <PremiumIcon name="profile" size={25} />}
@@ -436,7 +438,7 @@ export default function SettingsModal({
                     />
                   </div>
 
-                  {isAdmin && (
+                  {canEditStaffProfile && (
                     <div className="wz-admin-profile-fields">
                       {adminProfileFields.map(([field, label, autocomplete]) => (
                         <div className="wz-form-group" key={field}>

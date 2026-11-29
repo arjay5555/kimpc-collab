@@ -1,3 +1,4 @@
+import ManagerHistoryButton from "../../components/ManagerHistoryButton";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import AdminTablePagination from "../../components/AdminTablePagination";
 import { ADMIN_PAGE_SIZE } from "../../utils/adminTablePagination";
@@ -161,6 +162,35 @@ export default function Payments() {
     receiptNo: "",
     notes: "",
   });
+
+  const [paymentOptions, setPaymentOptions] = useState(null);
+  const [optionsError, setOptionsError] = useState(false);
+  const [screenshot, setScreenshot] = useState(null);
+  const refundMode = paymentForm.paymentType === "Refund Payment";
+  const methods = paymentOptions?.methods ?? [];
+  const configuredMethod = methods.find(({ name }) => name === paymentForm.paymentMethod) ?? methods[0];
+  const method = refundMode ? paymentForm.paymentMethod : configuredMethod?.name || "";
+  const paymentTypes = [
+    "Full Rental Payment",
+    !paymentOptions?.fullPayment && "Down Payment",
+    !paymentOptions?.fullPayment && paymentOptions?.partialPayments && "Partial Rental Payment",
+    "Final Payment", "Cancellation Fee Payment",
+    paymentOptions?.refundsEnabled && (!paymentOptions.adminRefundApproval || user?.role === "admin") && "Refund Payment",
+  ].filter(Boolean);
+  const canSavePayment = Boolean(paymentOptions && paymentTypes.includes(paymentForm.paymentType) &&
+    (refundMode || (method && (paymentOptions.managerRecording || user?.role === "admin"))));
+  const supportsScreenshot = !refundMode && ["GCash", "Bank Transfer"].includes(method);
+
+  useEffect(() => {
+    if (!isPaymentModalOpen) return;
+    let active = true;
+    api("/manager/financials/payment-options", { skipCache: true }).then(({ ok, data, isOffline }) => {
+      if (!active) return;
+      if (ok && !isOffline && Array.isArray(data?.methods)) setPaymentOptions(data);
+      else setOptionsError(true);
+    }).catch(() => { if (active) setOptionsError(true); });
+    return () => { active = false; };
+  }, [isPaymentModalOpen]);
 
   // Void Payment confirmation modal state
   const [voidModalTarget, setVoidModalTarget] = useState(null); // { bookingId, rawId, entry, index, linkedRefunds }
@@ -363,6 +393,7 @@ export default function Payments() {
 
   // Filtered and sorted rows
   const [mountNow] = useState(() => new Date());
+  const [historyOpen, setHistoryOpen] = useState(false);
   const filteredBookings = useMemo(() => {
     const thisMonthKey = `${mountNow.getFullYear()}-${String(mountNow.getMonth() + 1).padStart(2, "0")}`;
     const lastMonthDate = new Date(mountNow.getFullYear(), mountNow.getMonth() - 1, 1);
@@ -371,6 +402,8 @@ export default function Payments() {
     const q = searchQuery.trim().toLowerCase();
 
     const list = allBookings.filter((b) => {
+      if (historyOpen) return (b.paymentHistory.length > 0 || b.refunds.length > 0) &&
+        (!q || [b.id, b.clientName, ...b.paymentHistory.flatMap((entry) => [entry.receiptNo, entry.referenceNumber])].some((value) => String(value || "").toLowerCase().includes(q)));
       if (q) {
         const matchesHistory = b.paymentHistory.some(
           (h) =>
@@ -420,7 +453,7 @@ export default function Payments() {
     });
 
     return list;
-  }, [allBookings, searchQuery, statusFilter, dateRangeFilter, sortBy, mountNow]);
+  }, [allBookings, searchQuery, statusFilter, dateRangeFilter, sortBy, mountNow, historyOpen]);
 
   const currentPage = adminPagination ? Math.min(requestedPage, Math.max(1, Math.ceil(filteredBookings.length / pageSize))) : requestedPage;
   const totalPages = Math.ceil(filteredBookings.length / pageSize) || 1;
@@ -480,6 +513,9 @@ export default function Payments() {
       : picked?.refundableRemaining || 0;
 
     setPaymentFormError("");
+    setPaymentOptions(null);
+    setOptionsError(false);
+    setScreenshot(null);
     setPaymentRequestKey(makeRequestKey(isRefundMode ? "ref" : "pay"));
     setPaymentForm({
       bookingId: picked ? picked.id : "",
@@ -549,6 +585,7 @@ export default function Payments() {
   };
 
   const handlePaymentTypeChange = (nextType) => {
+    setScreenshot(null);
     const isRefund = nextType === "Refund Payment";
     const isCancelFee = nextType === "Cancellation Fee Payment";
     const candidateList = isRefund
@@ -627,6 +664,10 @@ export default function Payments() {
   };
 
   const submitPaymentForm = async () => {
+    if (!canSavePayment) {
+      setPaymentFormError("Select a payment type and method allowed by Payment Settings.");
+      return;
+    }
     setPaymentFormError("");
 
     const target = selectedBookingForPayment;
@@ -706,8 +747,8 @@ export default function Payments() {
       setPaymentFormError(`Amount exceeds remaining payable limit (₱${target.maxPayableAmount.toLocaleString()}).`);
       return;
     }
-    if (paymentForm.paymentMethod !== "Cash" && !paymentForm.referenceNumber.trim()) {
-      setPaymentFormError(`Please enter a ${paymentForm.paymentMethod} reference number.`);
+    if (method !== "Cash" && !paymentForm.referenceNumber.trim()) {
+      setPaymentFormError(`Please enter a ${method} reference number.`);
       return;
     }
     const dupRefOwner = findDuplicateReferenceOwner(paymentForm.referenceNumber, "payment");
@@ -728,12 +769,19 @@ export default function Payments() {
 
     setIsSubmittingPayment(true);
     try {
+      const paymentScreenshot = supportsScreenshot && screenshot?.method === method ? await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(screenshot.file);
+      }) : undefined;
       const res = await api(`/applications/${encodeURIComponent(target.rawId)}/payments`, {
         method: "POST",
         body: {
           amount: enteredAmt,
           paymentType: paymentForm.paymentType,
-          paymentMethod: paymentForm.paymentMethod,
+          paymentMethod: method,
+          paymentScreenshot,
           referenceNumber: paymentForm.referenceNumber.trim(),
           receiptNo: paymentForm.receiptNo.trim(),
           dateTime: paymentForm.dateReceived,
@@ -1144,6 +1192,7 @@ export default function Payments() {
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              <ManagerHistoryButton subject="Payments" active={historyOpen} onClick={() => { setHistoryOpen(!historyOpen); setCurrentPage(1);  }} />
               <button
                 type="button"
                 onClick={() => openRecordPaymentModal(null)}
@@ -1152,7 +1201,7 @@ export default function Payments() {
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "8px",
-                  background: modalSelectableBookings.length === 0 ? "#cbd5e1" : "#ff3b5c",
+                  background: modalSelectableBookings.length === 0 ? "#cbd5e1" : "var(--wz-primary-red)",
                   color: "#ffffff",
                   border: "none",
                   borderRadius: "10px",
@@ -1438,12 +1487,9 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                       value={paymentForm.paymentType}
                       onChange={(e) => handlePaymentTypeChange(e.target.value)}
                     >
-                      <option value="Full Rental Payment">Full Rental Payment</option>
-                      <option value="Down Payment">Down Payment</option>
-                      <option value="Partial Rental Payment">Partial Rental Payment</option>
-                      <option value="Final Payment">Final Payment</option>
-                      <option value="Cancellation Fee Payment">Cancellation Fee Payment</option>
-                      <option value="Refund Payment">Refund Payment</option>
+                      {!paymentTypes.includes(paymentForm.paymentType) &&
+                        <option value={paymentForm.paymentType} disabled>Choose a payment type</option>}
+                      {paymentTypes.map((type) => <option key={type}>{type}</option>)}
                     </select>
                   </div>
 
@@ -1590,22 +1636,60 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                     <select
                       id="rec-method"
                       className="wz-payrec-control"
-                      value={paymentForm.paymentMethod}
-                      onChange={(e) =>
-                        setPaymentForm((prev) => ({
-                          ...prev,
-                          paymentMethod: e.target.value,
-                        }))
-                      }
+                      value={method}
+                      onChange={(e) => {
+                        setScreenshot(null);
+                        setPaymentForm((prev) => ({ ...prev, paymentMethod: e.target.value }));
+                      }}
                     >
-                      <option value="Cash">Cash</option>
-                      <option value="GCash">GCash</option>
-                      <option value="Bank Transfer">Bank Transfer</option>
-                      <option value="Check">Check</option>
+                      {!method && <option value="">No enabled methods</option>}
+                      {(refundMode ? [...new Set(["Cash", "GCash", "Bank Transfer", "Check", method])] : methods.map(({ name }) => name))
+                        .map((name) => <option key={name}>{name}</option>)}
                     </select>
                   </div>
                 </div>
 
+                {optionsError && <p role="alert">Could not load Payment Settings. Reopen Record Payment to retry.</p>}
+                {!paymentOptions && !optionsError && <p role="status">Loading Payment Settings…</p>}
+                {paymentOptions && !refundMode && !paymentOptions.managerRecording && user?.role !== "admin" &&
+                  <p role="status">Manual payment recording is disabled.</p>}
+                {supportsScreenshot && (
+                  <div className="wz-payrec-field">
+                    <strong>{method} account details</strong>
+                    <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{configuredMethod.instructions}</p>
+                    <label htmlFor="rec-proof">Payment screenshot (optional)</label>
+                    <div className="wz-expense-upload-copy">
+                    <small id="rec-proof-guide">JPG, PNG, or WebP · Up to 5 MB</small>
+                    <div className="wz-expense-upload-actions">
+                    <label className="wz-expense-upload-trigger">
+                    <input id="rec-proof" key={method} type="file" accept="image/jpeg,image/png,image/webp"
+                      aria-describedby="rec-proof-guide"
+                      disabled={isSubmittingPayment}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        if (!file) return;
+                        if (file && (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024)) {
+                          event.target.value = "";
+                          setScreenshot(null);
+                          setPaymentFormError("Choose a JPG, PNG, or WebP screenshot up to 5 MB.");
+                          return;
+                        }
+                        setPaymentFormError("");
+                        setScreenshot(file ? { file, method } : null);
+                      }}
+                    />
+                    <span>{screenshot?.method === method ? "Replace screenshot" : "Choose screenshot"}</span>
+                    </label>
+                    {screenshot?.method === method && (
+                      <button type="button" disabled={isSubmittingPayment}
+                        onClick={() => { setScreenshot(null); setPaymentFormError(""); }}>Remove</button>
+                    )}
+                    </div>
+                    {screenshot?.method === method && <strong>{screenshot.file.name}</strong>}
+                    </div>
+                  </div>
+                )}
                 <div className="wz-payrec-row">
                   <div className="wz-payrec-field">
                     <label className="wz-payrec-label" htmlFor="rec-datetime">
@@ -1630,7 +1714,7 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                     <label className="wz-payrec-label" htmlFor="rec-ref">
                       <span>
                         {paymentForm.paymentType === "Refund Payment" ? "Refund Reference Number" : "Reference Number"}{" "}
-                        {(paymentForm.paymentType === "Refund Payment" || paymentForm.paymentMethod !== "Cash") && (
+                        {(paymentForm.paymentType === "Refund Payment" || method !== "Cash") && (
                           <span className="wz-payrec-req">*</span>
                         )}
                       </span>
@@ -1639,11 +1723,11 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                       id="rec-ref"
                       className="wz-payrec-control mono"
                       type="text"
-                      required={paymentForm.paymentType === "Refund Payment" || paymentForm.paymentMethod !== "Cash"}
+                      required={paymentForm.paymentType === "Refund Payment" || method !== "Cash"}
                       placeholder={
                         paymentForm.paymentType === "Refund Payment"
                           ? "Voucher / GCash / Transfer ref"
-                          : paymentForm.paymentMethod === "Cash"
+                          : method === "Cash"
                           ? "Optional voucher/slip ref"
                           : "Enter reference number"
                       }
@@ -1847,7 +1931,7 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                 <button
                   type="submit"
                   className="wz-payrec-btn-save"
-                  disabled={isSubmittingPayment || !paymentForm.bookingId || !String(paymentForm.amount).trim()}
+                  disabled={isSubmittingPayment || !canSavePayment || !paymentForm.bookingId || !String(paymentForm.amount).trim()}
                   aria-busy={isSubmittingPayment}
                 >
                   {isSubmittingPayment
@@ -2093,6 +2177,9 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                                   {entry.referenceNumber ? ` · Ref: ${entry.referenceNumber}` : ""}
                                   {entry.receivedBy ? ` · By ${entry.receivedBy}` : ""}
                                 </div>
+                                {/^data:image\/(jpeg|png|webp);base64,/i.test(entry.proofOfPayment || "") && (
+                                  <button type="button" className="wz-payview-proof-thumb" onClick={() => setPreviewGcashImage(entry.proofOfPayment)}>View payment screenshot</button>
+                                )}
                               </div>
 
                               <div className="wz-payview-history-right">

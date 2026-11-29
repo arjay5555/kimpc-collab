@@ -1,3 +1,4 @@
+const { fingerprint, integrationApprovalServerUrl } = require("../services/integrationApproval");
 const express = require("express");
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
@@ -8,7 +9,8 @@ const router = express.Router();
 const Account = require("../models/Account");
 const Application = require("../models/Application");
 const AuditLog = require("../models/AuditLog");
-const { getSystemSetting, setSystemSetting } = require("../models/SystemSetting");
+const SystemSetting = require("../models/SystemSetting");
+const { getSystemSetting, setSystemSetting } = SystemSetting;
 
 const { sendDeleteOtpEmail, sendDeveloperIntegrationAuthEmail } = require("../services/mailer");
 const { sendAccountActivation } = require("../services/accountActivation");
@@ -521,8 +523,8 @@ router.post("/admin/change-pin", ...adminOnly, async (req, res) => {
     if (!admin.adminPinHash) {
       return fail(res, 409, "No PIN has been set yet. Please set your initial PIN first.");
     } else {
-      const match = await bcrypt.compare(currentPin, admin.adminPinHash);
-      if (!match) {
+      const pinStatus = await checkAdminPin(admin, currentPin);
+      if (pinStatus !== 200) {
         await logAudit({
           action: "ADMIN_PIN_CHANGE_FAILED",
           actorEmail: email,
@@ -531,7 +533,7 @@ router.post("/admin/change-pin", ...adminOnly, async (req, res) => {
           status: "Failed",
           req,
         });
-        return fail(res, 400, "Current PIN is incorrect.");
+        return fail(res, pinStatus, pinStatus === 429 ? "PIN verification is temporarily locked." : "Current PIN is incorrect.");
       }
     }
 
@@ -568,8 +570,25 @@ router.post("/admin/change-pin", ...adminOnly, async (req, res) => {
 });
 
 // In-memory rate limiting and lockout store for Admin PIN attempts
-const adminPinAttempts = new Map();
+
 const MAX_PIN_ATTEMPTS = 5;
+
+async function checkAdminPin(admin, pin) {
+  const key = `admin_pin_attempts:${admin.id}`;
+  return withTransaction(async () => {
+    const attempt = (await SystemSetting.findOne({ key }).lean())?.value || { count: 0, lockedUntil: 0 };
+    const now = Date.now();
+    if (attempt.lockedUntil > now) return 429;
+    if (await bcrypt.compare(pin, admin.adminPinHash)) {
+      if (attempt.count) await SystemSetting.deleteOne({ key });
+      return 200;
+    }
+    const count = (attempt.lockedUntil ? 0 : attempt.count) + 1;
+    const lockedUntil = count >= MAX_PIN_ATTEMPTS ? now + PIN_LOCKOUT_MS : 0;
+    await setSystemSetting(key, { count, lockedUntil });
+    return lockedUntil ? 429 : 400;
+  });
+}
 const PIN_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
 
 // 4. Verify 6-digit PIN for destructive actions
@@ -580,17 +599,6 @@ router.post("/admin/verify-pin", ...adminOnly, async (req, res) => {
     const targetEmail = cleanEmail(req.body.targetEmail);
 
     if (!adminEmail || !pin) return fail(res, 400, "Admin email and 6-digit PIN are required.");
-
-    // Check if PIN verification is currently locked due to too many failed attempts
-    const attemptRecord = adminPinAttempts.get(adminEmail) || { count: 0, lockedUntil: 0 };
-    if (attemptRecord.lockedUntil && Date.now() < attemptRecord.lockedUntil) {
-      const remainingMinutes = Math.ceil((attemptRecord.lockedUntil - Date.now()) / 60000);
-      return fail(
-        res,
-        429,
-        `Too many incorrect PIN attempts. Security PIN verification is locked for ${remainingMinutes} more minute${remainingMinutes > 1 ? "s" : ""}.`
-      );
-    }
 
     const admin = await Account.findOne({ email: adminEmail });
     if (!admin || admin.role !== "admin") {
@@ -605,47 +613,16 @@ router.post("/admin/verify-pin", ...adminOnly, async (req, res) => {
       return fail(res, 403, "Administrator privileges required.");
     }
 
-    let match = false;
-    if (!admin.adminPinHash) {
-      return fail(res, 409, "No PIN has been set yet. Please set your initial PIN first.");
-    } else {
-      match = await bcrypt.compare(pin, admin.adminPinHash);
-    }
-
-    if (!match) {
-      attemptRecord.count += 1;
-      if (attemptRecord.count >= MAX_PIN_ATTEMPTS) {
-        attemptRecord.lockedUntil = Date.now() + PIN_LOCKOUT_MS;
-        adminPinAttempts.set(adminEmail, attemptRecord);
-        await logAudit({
-          action: "ADMIN_PIN_LOCKED",
-          actorEmail: adminEmail,
-          actorRole: "admin",
-          targetEmail: targetEmail || "System Integrations",
-          details: `Admin PIN locked for 15 minutes after ${MAX_PIN_ATTEMPTS} consecutive failed attempts`,
-          status: "Locked",
-          req,
-        });
-        return fail(res, 429, "Too many incorrect PIN attempts. Security PIN verification has been locked for 15 minutes.");
-      }
-
-      adminPinAttempts.set(adminEmail, attemptRecord);
-      const attemptsLeft = MAX_PIN_ATTEMPTS - attemptRecord.count;
-
+    if (!admin.adminPinHash) return fail(res, 409, "Set up your administrator PIN first.");
+    const pinStatus = await checkAdminPin(admin, pin);
+    if (pinStatus !== 200) {
       await logAudit({
-        action: "ADMIN_PIN_FAILED",
-        actorEmail: adminEmail,
-        actorRole: "admin",
-        targetEmail: targetEmail || "System Integrations",
-        details: `Admin 6-digit PIN verification failed: incorrect PIN entered (${attemptRecord.count}/${MAX_PIN_ATTEMPTS})`,
-        status: "Failed",
-        req,
+        action: pinStatus === 429 ? "ADMIN_PIN_LOCKED" : "ADMIN_PIN_FAILED",
+        actorEmail: adminEmail, actorRole: "admin", status: "Failed",
+        details: "Administrator PIN verification failed.", req,
       });
-      return fail(res, 400, `Incorrect 6-digit admin security PIN. (${attemptsLeft} attempt${attemptsLeft > 1 ? "s" : ""} remaining)`);
+      return fail(res, pinStatus, pinStatus === 429 ? "PIN verification is temporarily locked." : "Incorrect administrator PIN.");
     }
-
-    // Reset failed attempts upon successful verification
-    adminPinAttempts.delete(adminEmail);
 
     const targetAccount = targetEmail ? await Account.findOne({ email: targetEmail }) : null;
 
@@ -654,6 +631,8 @@ router.post("/admin/verify-pin", ...adminOnly, async (req, res) => {
     authorizedDeletions.set(deleteToken, {
       adminEmail,
       targetEmail,
+      purpose: targetEmail ? "account-archive" : "integration-pin",
+      tokenVersion: req.user.tokenVersion || 0,
       expiresAt: Date.now() + 5 * 60 * 1000,
     });
 
@@ -771,13 +750,26 @@ function renderDevAuthResultPage({ success, title, message }) {
 router.post("/admin/integrations/dev-auth/request", ...adminOnly, async (req, res) => {
   try {
     const adminEmail = cleanEmail(req.body.adminEmail || req.user?.email);
-    const actionDescription = clean(req.body.actionDescription) || "Modify System Integrations";
 
     if (!adminEmail) return fail(res, 400, "Admin email is required.");
     const admin = await Account.findOne({ email: adminEmail });
     if (!admin || admin.role !== "admin") return fail(res, 403, "Administrator access required.");
 
-    const devEmail = cleanEmail(process.env.SYSTEM_DEVELOPER_EMAIL) || "arjaypading.me@gmail.com";
+    const action = fingerprint(req.body.endpoint, req.body.change);
+    if (!action) return fail(res, 400, "Choose an integration change to approve.");
+    const proof = authorizedDeletions.get(req.body.pinProof);
+    if (!proof || proof.purpose !== "integration-pin" || proof.adminEmail !== adminEmail ||
+        proof.tokenVersion !== (req.user.tokenVersion || 0) || proof.expiresAt <= Date.now()) {
+      return fail(res, 403, "Verify your PIN before requesting developer approval.");
+    }
+    authorizedDeletions.delete(req.body.pinProof);
+
+    const devEmail = cleanEmail(process.env.SYSTEM_DEVELOPER_EMAIL);
+    if (!devEmail) return fail(res, 503, "Developer approval email is not configured.");
+    if (devEmail === adminEmail) return fail(res, 403, "Approval requires a separate developer email address.");
+    const actionDescription = req.body.endpoint.startsWith("/admin/settings/")
+      ? (req.body.change.enabled ? "Enable " : "Disable ") + req.body.endpoint.split("/").pop()
+      : req.body.endpoint.split("/").slice(-2).reverse().join(" — ");
     const requestId = crypto.randomUUID();
     const token = crypto.randomBytes(32).toString("hex");
     const otpCode = String(crypto.randomInt(100000, 1000000));
@@ -790,6 +782,8 @@ router.post("/admin/integrations/dev-auth/request", ...adminOnly, async (req, re
       adminEmail: admin.email,
       adminName: admin.fullName || "System Admin",
       actionDescription,
+      action,
+      tokenVersion: req.user.tokenVersion || 0,
       devEmail,
       status: "PENDING",
       expiresAt,
@@ -798,14 +792,11 @@ router.post("/admin/integrations/dev-auth/request", ...adminOnly, async (req, re
 
     await saveDevAuthRecord(record);
 
-    // Build authorize & deny URLs using the current host
-    const host = req.get("host");
-    const protocol = (req.headers["x-forwarded-proto"] || req.protocol || "http").split(",")[0].trim();
-    const serverBaseUrl = `${protocol}://${host}`;
+    const serverBaseUrl = integrationApprovalServerUrl();
     const authorizeUrl = `${serverBaseUrl}/api/admin/integrations/dev-auth/authorize?token=${token}`;
     const denyUrl = `${serverBaseUrl}/api/admin/integrations/dev-auth/deny?token=${token}`;
 
-    await sendDeveloperIntegrationAuthEmail({
+    const delivery = await sendDeveloperIntegrationAuthEmail({
       toEmail: devEmail,
       adminEmail: admin.email,
       adminName: admin.fullName,
@@ -815,6 +806,7 @@ router.post("/admin/integrations/dev-auth/request", ...adminOnly, async (req, re
       otpCode,
       expiryMinutes: 15,
     });
+    if (!delivery?.sent) return fail(res, 502, "Could not deliver the developer approval email. Verify your PIN to try again.");
 
     await logAudit({
       action: "DEV_AUTH_REQUESTED",
@@ -846,13 +838,12 @@ router.get("/admin/integrations/dev-auth/status/:requestId", ...adminOnly, async
 
   const { requestId } = req.params;
   const record = await getDevAuthRecordByRequestId(requestId);
-  if (!record) {
+  if (!record || record.adminEmail !== req.user.email) {
     return res.json({ ok: false, status: "NOT_FOUND", error: "Request not found or expired." });
   }
 
   if (Date.now() > record.expiresAt && record.status === "PENDING") {
     record.status = "EXPIRED";
-    await saveDevAuthRecord(record);
   }
 
   res.json({
@@ -881,7 +872,6 @@ router.post("/admin/integrations/dev-auth/verify-otp", ...adminOnly, async (req,
 
     if (Date.now() > record.expiresAt) {
       record.status = "EXPIRED";
-      await saveDevAuthRecord(record);
       return fail(res, 410, "Developer authorization request has expired. Please initiate a new request.");
     }
 
@@ -907,14 +897,23 @@ router.post("/admin/integrations/dev-auth/verify-otp", ...adminOnly, async (req,
         record.status = "EXPIRED";
         record.expiresAt = Date.now() - 1;
       }
-      await saveDevAuthRecord(record);
+      await SystemSetting.updateOne({
+        key: "dev_auth_req:" + requestId, "value.status": "PENDING",
+        "value.expiresAt": { $gt: Date.now() },
+      }, [{ $set: {
+        "value.otpAttempts": { $add: [{ $ifNull: ["$value.otpAttempts", 0] }, 1] },
+        "value.status": { $cond: [{ $gte: [{ $ifNull: ["$value.otpAttempts", 0] }, 4] }, "EXPIRED", "PENDING"] },
+      } }], { updatePipeline: true });
       return fail(res, 401, exhausted
         ? "Too many invalid attempts. Please initiate a new authorization request."
         : "Invalid 6-digit Developer OTP code.");
     }
 
-    record.status = "APPROVED";
-    await saveDevAuthRecord(record);
+    const result = await SystemSetting.updateOne({
+      key: "dev_auth_req:" + requestId, "value.status": "PENDING",
+      "value.expiresAt": { $gt: Date.now() },
+    }, { $set: { "value.status": "APPROVED" } });
+    if (!result.modifiedCount) return fail(res, 409, "This request is no longer pending.");
 
     await logAudit({
       action: "DEV_AUTH_APPROVED",
@@ -938,7 +937,16 @@ router.post("/admin/integrations/dev-auth/verify-otp", ...adminOnly, async (req,
 
 // 4. Developer Single-Click Authorize Link (From Email)
 router.get("/admin/integrations/dev-auth/authorize", async (req, res) => {
-  const token = String(req.query.token || "").trim();
+  const token = String(req.query.token || "");
+  if (!/^[a-f0-9]{64}$/.test(token)) return res.sendStatus(410);
+  const record = await getDevAuthRecordByToken(token);
+  if (!record || record.status !== "PENDING" || record.expiresAt <= Date.now()) return res.sendStatus(410);
+  res.set("Referrer-Policy", "no-referrer");
+  return res.send(`<html lang="en"><title>Integration approval</title><h1>Confirm approval</h1><p>${escapeHtml(record.adminEmail)} requested ${escapeHtml(record.actionDescription)}.</p><form method="post" action="/api/admin/integrations/dev-auth/authorize"><input type="hidden" name="token" value="${token}"><button>Confirm approval</button></form></html>`);
+});
+
+router.post("/admin/integrations/dev-auth/authorize", async (req, res) => {
+  const token = String(req.body?.token || "").trim();
   const record = await getDevAuthRecordByToken(token);
 
   if (!record || Date.now() > record.expiresAt) {
@@ -949,8 +957,10 @@ router.get("/admin/integrations/dev-auth/authorize", async (req, res) => {
     }));
   }
 
-  record.status = "APPROVED";
-  await saveDevAuthRecord(record);
+  const result = await SystemSetting.updateOne({
+    key: "dev_auth_req:" + record.requestId, "value.status": "PENDING", "value.expiresAt": { $gt: Date.now() },
+  }, { $set: { "value.status": "APPROVED" } });
+  if (!result.modifiedCount) return res.status(409).send("This request has already been decided.");
 
   await logAudit({
     action: "DEV_AUTH_APPROVED",
@@ -970,7 +980,16 @@ router.get("/admin/integrations/dev-auth/authorize", async (req, res) => {
 
 // 5. Developer Single-Click Deny Link (From Email)
 router.get("/admin/integrations/dev-auth/deny", async (req, res) => {
-  const token = String(req.query.token || "").trim();
+  const token = String(req.query.token || "");
+  if (!/^[a-f0-9]{64}$/.test(token)) return res.sendStatus(410);
+  const record = await getDevAuthRecordByToken(token);
+  if (!record || record.status !== "PENDING" || record.expiresAt <= Date.now()) return res.sendStatus(410);
+  res.set("Referrer-Policy", "no-referrer");
+  return res.send(`<html lang="en"><title>Integration approval</title><h1>Confirm denial</h1><p>${escapeHtml(record.adminEmail)} requested ${escapeHtml(record.actionDescription)}.</p><form method="post" action="/api/admin/integrations/dev-auth/deny"><input type="hidden" name="token" value="${token}"><button>Confirm denial</button></form></html>`);
+});
+
+router.post("/admin/integrations/dev-auth/deny", async (req, res) => {
+  const token = String(req.body?.token || "").trim();
   const record = await getDevAuthRecordByToken(token);
 
   if (!record || Date.now() > record.expiresAt) {
@@ -981,8 +1000,10 @@ router.get("/admin/integrations/dev-auth/deny", async (req, res) => {
     }));
   }
 
-  record.status = "DENIED";
-  await saveDevAuthRecord(record);
+  const result = await SystemSetting.updateOne({
+    key: "dev_auth_req:" + record.requestId, "value.status": "PENDING", "value.expiresAt": { $gt: Date.now() },
+  }, { $set: { "value.status": "DENIED" } });
+  if (!result.modifiedCount) return res.status(409).send("This request has already been decided.");
 
   await logAudit({
     action: "DEV_AUTH_DENIED",
@@ -1231,7 +1252,7 @@ router.delete("/accounts/:email", ...adminOnly, async (req, res) => {
     }
 
     const authData = authorizedDeletions.get(deleteToken);
-    authorizedDeletions.delete(deleteToken);
+    if (authData.adminEmail !== req.user.email) return fail(res, 403, "This approval belongs to another administrator.");
 
     if (authData.targetEmail !== targetEmail) {
       return fail(res, 403, "Authorization token target does not match the account being deleted.");
@@ -1247,20 +1268,21 @@ router.delete("/accounts/:email", ...adminOnly, async (req, res) => {
     const fullName = account.fullName;
     const role = account.role;
 
-    // Account and its bookings go together or not at all.
-    await withTransaction(async (session) => {
-      await Account.deleteOne({ email: targetEmail }, { session });
-      await Application.deleteMany({ memberEmail: targetEmail }, { session });
-    });
+    if (account.role === "admin") return fail(res, 403, "Administrator accounts cannot be archived here.");
+    authorizedDeletions.delete(deleteToken);
+    account.isArchived = true;
+    account.archivedAt = new Date();
+    account.tokenVersion = (account.tokenVersion || 0) + 1;
+    await saveVersioned(account);
 
     await logAudit({
-      action: "ACCOUNT_DELETED",
+      action: "ACCOUNT_ARCHIVED",
       actorEmail: authData.adminEmail || adminActor,
       actorRole: "admin",
       targetEmail,
       targetName: fullName,
       targetRole: role,
-      details: `Permanently deleted ${role} account "${fullName}" (${targetEmail}) following administrator password verification and final confirmation.`,
+      details: `Archived ${role} account "${fullName}" (${targetEmail}) following administrator password verification and final confirmation.`,
       req,
     });
 
@@ -1269,7 +1291,7 @@ router.delete("/accounts/:email", ...adminOnly, async (req, res) => {
       deleted: targetEmail,
       fullName,
       role,
-      message: `Account for ${fullName} (${role}) has been completely deleted.`,
+      message: `Account for ${fullName} (${role}) has been archived.`,
     });
   } catch (error) {
     console.error("Error deleting account:", error);
@@ -1456,22 +1478,22 @@ router.get("/audit-logs", ...adminOnly, async (req, res) => {
   }
 });
 
-// DELETE /api/audit-logs - Purge audit logs and record the purge event.
+// DELETE /api/audit-logs - Archive audit logs and record the archive event.
 router.delete("/audit-logs", ...adminOnly, async (req, res) => {
   try {
     const adminEmail = cleanEmail(req.body?.adminEmail || req.headers["x-admin-email"] || "admin");
-    await AuditLog.deleteMany({});
+    await AuditLog.updateMany({ isArchived: { $ne: true } }, { $set: { isArchived: true, archivedAt: new Date() } });
     await logAudit({
-      action: "AUDIT_LOGS_PURGED",
+      action: "AUDIT_LOGS_ARCHIVED",
       actorEmail: adminEmail,
       actorRole: "admin",
-      details: "All administrative audit log entries were purged by administrator",
+      details: "All administrative audit log entries were archived by administrator",
       req,
     });
-    res.json({ ok: true, message: "All audit logs purged." });
+    res.json({ ok: true, message: "Audit logs archived." });
   } catch (error) {
-    console.error("Error purging audit logs:", error);
-    res.status(500).json({ error: "Failed to purge audit logs." });
+    console.error("Error archiving audit logs:", error);
+    res.status(500).json({ error: "Failed to archive audit logs." });
   }
 });
 
