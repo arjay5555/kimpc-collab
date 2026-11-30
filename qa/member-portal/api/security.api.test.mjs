@@ -199,10 +199,14 @@ describe("Input robustness (no 500s)", () => {
 
 describe("M3 member profile", () => {
   test("member can clear an optional profile field", async () => {
-    await patch("/member/profile", { address: "Purok 1 Diclum" }, { token: victim.token });
-    await patch("/member/profile", { address: "" }, { token: victim.token });
+    const set = await patch("/member/profile", { address: "Purok 1 Diclum", city: "Kalilangan" }, { token: victim.token });
+    assert.equal(set.status, 200, `setting address → ${shape(set)}`);
+    assert.equal((await db.getAccount(victim.email)).address, "Purok 1 Diclum");
+    const cleared = await patch("/member/profile", { address: "", city: null }, { token: victim.token });
+    assert.equal(cleared.status, 200, `clearing → ${shape(cleared)}`);
     const acc = await db.getAccount(victim.email);
     assert.equal(acc.address || "", "", `address not cleared: ${acc.address}`);
+    assert.equal(acc.city || "", "", `city not cleared with null: ${acc.city}`);
   });
   test("profile PATCH response includes unchanged fields", async () => {
     await patch("/member/profile", { phone: "09171234567" }, { token: victim.token });

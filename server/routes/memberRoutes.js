@@ -267,12 +267,15 @@ router.patch(["/member/profile", "/member/update-profile"], async (req, res) => 
   const { validatePhone } = require("../utils/phone");
   const { validateAddressField } = require("../utils/address");
   const fields = ["fullName", "phone", "address", "address2", "city", "region", "postalCode", "country"];
+  // req.user is loaded without these fields, so compare against the stored record (bug #8:
+  // otherwise "" / null looked "unchanged" and an optional field could never be cleared).
+  const storedProfile = (await Account.findById(req.user._id).select(fields.join(" ")).lean()) || {};
   for (const field of fields) {
     if (req.body[field] === undefined) continue;
     const incoming = clean(req.body[field]);
     // Skip re-validating values that are unchanged so legacy data does not block
     // unrelated updates (e.g. avatar changes that echo the whole profile back).
-    if (incoming === String(req.user[field] ?? "")) continue;
+    if (incoming === String(storedProfile[field] ?? "")) continue;
     if (field === "phone") {
       const phoneCheck = validatePhone(incoming);
       if (!phoneCheck.ok) return fail(res, 400, phoneCheck.error);
