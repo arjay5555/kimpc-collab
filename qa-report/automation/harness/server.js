@@ -43,7 +43,9 @@ if (!/^mongodb:\/\/127\.0\.0\.1:27099\//.test(process.env.MONGODB_URI)) {
 }
 
 const dbpath = fs.mkdtempSync(path.join(os.tmpdir(), "kimpc-qa-db-"));
-const mongod = spawn(MONGOD, ["--dbpath", dbpath, "--port", String(DB_PORT), "--bind_ip", "127.0.0.1", "--quiet"], {
+// Single-node replica set: the server's booking guard (services/reservationGuard) uses
+// MongoDB transactions, which a standalone mongod does not support.
+const mongod = spawn(MONGOD, ["--dbpath", dbpath, "--port", String(DB_PORT), "--bind_ip", "127.0.0.1", "--replSet", "qa", "--quiet"], {
   stdio: ["ignore", "ignore", "inherit"],
 });
 mongod.on("exit", (code) => {
@@ -63,6 +65,27 @@ process.on("exit", () => { try { mongod.kill(); } catch {} });
 
 async function main() {
   const mongoose = require(path.join(SERVER_DIR, "node_modules", "mongoose"));
+  // Initiate the replica set once mongod accepts connections (direct connection to this node).
+  for (let i = 0; i < 60; i++) {
+    try {
+      const admin = await mongoose.createConnection(`mongodb://127.0.0.1:${DB_PORT}/admin?directConnection=true`, { serverSelectionTimeoutMS: 1000 }).asPromise();
+      try {
+        await admin.db.admin().command({ replSetInitiate: { _id: "qa", members: [{ _id: 0, host: `127.0.0.1:${DB_PORT}` }] } });
+      } catch (err) {
+        if (!/already initialized/i.test(err.message)) throw err;
+      }
+      // Wait until this node is PRIMARY.
+      for (let j = 0; j < 60; j++) {
+        const hello = await admin.db.admin().command({ hello: 1 });
+        if (hello.isWritablePrimary) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      await admin.close();
+      break;
+    } catch {
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
   for (let i = 0; i < 60; i++) {
     try {
       await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 1000 });
