@@ -25,6 +25,13 @@ async function db() {
   return mongoose;
 }
 
+/** Calendar date N days from today in Asia/Manila (the server's late-day clock) as YYYY-MM-DD. */
+function manilaDay(offset) {
+  const d = new Date(Date.now() + 8 * 3600 * 1000); // Manila is UTC+8, no DST
+  d.setUTCDate(d.getUTCDate() + offset);
+  return d.toISOString().slice(0, 10);
+}
+
 /** Calendar date N days from today (UTC) as YYYY-MM-DD. */
 function day(offset) {
   const d = new Date();
@@ -118,6 +125,7 @@ test.afterAll(async () => {
 });
 
 module.exports = {
+  manilaDay,
   test, expect, BASE_URL, day, auth, insertBooking, db, jwt,
   Account, Application, MachineryUnit, MachineryMaintenance,
 };

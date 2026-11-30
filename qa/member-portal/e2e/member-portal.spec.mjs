@@ -15,8 +15,10 @@ const MEMBER_PAGES = [
 test.describe("Authentication", () => {
   test("login page renders with reCAPTCHA and gated submit", async ({ page, diagnostics }) => {
     await page.goto("/login");
-    await expect(page.getByRole("tab", { name: "Sign In" })).toBeVisible();
-    await expect(page.locator("[data-testid=recaptcha-stub]")).toBeVisible();
+    // The redesigned login page has no Sign In / Register tabs: the login form is shown directly.
+    await expect(page.locator("#member-login-identifier")).toBeVisible();
+    await expect(page.locator("#member-login-password")).toBeVisible();
+    await expect(page.locator("#login-recaptcha [data-testid=recaptcha-stub]")).toBeVisible();
     await expect(page.locator("#btn-login-submit")).toBeEnabled();
     expect(diagnostics.apiFailures).toEqual([]);
   });
@@ -70,41 +72,56 @@ test.describe("Authentication", () => {
         for (const k of ["kimpc-jwt-token", "minders-jwt-token", "token"]) if (store.getItem(k)) store.setItem(k, expired);
       }
     });
-    // Stay inside the SPA (no reload): client-side navigation, then a save.
+    // Stay inside the SPA (no reload): a client-side navigation must end the expired session.
+    // (The app may redirect before /member/settings ever renders, so don't wait for that URL.)
     await page.getByRole("link", { name: /^\s*settings\s*$/i }).first().click();
-    await page.waitForURL(/\/member\/settings/);
-    await page.getByRole("button", { name: /save personal information/i }).click({ timeout: 5000 }).catch(() => {});
     await expect(page).toHaveURL(/\/login/, { timeout: 15_000 });
+    await expect(page.locator("#member-login-identifier")).toBeVisible();
+    await expect(page.getByRole("button", { name: /save personal information/i })).toHaveCount(0);
   });
 });
 
+// The redesigned page has no Register tab: sign-up is a two-step form at /login#signup.
+const randomPhone = () => `0917${String(Math.floor(Math.random() * 1e7)).padStart(7, "0")}`;
+async function fillSignup(page, { email, username }) {
+  await page.goto("/login#signup");
+  await page.locator("#reg-first-name").fill("Qa");
+  await page.locator("#reg-last-name").fill("Autotester");
+  await page.locator("#reg-phone").fill(randomPhone());
+  await page.locator("#reg-address").fill("QA Test Farm, Kalilangan, Bukidnon");
+  await page.locator("#btn-register-next").click();
+  await page.locator("#reg-username").fill(username);
+  await page.locator("#reg-email").fill(email);
+  await page.locator("#reg-password").fill("QaAuto#2026pass");
+  await page.locator("#reg-confirm-password").fill("QaAuto#2026pass");
+  // Ticking the terms opens the By-laws; the box only stays checked after "I Agree".
+  await page.locator("#reg-terms").check({ force: true }).catch(() => {});
+  await page.getByRole("button", { name: /^i agree$/i }).click();
+  await expect(page.locator("#reg-terms")).toBeChecked();
+  // Bug #2: the sign-up form shows the "I'm not a robot" check, and submit waits for it.
+  await expect(page.locator("#signup-recaptcha [data-testid=recaptcha-stub]")).toBeVisible();
+  await expect(page.locator("#btn-register-submit")).toBeEnabled();
+}
+
 test.describe("Registration", () => {
   test("register form has no editable Member ID and clears after success (BUG-015/028)", async ({ page }) => {
-    await page.goto("/login");
-    await page.getByRole("tab", { name: "Register" }).click();
-    await expect(page.locator("#reg-full-name")).toBeVisible();
-    await expect(page.getByPlaceholder(/user id|member id|cooperative no/i).filter({ hasNot: page.locator("#member-login-identifier") })).toHaveCount(0);
+    await page.goto("/login#signup");
+    await expect(page.locator("#reg-first-name")).toBeVisible();
+    await expect(page.locator("#coop-registration-form").getByPlaceholder(/user id|member id|cooperative no/i)).toHaveCount(0);
     const email = qaEmail("e2ereg");
-    await page.locator("#reg-full-name").fill("QA Auto E2E Register");
-    await page.locator("#reg-email").fill(email);
-    await page.locator("#reg-password").fill("QaAuto#2026pass");
-    await page.locator("#reg-confirm-password").fill("QaAuto#2026pass");
-    await page.locator("#coop-registration-form input[type=checkbox]").check();
+    await fillSignup(page, { email, username: email.split("@")[0] });
     await page.locator("#btn-register-submit").click();
-    await expect(page.getByText(/M\d{6}|account (has been )?created|successfully/i).first()).toBeVisible({ timeout: 15_000 });
-    await page.getByRole("tab", { name: "Register" }).click();
-    await expect(page.locator("#reg-email")).toHaveValue("");
-    await expect(page.locator("#coop-registration-form input[type=checkbox]")).not.toBeChecked();
+    await expect(page.getByText(/account created/i).first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/M\d{6}/).first()).toBeVisible();
+    // Opening sign-up again (via the "First time here?" link, as a user would) shows an empty form.
+    // (The URL still ends in #signup after success, so navigating to it again would not reopen it.)
+    await page.locator("a.coop-join-link[href=\"#signup\"]").click();
+    await expect(page.locator("#reg-first-name")).toHaveValue("");
+    await expect(page.locator("#reg-phone")).toHaveValue("");
   });
 
   test("duplicate email shows a clear error", async ({ page }) => {
-    await page.goto("/login");
-    await page.getByRole("tab", { name: "Register" }).click();
-    await page.locator("#reg-full-name").fill("QA Auto Dup");
-    await page.locator("#reg-email").fill(memberCreds().email);
-    await page.locator("#reg-password").fill("QaAuto#2026pass");
-    await page.locator("#reg-confirm-password").fill("QaAuto#2026pass");
-    await page.locator("#coop-registration-form input[type=checkbox]").check();
+    await fillSignup(page, { email: memberCreds().email, username: qaEmail("e2edup").split("@")[0] });
     await page.locator("#btn-register-submit").click();
     await expect(page.getByText(/already|exists|registered/i).first()).toBeVisible();
   });
@@ -113,7 +130,8 @@ test.describe("Registration", () => {
     await page.goto("/forgot-password");
     await page.getByPlaceholder(/cooperative no\. id or email|email/i).first().fill("qa-auto-ghost@kimpc.test");
     await page.getByRole("button", { name: /send|reset/i }).first().click();
-    await expect(page.getByText(/if an account exists/i)).toBeVisible();
+    // Generic answer that reveals nothing about whether the account exists.
+    await expect(page.getByText(/if the account is eligible|if an account exists/i)).toBeVisible();
   });
 });
 
@@ -159,7 +177,8 @@ test.describe("Member pages", () => {
     await loginViaUi(page);
     await page.goto("/member/history");
     await page.waitForLoadState("networkidle").catch(() => {});
-    const rows = await page.getByText(/completed/i).count();
+    // Only booking rows count; the empty-state hint ("Completed, rejected, and cancelled ...") is not a booking.
+    const rows = await page.locator("article.member-app-row").filter({ hasText: /completed/i }).count();
     expect(rows, "fresh QA member should have no completed bookings").toBe(0);
   });
 });

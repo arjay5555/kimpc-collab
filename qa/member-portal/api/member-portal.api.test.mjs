@@ -5,7 +5,7 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { get, post, patch, del, login, loginToken, createQaMember, isoDay, db, QA_PASSWORD, qaRegFields } from "../lib/http.mjs";
-import { SEEDED_MEMBER, SEEDED_MANAGER, qaEmail } from "../lib/config.mjs";
+import { SEEDED_MANAGER, qaEmail } from "../lib/config.mjs";
 
 let alice; // QA member A
 let bob; // QA member B
@@ -55,26 +55,32 @@ after(async () => {
 const idOf = (app) => app?._id || app?.id;
 
 describe("Authentication", () => {
+  // member@kimpc.test is not present in every database, so this suite creates its own verified
+  // member (a qa-auto-* account, removed by the normal cleanup).
+  let seeded;
+  before(async () => {
+    seeded = await createQaMember("seeded");
+  });
   test("seeded member can log in by email", async () => {
-    const r = await login(SEEDED_MEMBER.email, SEEDED_MEMBER.password);
+    const r = await login(seeded.email, QA_PASSWORD);
     assert.equal(r.status, 200);
     assert.ok(r.data.token);
     assert.equal(r.data.role, "member");
     assert.equal(r.data.password, undefined, "password hash must never be returned");
   });
   test("login response does not leak secrets", async () => {
-    const r = await login(SEEDED_MEMBER.email, SEEDED_MEMBER.password);
+    const r = await login(seeded.email, QA_PASSWORD);
     const json = JSON.stringify(r.data);
     for (const k of ["passwordHash", "\"password\"", "resetToken", "pinHash", "otp"]) {
       assert.ok(!json.includes(k), `login payload contains ${k}`);
     }
   });
   test("wrong password is rejected with 401", async () => {
-    const r = await login(SEEDED_MEMBER.email, "WrongPassword!1");
+    const r = await login(seeded.email, "WrongPassword!1");
     assert.equal(r.status, 401);
   });
   test("missing reCAPTCHA token is rejected", async () => {
-    const r = await login(SEEDED_MEMBER.email, SEEDED_MEMBER.password, "");
+    const r = await login(seeded.email, QA_PASSWORD, "");
     assert.equal(r.status, 400);
   });
   test("NoSQL operator injection in email is rejected", async () => {
@@ -84,7 +90,7 @@ describe("Authentication", () => {
   });
   test("unknown account and wrong password give the same status (no enumeration)", async () => {
     const a = await login("qa-auto-nobody-x@kimpc.test", "Whatever123!");
-    const b = await login(SEEDED_MEMBER.email, "Whatever123!");
+    const b = await login(seeded.email, "Whatever123!");
     assert.equal(a.status, b.status, `unknown=${a.status} ${JSON.stringify(a.data)} vs wrong-pw=${b.status} ${JSON.stringify(b.data)}`);
   });
   test("/auth/me requires a token", async () => {

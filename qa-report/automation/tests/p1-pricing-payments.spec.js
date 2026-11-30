@@ -1,5 +1,5 @@
 // P1: pricing, payment, late-fee math.
-const { test, expect, BASE_URL, day, auth, insertBooking, Application, MachineryUnit } = require("./helpers");
+const { test, expect, BASE_URL, day, manilaDay, auth, insertBooking, Application, MachineryUnit } = require("./helpers");
 
 const book = (request, token, body) =>
   request.post(`${BASE_URL}/api/applications`, {
@@ -74,8 +74,9 @@ test.describe("Late fees / return settlement", () => {
   test("TC-24 [positive] late fee = lateDays x lateFeePerDay and is added to the charge", async ({ request, tokens }) => {
     // Updated for rule R3 (2026-11-28): the late fee rate comes from the unit, not the request.
     await MachineryUnit.updateOne({ unitId: "QA-TR-01" }, { lateFeePerDay: 150 });
-    const b = await insertBooking({ totalAmount: 3000, status: "Checked-Out" });
-    const res = await request.post(`${BASE_URL}/api/manager/pos-settlement`, { headers: auth(tokens.manager), data: { rentalId: b.id, lateDays: 2 } });
+    // manager-v2 counts late days on the server (today in Manila - end date); a client lateDays is ignored.
+    const b = await insertBooking({ totalAmount: 3000, status: "Checked-Out", startDate: manilaDay(-4), endDate: manilaDay(-2) });
+    const res = await request.post(`${BASE_URL}/api/manager/pos-settlement`, { headers: auth(tokens.manager), data: { rentalId: b.id, lateDays: 9 } });
     expect(res.status()).toBe(200);
     const after = await Application.findById(b.id);
     expect(after.financials.lateFee).toBe(300);

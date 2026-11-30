@@ -4,7 +4,7 @@
 //     Unit's minRentalQuantity is enforced.
 //  R3 No security deposit. Late fee only for self-operated units, at the unit's own lateFeePerDay.
 //     Fuel charge only when fuel is not included in the rate.
-const { test, expect, BASE_URL, day, auth, insertBooking, MachineryUnit, Application } = require("./helpers");
+const { test, expect, BASE_URL, day, manilaDay, auth, insertBooking, MachineryUnit, Application } = require("./helpers");
 
 const book = (request, token, body) =>
   request.post(`${BASE_URL}/api/applications`, {
@@ -46,15 +46,20 @@ test.describe("R1 First approval wins", () => {
 });
 
 test.describe("R2 Hectare pricing everywhere", () => {
-  test("TC-63 [negative] POS walk-in is priced unit rate x hectares, not by days", async ({ request, tokens }) => {
+  // manager-v2 rule (by decision): walk-ins are priced by the unit's own day/hour rate, not per hectare.
+  test("TC-63 [positive] POS walk-in is priced by the unit's day rate x rental days", async ({ request, tokens }) => {
+    const unit = await MachineryUnit.findOne({ unitId: "QA-TR-01" }).lean();
+    expect(unit.ratePerDay).toBeGreaterThan(0);
     const res = await request.post(`${BASE_URL}/api/manager/pos-booking`, {
       headers: auth(tokens.manager),
-      data: { farmerName: "QA Walkin", farmerPhone: "09171111111", equipment: "QA Tractor Alpha", machineryUnitId: "QA-TR-01", startDate: day(5), endDate: day(7), hectares: 2 },
+      // hectares and any client rate are ignored for walk-ins; day(5)..day(7) is 3 rental days.
+      data: { farmerName: "QA Walkin", farmerPhone: "09171111111", equipment: "QA Tractor Alpha", machineryUnitId: "QA-TR-01", startDate: day(5), endDate: day(7), hectares: 2, rentalType: "day", rate: 1 },
     });
     const body = await res.json();
     const total = body.application?.totalAmount;
-    test.info().annotations.push({ type: "observed", description: `HTTP ${res.status()}; totalAmount=${total} (expected 3000 x 2 ha = 6000)` });
-    expect(total).toBe(6000);
+    test.info().annotations.push({ type: "observed", description: `HTTP ${res.status()}; totalAmount=${total} (expected ${unit.ratePerDay} x 3 days = ${unit.ratePerDay * 3})` });
+    expect(res.status()).toBe(201);
+    expect(total).toBe(unit.ratePerDay * 3);
   });
 
   test("TC-64 [negative] booking below the unit's minRentalQuantity is rejected", async ({ request, tokens }) => {
@@ -76,10 +81,12 @@ test.describe("R3 Deposits, late fees, fuel", () => {
 
   test("TC-66 [negative] self-operated late fee uses the unit's lateFeePerDay", async ({ request, tokens }) => {
     await MachineryUnit.updateOne({ unitId: "QA-TR-01" }, { lateFeePerDay: 200, operatorIncluded: false, operatorRequired: false });
-    const b = await insertBooking({ status: "Checked-Out", assignedDriver: "Self-Operated" });
-    const res = await settle(request, tokens.manager, { rentalId: b.id, lateDays: 2 });
+    // manager-v2 counts late days on the server (today in Manila - end date); a client lateDays is ignored.
+    const b = await insertBooking({ status: "Checked-Out", assignedDriver: "Self-Operated", startDate: manilaDay(-4), endDate: manilaDay(-2) });
+    const res = await settle(request, tokens.manager, { rentalId: b.id, lateDays: 9 });
     const after = await Application.findById(b.id).lean();
-    test.info().annotations.push({ type: "observed", description: `HTTP ${res.status()}; lateFee=${after.financials.lateFee} (expected 2 x 200 = 400)` });
+    test.info().annotations.push({ type: "observed", description: `HTTP ${res.status()}; lateFee=${after.financials.lateFee} (expected 2 late days x 200 = 400)` });
+    expect(res.status()).toBe(200);
     expect(after.financials.lateFee).toBe(400);
   });
 
