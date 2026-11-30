@@ -170,8 +170,13 @@ describe("Unauthenticated data exposure", () => {
 
 describe("Input robustness (no 500s)", () => {
   test("PATCH /member/preferences with notifications:null", async () => {
-    const r = await patch("/member/preferences", { notifications: null }, { token: attacker.token });
-    assert.ok(r.status < 500, shape(r));
+    for (const notifications of [null, "", "yes", [], 5]) {
+      const r = await patch("/member/preferences", { notifications }, { token: attacker.token });
+      assert.equal(r.status, 400, `notifications=${JSON.stringify(notifications)} → ${shape(r)}`);
+    }
+    const ok = await patch("/member/preferences", { notifications: { email: false } }, { token: attacker.token });
+    assert.equal(ok.status, 200, `valid notifications object → ${shape(ok)}`);
+    assert.equal((await db.getAccount(attacker.email)).memberSettings?.notifications?.email, false);
   });
   test("GET /machinery-units with repeated search param", async () => {
     const r = await get("/machinery-units?search=a&search=b", { token: attacker.token });

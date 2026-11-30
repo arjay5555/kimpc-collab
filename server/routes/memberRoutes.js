@@ -122,6 +122,10 @@ router.patch("/member/preferences", async (req, res) => {
     }
   }
   if (req.body.notifications !== undefined) {
+    const incoming = req.body.notifications;
+    if (incoming === null || typeof incoming !== "object" || Array.isArray(incoming)) {
+      return fail(res, 400, "Notification preferences must be an object of true/false settings.");
+    }
     const allowed = ["email", "inApp", "bookingReminders", "systemUpdates", "push"];
     settings.notifications = { ...(settings.notifications || {}) };
     for (const key of allowed) {
