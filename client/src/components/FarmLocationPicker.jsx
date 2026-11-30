@@ -5,25 +5,38 @@ import { api } from "../services/api";
 
 const DEFAULT_DEPOT = {
   name: "KIMPC Motor Pool / Depot (Poblacion, Kalilangan)",
+  address: "Poblacion, Kalilangan, Bukidnon",
   lat: 7.8211,
   lng: 124.7314,
 };
 
-function createPinIcon(color, label) {
+const STREET_TILE_URL = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
+const STREET_ATTRIBUTION = "&copy; <a href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noreferrer\">OpenStreetMap</a> contributors";
+
+const SATELLITE_TILE_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
+const SATELLITE_ATTRIBUTION = "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics";
+
+const SATELLITE_LABELS_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}";
+
+// Compact teardrop pin. The text label is shown as a Leaflet tooltip (hover / tap) instead of a
+// permanent badge so the Farm Site and KIMPC Depot labels never pile on top of each other.
+function createPinIcon(color) {
   return L.divIcon({
     className: "kimpc-map-pin-wrapper",
-    html: `
-      <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%);pointer-events:auto;">
-        <div style="background:${color};color:#fff;font-size:10px;font-weight:800;padding:2px 7px;border-radius:999px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.28);margin-bottom:2px;border:1.5px solid #fff;">
-          ${label}
-        </div>
-        <div style="width:14px;height:14px;border-radius:50% 50% 50% 0;background:${color};transform:rotate(-45deg);border:2px solid #fff;box-shadow:0 2px 5px rgba(0,0,0,0.3);"></div>
-      </div>
-    `,
-    iconSize: [24, 34],
-    iconAnchor: [0, 0],
+    html: `<div style="width:18px;height:18px;border-radius:50% 50% 50% 0;background:${color};transform:rotate(-45deg);border:2px solid #fff;box-shadow:0 2px 5px rgba(0,0,0,0.35);"></div>`,
+    iconSize: [18, 18],
+    // Anchor at the pin tip (bottom-left corner of the rotated square, i.e. bottom-centre visually).
+    iconAnchor: [9, 22],
+    tooltipAnchor: [0, -22],
+    popupAnchor: [0, -22],
   });
 }
+
+// Farm pins far from the depot (e.g. another municipality) should not zoom the map out to show
+// both points; focus on the farm instead.
+const FIT_WITH_DEPOT_MAX_METERS = 12000;
+const FARM_FOCUS_ZOOM = 15;
+const MUNICIPALITY_ZOOM = 12;
 
 function isValidCoord(coords) {
   return (
@@ -32,6 +45,24 @@ function isValidCoord(coords) {
     Number.isFinite(Number(coords.lng)) &&
     Math.abs(Number(coords.lat)) > 0.001
   );
+}
+
+function normalizePlace(value) {
+  return String(value || "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
+    .replace(/^(barangay|brgy\.?|municipality of|city of)\s+/, "")
+    .replace(/\s+city$/, "").replace(/[^a-z0-9]/g, "");
+}
+
+function matchesSelection(result, municipality, barangay) {
+  const address = result.address || {};
+  const belongsToMunicipality = [address.city, address.town, address.municipality, address.city_district, address.village]
+    .some((name) => normalizePlace(name) === normalizePlace(municipality));
+  const matchesProvince = [address.province, address.state, address.county]
+    .some((name) => normalizePlace(name) === "bukidnon");
+  const matchesBarangay = !barangay ||
+    [address.village, address.suburb, address.quarter, address.neighbourhood, address.hamlet, address.locality, address.city_district, address.municipality]
+      .some((name) => normalizePlace(name) === normalizePlace(barangay));
+  return belongsToMunicipality && matchesProvince && matchesBarangay && isValidCoord(result);
 }
 
 export default function FarmLocationPicker({
@@ -55,13 +86,25 @@ export default function FarmLocationPicker({
   const depotMarkerRef = useRef(null);
   const farmMarkerRef = useRef(null);
   const routeLayerRef = useRef(null);
+  const streetLayerRef = useRef(null);
+  const satelliteLayerRef = useRef(null);
+  const satelliteLabelsLayerRef = useRef(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+
+  const [mapType, setMapType] = useState(() => {
+    try {
+      return localStorage.getItem("kimpc_map_type") || "normal";
+    } catch {
+      return "normal";
+    }
+  });
 
   const [depot, setDepot] = useState(DEFAULT_DEPOT);
   const [municipalities, setMunicipalities] = useState([]);
   const [municipalityCode, setMunicipalityCode] = useState("101307000");
   const [barangays, setBarangays] = useState([]);
+  const locationRequestRef = useRef(0);
   const [selectedBarangay, setSelectedBarangay] = useState("");
   const [searchText, setSearchText] = useState(currentLocation);
   const [candidates, setCandidates] = useState([]);
@@ -105,9 +148,11 @@ export default function FarmLocationPicker({
 
     if (isValidCoord(farmPos)) {
       const marker = L.marker([farmPos.lat, farmPos.lng], {
-        icon: createPinIcon("#15803d", "Farm Site"),
+        icon: createPinIcon("#15803d"),
         draggable: !readOnly,
+        zIndexOffset: 500,
       }).addTo(map);
+      marker.bindTooltip("Farm Site", { direction: "top", offset: [0, -2] });
       if (!readOnly) {
         marker.on("dragend", async (ev) => {
           const pos = ev.target.getLatLng();
@@ -119,35 +164,42 @@ export default function FarmLocationPicker({
 
     if (Array.isArray(routeLatLngs) && routeLatLngs.length >= 2) {
       routeLayerRef.current = L.polyline(routeLatLngs, {
-        color: "#2563eb",
-        weight: 4,
-        opacity: 0.85,
+        color: mapType === "satellite" ? "#38bdf8" : "#2563eb",
+        weight: 5,
+        opacity: 0.9,
         dashArray: routeInfo.isRoadRoute ? undefined : "6, 6",
       }).addTo(map);
+    }
+
+    if (isValidCoord(farmPos)) {
+      map.invalidateSize();
+      const farmLatLng = L.latLng(farmPos.lat, farmPos.lng);
+      const depotLatLng = isValidCoord(depotPos) ? L.latLng(depotPos.lat, depotPos.lng) : null;
       try {
-        map.fitBounds(routeLayerRef.current.getBounds(), { padding: [28, 28], maxZoom: 15 });
+        if (depotLatLng && farmLatLng.distanceTo(depotLatLng) <= FIT_WITH_DEPOT_MAX_METERS) {
+          // Nearby farm: show farm, depot and the route together.
+          const bounds = routeLayerRef.current
+            ? routeLayerRef.current.getBounds().extend(farmLatLng).extend(depotLatLng)
+            : L.latLngBounds([depotLatLng, farmLatLng]);
+          map.fitBounds(bounds, { padding: [36, 36], maxZoom: FARM_FOCUS_ZOOM });
+        } else {
+          // Distant farm (other municipality): zoom to the selected barangay / pin.
+          map.setView(farmLatLng, FARM_FOCUS_ZOOM - 1);
+        }
       } catch {
-        // Ignore fitBounds if container hidden briefly
-      }
-    } else if (isValidCoord(farmPos)) {
-      const bounds = L.latLngBounds([
-        [depotPos.lat, depotPos.lng],
-        [farmPos.lat, farmPos.lng],
-      ]);
-      try {
-        map.fitBounds(bounds, { padding: [30, 30], maxZoom: 15 });
-      } catch {
-        map.setView([farmPos.lat, farmPos.lng], 14);
+        map.setView(farmLatLng, FARM_FOCUS_ZOOM - 1);
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readOnly, routeInfo.isRoadRoute]);
 
-  const fetchRouteAndNotify = useCallback(async (lat, lng, nextLocation, nextFormatted) => {
+  const fetchRouteAndNotify = useCallback(async (lat, lng, nextLocation, nextFormatted, request = locationRequestRef.current) => {
     const res = await api("/geo/route", {
       method: "POST",
       body: { lat, lng },
     });
+
+    if (request !== locationRequestRef.current) return null;
 
     if (res.ok && res.data?.ok) {
       const info = {
@@ -169,11 +221,19 @@ export default function FarmLocationPicker({
       }
       return info;
     }
+    const coordinates = { lat, lng };
+    drawRouteOnMap(null, coordinates, depot);
+    setRouteInfo({ distanceKm: null, durationMinutes: null, isRoadRoute: false, source: "" });
+    if (!readOnly) emitChange({
+      location: nextLocation, formattedAddress: nextFormatted || nextLocation,
+      coordinates, distanceKm: null, durationMinutes: null,
+    });
     return null;
   }, [depot, drawRouteOnMap, emitChange, readOnly]);
 
   const handleCoordinatePicked = useCallback(async (lat, lng, shouldReverse = true) => {
     if (readOnly) return;
+    const request = ++locationRequestRef.current;
     setBusy(true);
     setStatusMsg("Resolving farm address & driving route...");
     const cleanLat = Number(Number(lat).toFixed(6));
@@ -184,11 +244,12 @@ export default function FarmLocationPicker({
 
     if (shouldReverse) {
       const rev = await api(`/geo/reverse?lat=${cleanLat}&lng=${cleanLng}`);
+      if (request !== locationRequestRef.current) return;
       if (rev.ok && rev.data?.result?.formattedAddress) {
         formatted = rev.data.result.formattedAddress;
         const shortParts = [
           rev.data.result.barangay,
-          rev.data.result.municipality || "Kalilangan",
+          rev.data.result.municipality,
           rev.data.result.province || "Bukidnon",
         ].filter(Boolean);
         label = shortParts.length >= 2 ? shortParts.join(", ") : formatted;
@@ -196,7 +257,8 @@ export default function FarmLocationPicker({
       }
     }
 
-    await fetchRouteAndNotify(cleanLat, cleanLng, label, formatted);
+    await fetchRouteAndNotify(cleanLat, cleanLng, label, formatted, request);
+    if (request !== locationRequestRef.current) return;
     setBusy(false);
     setStatusMsg("");
   }, [currentLocation, currentFormatted, fetchRouteAndNotify, readOnly]);
@@ -206,7 +268,14 @@ export default function FarmLocationPicker({
     let active = true;
     api("/geo/depot").then((res) => {
       if (active && res.ok && res.data?.depot) {
-        setDepot(res.data.depot);
+        const d = res.data.depot;
+        setDepot(d);
+        if (depotMarkerRef.current && isValidCoord(d)) {
+          depotMarkerRef.current.setLatLng([d.lat, d.lng]);
+          depotMarkerRef.current.bindPopup(
+            `<b>${d.name || "KIMPC Depot"}</b><br/><span style="font-size:11px;color:#64748b;">${d.address || "Poblacion, Kalilangan"}</span>`
+          );
+        }
       }
     });
 
@@ -231,13 +300,50 @@ export default function FarmLocationPicker({
     return () => { active = false; };
   }, [municipalityCode, readOnly]);
 
+  // Handle map type layer switching
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !streetLayerRef.current || !satelliteLayerRef.current) return;
+    try {
+      localStorage.setItem("kimpc_map_type", mapType);
+    } catch {}
+
+    if (mapType === "satellite") {
+      if (map.hasLayer(streetLayerRef.current)) {
+        map.removeLayer(streetLayerRef.current);
+      }
+      if (!map.hasLayer(satelliteLayerRef.current)) {
+        satelliteLayerRef.current.addTo(map);
+      }
+      if (satelliteLabelsLayerRef.current && !map.hasLayer(satelliteLabelsLayerRef.current)) {
+        satelliteLabelsLayerRef.current.addTo(map);
+      }
+    } else {
+      if (map.hasLayer(satelliteLayerRef.current)) {
+        map.removeLayer(satelliteLayerRef.current);
+      }
+      if (satelliteLabelsLayerRef.current && map.hasLayer(satelliteLabelsLayerRef.current)) {
+        map.removeLayer(satelliteLabelsLayerRef.current);
+      }
+      if (!map.hasLayer(streetLayerRef.current)) {
+        streetLayerRef.current.addTo(map);
+      }
+    }
+
+    if (routeLayerRef.current) {
+      routeLayerRef.current.setStyle({
+        color: mapType === "satellite" ? "#38bdf8" : "#2563eb",
+      });
+    }
+  }, [mapType]);
+
   // Initialize Leaflet map once
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
 
     const initialCenter = currentCoords
       ? [currentCoords.lat, currentCoords.lng]
-      : [DEFAULT_DEPOT.lat, DEFAULT_DEPOT.lng];
+      : [depot.lat, depot.lng];
 
     const map = L.map(mapContainerRef.current, {
       center: initialCenter,
@@ -245,16 +351,36 @@ export default function FarmLocationPicker({
       scrollWheelZoom: true,
     });
 
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: "&copy; OpenStreetMap contributors",
+    const streetLayer = L.tileLayer(STREET_TILE_URL, {
+      attribution: STREET_ATTRIBUTION,
       maxZoom: 19,
-    }).addTo(map);
+    });
+    streetLayerRef.current = streetLayer;
 
-    const depotMarker = L.marker([DEFAULT_DEPOT.lat, DEFAULT_DEPOT.lng], {
-      icon: createPinIcon("#1d4ed8", "KIMPC Depot"),
+    const satLayer = L.tileLayer(SATELLITE_TILE_URL, {
+      attribution: SATELLITE_ATTRIBUTION,
+      maxZoom: 19,
+    });
+    satelliteLayerRef.current = satLayer;
+
+    const satLabelsLayer = L.tileLayer(SATELLITE_LABELS_URL, {
+      maxZoom: 19,
+    });
+    satelliteLabelsLayerRef.current = satLabelsLayer;
+
+    if (mapType === "satellite") {
+      satLayer.addTo(map);
+      satLabelsLayer.addTo(map);
+    } else {
+      streetLayer.addTo(map);
+    }
+
+    const depotMarker = L.marker([depot.lat, depot.lng], {
+      icon: createPinIcon("#1d4ed8"),
       draggable: false,
     }).addTo(map);
-    depotMarker.bindPopup(DEFAULT_DEPOT.name);
+    depotMarker.bindTooltip("KIMPC Depot", { direction: "top", offset: [0, -2] });
+    depotMarker.bindPopup(`<b>${depot.name || "KIMPC Depot"}</b><br/><span style="font-size:11px;color:#64748b;">${depot.address || "Poblacion, Kalilangan"}</span>`);
     depotMarkerRef.current = depotMarker;
 
     if (!readOnly) {
@@ -268,10 +394,23 @@ export default function FarmLocationPicker({
       map.invalidateSize();
     }, 180);
 
+    // Keep Leaflet in sync when the container is resized (tab switches, modals, responsive layout).
+    let resizeObserver = null;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => {
+        if (mapRef.current) mapRef.current.invalidateSize();
+      });
+      resizeObserver.observe(mapContainerRef.current);
+    }
+
     return () => {
       clearTimeout(resizeTimer);
+      if (resizeObserver) resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
+      streetLayerRef.current = null;
+      satelliteLayerRef.current = null;
+      satelliteLabelsLayerRef.current = null;
       farmMarkerRef.current = null;
       routeLayerRef.current = null;
     };
@@ -294,10 +433,12 @@ export default function FarmLocationPicker({
       setStatusMsg("Enter a barangay, purok, or street in Bukidnon to search.");
       return;
     }
+    const request = ++locationRequestRef.current;
     setBusy(true);
     setCandidates([]);
     setStatusMsg("Searching OpenStreetMap...");
     const res = await api(`/geo/geocode?q=${encodeURIComponent(q)}`);
+    if (request !== locationRequestRef.current) return;
     setBusy(false);
 
     if (!res.ok || !Array.isArray(res.data?.results) || res.data.results.length === 0) {
@@ -305,23 +446,67 @@ export default function FarmLocationPicker({
       return;
     }
 
-    const list = res.data.results;
+    const list = selectedBarangay
+      ? res.data.results.filter((result) => matchesSelection(result, municipalityName(municipalityCode), selectedBarangay))
+      : res.data.results;
+    if (list.length === 0) {
+      setStatusMsg("No match in the selected barangay. Click the exact farm location to place a pin.");
+      return;
+    }
     setCandidates(list);
     setStatusMsg("");
     // Auto-select top match
     const top = list[0];
-    await fetchRouteAndNotify(top.lat, top.lng, q, top.formattedAddress);
+    await fetchRouteAndNotify(top.lat, top.lng, q, top.formattedAddress, request);
   };
 
-  const handleBarangaySelect = async (brgyName) => {
-    setSelectedBarangay(brgyName);
-    if (!brgyName) return;
-    const muniObj = municipalities.find((m) => m.code === municipalityCode);
-    const muniName = muniObj?.name || "Kalilangan";
-    const composed = `Barangay ${brgyName}, ${muniName}, Bukidnon`;
-    setSearchText(composed);
-    emitChange({ location: composed, formattedAddress: composed });
-    await handleSearchAddress(composed);
+  const municipalityName = (code) =>
+    code === "101307000" ? "Kalilangan" : municipalities.find((item) => item.code === code)?.name;
+
+  const clearSelectionPin = (location) => {
+    setCandidates([]);
+    setSearchText(location);
+    drawRouteOnMap(null, null, depot);
+    setRouteInfo({ distanceKm: null, durationMinutes: null, isRoadRoute: false, source: "" });
+    lastLoadedCoordKeyRef.current = "";
+    emitChange({ location, formattedAddress: location, coordinates: null, distanceKm: null, durationMinutes: null });
+  };
+
+  const focusMunicipality = async (code) => {
+    const name = municipalityName(code);
+    const request = ++locationRequestRef.current;
+    clearSelectionPin("");
+    setBusy(false);
+    setStatusMsg("");
+    if (!name) return;
+    const res = await api("/geo/geocode?q=" + encodeURIComponent(name + ", Bukidnon"));
+    if (request !== locationRequestRef.current) return;
+    const match = res.data?.results?.find((result) => matchesSelection(result, name));
+    if (match && mapRef.current) {
+      mapRef.current.invalidateSize();
+      mapRef.current.setView([match.lat, match.lng], MUNICIPALITY_ZOOM);
+    }
+  };
+
+  const handleBarangaySelect = async (name) => {
+    const request = ++locationRequestRef.current;
+    setSelectedBarangay(name);
+    const municipality = municipalityName(municipalityCode);
+    const location = name && municipality ? [name, municipality, "Bukidnon"].join(", ") : "";
+    clearSelectionPin(location);
+    setBusy(Boolean(location));
+    setStatusMsg(location ? "Finding barangay on the map…" : "");
+    if (!location) return;
+
+    const res = await api("/geo/geocode?q=" + encodeURIComponent(location));
+    if (request !== locationRequestRef.current) return;
+    const match = res.data?.results?.find((result) => matchesSelection(result, municipality, name));
+    if (match) await fetchRouteAndNotify(match.lat, match.lng, location, match.formattedAddress, request);
+    if (request !== locationRequestRef.current) return;
+    setBusy(false);
+    setStatusMsg(match
+      ? "Barangay located. Move the pin to the exact farm site."
+      : "This barangay could not be confirmed on the map. Click the exact farm location to place a pin.");
   };
 
   const handleUseMyGps = () => {
@@ -344,7 +529,7 @@ export default function FarmLocationPicker({
   };
 
   return (
-    <div style={{ display: "grid", gap: "10px" }}>
+    <div style={{ display: "grid", gap: "10px", width: "100%", minWidth: 0 }}>
       {!readOnly && (
         <>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
@@ -353,8 +538,11 @@ export default function FarmLocationPicker({
               <select
                 value={municipalityCode}
                 onChange={(e) => {
-                  setMunicipalityCode(e.target.value);
+                  const code = e.target.value;
+                  setMunicipalityCode(code);
                   setSelectedBarangay("");
+                  setBarangays([]);
+                  focusMunicipality(code);
                 }}
                 style={{ padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "0.85rem", background: "#fff" }}
               >
@@ -466,16 +654,118 @@ export default function FarmLocationPicker({
       )}
 
       <div
-        ref={mapContainerRef}
         style={{
+          position: "relative",
           width: "100%",
-          height: typeof height === "number" ? `${height}px` : height,
           borderRadius: "10px",
-          border: "1px solid #cbd5e1",
           overflow: "hidden",
-          zIndex: 1,
+          border: "1px solid #cbd5e1",
+          background: "#f1f5f9",
         }}
-      />
+      >
+        <div
+          ref={mapContainerRef}
+          style={{
+            width: "100%",
+            height: typeof height === "number" ? `${height}px` : height,
+            zIndex: 1,
+          }}
+        />
+
+        {/* Floating Normal / Satellite Map Switcher */}
+        <div
+          style={{
+            position: "absolute",
+            top: "10px",
+            right: "10px",
+            zIndex: 1000,
+            display: "inline-flex",
+            alignItems: "center",
+            background: "rgba(255, 255, 255, 0.96)",
+            backdropFilter: "blur(6px)",
+            padding: "3px",
+            borderRadius: "8px",
+            boxShadow: "0 2px 8px rgba(0,0,0,0.22)",
+            border: "1px solid rgba(203, 213, 225, 0.9)",
+            gap: "2px",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setMapType("normal")}
+            title="Switch to standard street road map"
+            style={{
+              padding: "5px 10px",
+              fontSize: "0.74rem",
+              fontWeight: 700,
+              borderRadius: "6px",
+              border: "none",
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+              background: mapType === "normal" ? "#0f172a" : "transparent",
+              color: mapType === "normal" ? "#ffffff" : "#475569",
+              transition: "all 0.15s ease",
+            }}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+              <line x1="8" y1="2" x2="8" y2="18"></line>
+              <line x1="16" y1="6" x2="16" y2="22"></line>
+            </svg>
+            <span>Normal</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMapType("satellite")}
+            title="Switch to high-resolution satellite imagery with road overlays"
+            style={{
+              padding: "5px 10px",
+              fontSize: "0.74rem",
+              fontWeight: 700,
+              borderRadius: "6px",
+              border: "none",
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+              background: mapType === "satellite" ? "#15803d" : "transparent",
+              color: mapType === "satellite" ? "#ffffff" : "#475569",
+              transition: "all 0.15s ease",
+            }}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="2" y1="12" x2="22" y2="12"></line>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+            </svg>
+            <span>Satellite</span>
+          </button>
+        </div>
+
+        {/* Small badge for satellite mode */}
+        {mapType === "satellite" && (
+          <div
+            style={{
+              position: "absolute",
+              bottom: "6px",
+              left: "8px",
+              zIndex: 1000,
+              background: "rgba(15, 23, 42, 0.8)",
+              color: "#f8fafc",
+              fontSize: "0.68rem",
+              fontWeight: 700,
+              padding: "2px 8px",
+              borderRadius: "5px",
+              pointerEvents: "none",
+              letterSpacing: "0.2px",
+            }}
+          >
+            🛰️ High-Res Satellite + Road Overlays
+          </div>
+        )}
+      </div>
 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "0.8rem" }}>
         <div style={{ color: "#475569" }}>

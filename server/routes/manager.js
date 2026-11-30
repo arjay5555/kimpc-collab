@@ -5,6 +5,8 @@ const SupportMessage = require("../models/SupportMessage");
 const Notification = require("../models/Notification");
 const { clean, fail } = require("./routeHelpers");
 const { logAudit } = require("../services/auditLogger");
+const { withTransaction } = require("../utils/transaction");
+const { saveVersioned, rethrowConcurrency } = require("../utils/concurrency");
 const reportService = require("../services/reportService");
 
 const {
@@ -112,14 +114,16 @@ router.patch("/messages/:id/reply", async (req, res) => {
     msg.repliedBy = req.user?.fullName || req.user?.email || "Cooperative Manager";
     msg.repliedAt = new Date();
     msg.status = "replied";
-    await msg.save();
-
-    // Send in-app notification to the member
-    await Notification.create({
-      memberEmail: msg.memberEmail,
-      title: `Manager Reply: ${msg.subject}`,
-      message: reply,
-      type: "system",
+    // Reply + member notification commit together; a concurrent reply to the same message
+    // fails with 409 VERSION_CONFLICT instead of silently overwriting it.
+    await withTransaction(async () => {
+      await saveVersioned(msg);
+      await Notification.create([{
+        memberEmail: msg.memberEmail,
+        title: `Manager Reply: ${msg.subject}`,
+        message: reply,
+        type: "system",
+      }]);
     });
 
     // Log audit event
@@ -137,6 +141,7 @@ router.patch("/messages/:id/reply", async (req, res) => {
 
     res.json({ ok: true, message: "Reply sent to member successfully.", data: msg });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error replying to message:", err);
     res.status(500).json({ error: "Failed to send reply." });
   }
@@ -203,20 +208,24 @@ router.delete("/messages/:id", async (req, res) => {
 // ==========================================
 
 // Preview Report Data
-router.get("/reports/preview", async (req, res) => {
+router.route("/reports/preview").get(previewReport).post(previewReport);
+
+async function previewReport(req, res) {
   try {
-    const reportData = await reportService.getReportData(req.query);
+    const reportData = await reportService.getReportData(req.query, req.body?.browserExpenses);
     res.json({ ok: true, report: reportData });
   } catch (err) {
     console.error("Report preview error:", err);
     res.status(500).json({ ok: false, error: "Failed to generate report preview: " + err.message });
   }
-});
+}
 
 // Download Report PDF
-router.get("/reports/pdf", async (req, res) => {
+router.route("/reports/pdf").get(pdfReport).post(pdfReport);
+
+async function pdfReport(req, res) {
   try {
-    const reportData = await reportService.getReportData(req.query);
+    const reportData = await reportService.getReportData(req.query, req.body?.browserExpenses);
     const cleanTitle = (reportData.reportTitle || "Report").replace(/[^a-zA-Z0-9]/g, "-");
     const filename = `KIMPC-${cleanTitle}-${reportData.period.startDate}-to-${reportData.period.endDate}.pdf`;
 
@@ -248,8 +257,11 @@ router.get("/reports/pdf", async (req, res) => {
       req,
     });
 
+    const logo = await require("../services/publicPortalSettings").readUploadedLogo().catch(() => null);
     reportService.generateReportPDF(reportData, res, {
       loggedInManager,
+      paperSize: req.query.paperSize,
+      logo: logo?.buffer,
     });
   } catch (err) {
     console.error("Report PDF error:", err);
@@ -257,6 +269,6 @@ router.get("/reports/pdf", async (req, res) => {
       res.status(500).json({ ok: false, error: "Failed to generate report PDF: " + err.message });
     }
   }
-});
+}
 
 module.exports = router;

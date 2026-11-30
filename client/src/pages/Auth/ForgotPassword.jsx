@@ -1,10 +1,13 @@
 import React, { useState, useEffect } from "react";
-import { Link } from "react-router-dom";
+import AdminPasswordOption from "./AdminPasswordOption";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../../services/api";
 import "../../styles/login-coop.css";
 
 export default function ForgotPassword() {
+  const navigate = useNavigate();
   const [identifier, setIdentifier] = useState("");
+  const [requestAdminPassword, setRequestAdminPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedback] = useState({ message: "", isError: false, isSuccess: false });
 
@@ -21,7 +24,7 @@ export default function ForgotPassword() {
 
     if (!cleanId) {
       setFeedback({
-        message: "Please enter your Cooperative No. ID or registered email.",
+        message: "Enter your email, username, or cooperative ID.",
         isError: true,
         isSuccess: false,
       });
@@ -34,23 +37,28 @@ export default function ForgotPassword() {
     try {
       const res = await api("/auth/forgot-password", {
         method: "POST",
-        body: { identifier: cleanId },
+        body: { identifier: cleanId, requestAdminPassword },
       });
 
       setIsSubmitting(false);
 
       if (res.ok) {
         setFeedback({
-          message:
-            res.data?.message ||
-            "If an eligible account exists for this Cooperative No. ID or email, we’ve sent a password reset link to the registered email address.",
+          message: res.data?.message || "A password reset link will be sent to your registered email.",
           isError: false,
           isSuccess: true,
         });
         setIdentifier("");
+        setRequestAdminPassword(false);
+        // Only reached for a registered account; return to the login page after the confirmation.
+        setTimeout(() => navigate("/login"), 2500);
       } else {
         setFeedback({
-          message: res.data?.error || "Could not process request. Please try again.",
+          message:
+            res.data?.error ||
+            (res.status >= 500
+              ? "We couldn't process your request because of a server problem. Please try again in a few minutes."
+              : "We couldn't process your request. Please check what you entered and try again."),
           isError: true,
           isSuccess: false,
         });
@@ -71,7 +79,7 @@ export default function ForgotPassword() {
       <header className="coop-top-header">
         <div className="coop-header-left">
           <Link className="coop-brand-wrap" to="/">
-            <img src="/images/kimpc logo.png" alt="KIMPC Logo" className="coop-brand-logo" />
+            <img src="/api/public/system-logo" alt="KIMPC Logo" className="coop-brand-logo" />
             <div className="coop-brand-text">
               <span className="coop-brand-name">KIMPC</span>
               <span className="coop-brand-slash">/</span>
@@ -116,7 +124,7 @@ export default function ForgotPassword() {
                 Forgot Password?
               </h1>
               <p className="coop-auth-subtext" style={{ marginBottom: "22px" }}>
-                Enter your Cooperative No. ID or registered email address. We will send a secure password reset link to the email linked to your account.
+                Enter your email, username, or cooperative ID. We’ll send a reset link to the email on your account.
               </p>
 
               {feedback.isSuccess ? (
@@ -149,13 +157,13 @@ export default function ForgotPassword() {
                     </svg>
                   </div>
                   <h3 style={{ margin: "0 0 8px", fontSize: "1.05rem", color: "#166534", fontWeight: 700 }}>
-                    Check Your Inbox
+                    Request received
                   </h3>
                   <p style={{ margin: 0, fontSize: "0.85rem", color: "#334155", lineHeight: 1.5 }}>
                     {feedback.message}
                   </p>
                   <p style={{ margin: "14px 0 0", fontSize: "0.78rem", color: "#64748b" }}>
-                    The link will expire in 5 minutes. Be sure to check your spam or junk folder if you don't see it shortly.
+                    If you’re expecting an email, check your spam folder and double-check the details you entered.
                   </p>
                 </div>
               ) : (
@@ -166,14 +174,17 @@ export default function ForgotPassword() {
                       name="identifier"
                       type="text"
                       className="coop-pill-input"
-                      placeholder="Cooperative No. ID or Email"
+                      placeholder="Email, username, or cooperative ID"
                       value={identifier}
                       onChange={(e) => setIdentifier(e.target.value)}
                       required
                       autoFocus
-                      aria-label="Cooperative No. ID or Email"
+                      aria-label="Email, username, or cooperative ID"
                     />
                   </div>
+
+                  <AdminPasswordOption checked={requestAdminPassword} disabled={isSubmitting}
+                    onChange={setRequestAdminPassword} />
 
                   <button
                     className="btn-coop-harvest"

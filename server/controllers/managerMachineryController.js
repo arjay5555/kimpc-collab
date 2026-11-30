@@ -1,9 +1,11 @@
 const mongoose = require("mongoose");
+const { withTransaction } = require("../utils/transaction");
 const Application = require("../models/Application");
 const MachineryMaintenance = require("../models/MachineryMaintenance");
 const MachineryUnit = require("../models/MachineryUnit");
 const MachineryUsage = require("../models/MachineryUsage");
 const { logAudit } = require("../services/auditLogger");
+const { assertVersion, saveVersioned } = require("../utils/concurrency");
 
 const MAINTENANCE_TYPES = [
   "Routine Servicing",
@@ -38,11 +40,25 @@ async function createMachinery(req, res) {
   const unitId = clean(body.unitId);
   const name = clean(body.name);
   if (!unitId || !name) return res.status(400).json({ error: "unitId and name are required." });
+  for (const field of ["ratePerDay", "ratePerHour"]) {
+    if (body[field] === undefined) continue;
+    const rate = Number(body[field]);
+    if (body[field] === null || body[field] === "" || !Number.isFinite(rate) || rate <= 0) {
+      return res.status(400).json({ error: `${field} must be a number greater than zero.` });
+    }
+  }
 
   const unit = new MachineryUnit({
     unitId,
     name,
     category: clean(body.category) || "Tractor",
+    brand: clean(body.brand),
+    model: clean(body.model),
+    horsepower:
+      body.horsepower === undefined || body.horsepower === null || body.horsepower === ""
+        ? null
+        : Number(body.horsepower),
+    capacity: clean(body.capacity),
     imageUrl: clean(body.imageUrl),
     assignedDriver: clean(body.assignedDriver) || "Unassigned",
     driverPhone: clean(body.driverPhone),
@@ -82,6 +98,7 @@ async function createMachinery(req, res) {
 async function updateMachineryPricing(req, res) {
   const unit = await findMachinery(req.params.id);
   if (!unit || unit.isArchived) return res.status(404).json({ error: "Active machinery unit not found." });
+  assertVersion(unit, req.body?.version);
 
   const fields = ["ratePerDay", "ratePerHour", "depositRequired", "lateFeePerDay"];
   const providedFields = fields.filter((field) => req.body?.[field] !== undefined);
@@ -93,10 +110,14 @@ async function updateMachineryPricing(req, res) {
   for (const field of providedFields) {
     const parsed = parseNonNegativeNumber(req.body[field], field);
     if (parsed.error) return res.status(400).json({ error: parsed.error });
+    // Rental rates must be strictly positive; deposit / late fee may legitimately be zero.
+    if ((field === "ratePerDay" || field === "ratePerHour") && !(parsed.value > 0)) {
+      return res.status(400).json({ error: `${field} must be greater than zero.` });
+    }
     previous[field] = unit[field];
     unit[field] = parsed.value;
   }
-  await unit.save();
+  await saveVersioned(unit);
 
   await logAudit({
     action: "MACHINERY_PRICING_UPDATED",
@@ -116,6 +137,7 @@ async function updateMachineryPricing(req, res) {
 async function archiveMachinery(req, res) {
   const unit = await findMachinery(req.params.id);
   if (!unit || unit.isArchived) return res.status(404).json({ error: "Active machinery unit not found." });
+  assertVersion(unit, req.body?.version);
 
   const today = new Date().toISOString().slice(0, 10);
   const activeBooking = await Application.findOne({
@@ -145,7 +167,7 @@ async function archiveMachinery(req, res) {
   unit.isArchived = true;
   unit.archivedAt = new Date();
   unit.status = "Dispose";
-  await unit.save();
+  await saveVersioned(unit);
   await logAudit({
     action: "MACHINERY_UNIT_ARCHIVED",
     actorEmail: req.user.email,
@@ -299,20 +321,24 @@ async function createUsageLog(req, res) {
     applicationId = application._id;
   }
 
-  const usage = await MachineryUsage.create({
-    unitId: unit.unitId,
-    equipmentName: unit.name,
-    applicationId,
-    operator,
-    startAt,
-    endAt,
-    runtimeHours: runtime.value,
-    idleHours: idle.value,
-    notes: clean(req.body?.notes),
-    loggedBy: req.user.email
+  // Usage record + operating hours must land together; saveVersioned rejects a concurrent hours update.
+  let usage;
+  await withTransaction(async (session) => {
+    [usage] = await MachineryUsage.create([{
+      unitId: unit.unitId,
+      equipmentName: unit.name,
+      applicationId,
+      operator,
+      startAt,
+      endAt,
+      runtimeHours: runtime.value,
+      idleHours: idle.value,
+      notes: clean(req.body?.notes),
+      loggedBy: req.user.email
+    }], { session });
+    unit.operatingHours += runtime.value;
+    await saveVersioned(unit, { session });
   });
-  unit.operatingHours += runtime.value;
-  await unit.save();
   await logAudit({
     action: "MACHINERY_USAGE_LOGGED",
     actorEmail: req.user.email,

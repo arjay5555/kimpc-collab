@@ -1,7 +1,10 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import ManagerHistoryButton from "../../components/ManagerHistoryButton";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import AdminTablePagination from "../../components/AdminTablePagination";
+import { ADMIN_PAGE_SIZE } from "../../utils/adminTablePagination";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
-import { api, getCachedApiData } from "../../services/api";
+import { api, getCachedApiData, onReloadLatest } from "../../services/api";
 import ManagerSidebar from "../../components/ManagerSidebar";
 import ManagerSearchBar from "../../components/ManagerSearchBar";
 import ManagerTopbar from "../../components/ManagerTopbar";
@@ -135,6 +138,8 @@ const DEFAULT_DRIVERS = [
 export default function Units() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedUnitId = searchParams.get("unit");
 
   // Data states
   const [units, setUnits] = useState(() => {
@@ -184,16 +189,18 @@ export default function Units() {
   const [sortBy, setSortBy] = useState("newest");
 
   // Pagination
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(() => {
+  const [requestedPage, setCurrentPage] = useState(1);
+  const adminPagination = user?.role === "admin";
+  const [preferredPageSize, setPageSize] = useState(() => {
     const saved = localStorage.getItem("kimpc_manager_pageSize");
     return saved ? Number(saved) : 8;
   });
+  const pageSize = adminPagination ? ADMIN_PAGE_SIZE : preferredPageSize;
 
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingUnit, setEditingUnit] = useState(null);
-  const [activeFormTab, setActiveFormTab] = useState("basic"); // basic | specs | service
+  const [activeFormTab, setActiveFormTab] = useState("basic");
   const [unitForm, setUnitForm] = useState(EMPTY_UNIT_FORM);
   const [formErrors, setFormErrors] = useState({});
   const [savingUnit, setSavingUnit] = useState(false);
@@ -292,6 +299,23 @@ export default function Units() {
     fetchDrivers();
   }, []);
 
+  // "Reload latest" after a 409: refresh the list and adopt the server version in any open modal (inputs are kept).
+  useEffect(
+    () =>
+      onReloadLatest(({ current }) => {
+        fetchUnits();
+        const id = String(current?._id || current?.id || "");
+        if (!id) return;
+        const merge = (u) => (u && String(u._id || u.id) === id ? { ...u, ...current } : u);
+        setEditingUnit(merge);
+        setStatusModalUnit(merge);
+        setDriverModalUnit(merge);
+        setRetiringUnit(merge);
+        setViewingUnit(merge);
+      }),
+    []
+  );
+
   // Quick Change Driver modal handlers
   const openChangeDriverModal = (unit) => {
     setDriverModalUnit(unit);
@@ -310,6 +334,7 @@ export default function Units() {
         body: {
           assignedDriver: driverName,
           driverPhone: driverPhone,
+          version: driverModalUnit.version,
         },
       });
 
@@ -321,6 +346,7 @@ export default function Units() {
               : u
           )
         );
+        fetchUnits(); // picks up the new version
         if (viewingUnit && (viewingUnit._id === driverModalUnit._id || viewingUnit.unitId === driverModalUnit.unitId)) {
           setViewingUnit((prev) => ({ ...prev, assignedDriver: driverName, driverPhone: driverPhone }));
         }
@@ -343,6 +369,7 @@ export default function Units() {
   };
 
   // Filtered and searched units
+  const [historyOpen, setHistoryOpen] = useState(false);
   const filteredUnits = useMemo(() => {
     let result = units.filter((u) => {
       const q = searchQuery.trim().toLowerCase();
@@ -365,7 +392,7 @@ export default function Units() {
       const matchesCondition =
         filterCondition === "All" || cond.toLowerCase() === filterCondition.toLowerCase();
 
-      return matchesSearch && matchesType && matchesCondition;
+      return matchesSearch && (historyOpen ? cond === "Retired" : matchesType && matchesCondition);
     });
 
     result.sort((a, b) => {
@@ -379,7 +406,7 @@ export default function Units() {
     });
 
     return result;
-  }, [units, searchQuery, filterType, filterCondition, sortBy]);
+  }, [units, searchQuery, filterType, filterCondition, sortBy, historyOpen]);
 
   // Existing machinery types (defaults + any custom types saved in inventory)
   const availableMachineryTypes = useMemo(() => {
@@ -408,6 +435,7 @@ export default function Units() {
   }, [availableMachineryTypes, unitForm.category, customTypeMode]);
 
   // Paginated units
+  const currentPage = adminPagination ? Math.min(requestedPage, Math.max(1, Math.ceil(filteredUnits.length / pageSize))) : requestedPage;
   const totalPages = Math.max(1, Math.ceil(filteredUnits.length / pageSize));
   const paginatedUnits = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
@@ -608,13 +636,13 @@ export default function Units() {
   };
 
   // Open View Details Modal
-  const openViewDetails = async (u) => {
+  const openViewDetails = useCallback(async (u) => {
     setViewingUnit(u);
     setActiveViewPhotoIndex(0);
     setDetailsLoading(true);
     setUnitDetailsData(null);
     try {
-      const res = await api(`/machinery-units/${u._id || u.id || u.unitId}`);
+      const res = await api(`/machinery-units/${encodeURIComponent(u._id || u.id || u.unitId)}`);
       if (res.ok && res.data) {
         setUnitDetailsData(res.data);
       } else {
@@ -625,7 +653,17 @@ export default function Units() {
     } finally {
       setDetailsLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!requestedUnitId) return;
+    const unit = units.find((item) => [item._id, item.id, item.unitId].some((id) => String(id) === requestedUnitId));
+    if (!unit) return;
+    const remainingParams = new URLSearchParams(searchParams);
+    remainingParams.delete("unit");
+    setSearchParams(remainingParams, { replace: true });
+    openViewDetails(unit);
+  }, [requestedUnitId, units, searchParams, setSearchParams, openViewDetails]);
 
   // Open Retire Confirmation Modal
   const openRetireModal = async (u) => {
@@ -659,6 +697,7 @@ export default function Units() {
     try {
       const res = await api(`/machinery-units/${retiringUnit._id || retiringUnit.id || retiringUnit.unitId}/retire`, {
         method: "PATCH",
+        body: { version: retiringUnit.version },
       });
 
       if (res.ok) {
@@ -700,6 +739,7 @@ export default function Units() {
         body: {
           operatingCondition: selectedStatus,
           conditionNotes: statusNotes,
+          version: statusModalUnit.version,
         },
       });
 
@@ -1002,11 +1042,14 @@ export default function Units() {
     if (!unitForm.name.trim()) errs.name = "Required";
     if (!unitForm.pricingUnit) errs.pricingUnit = "Required";
 
-    const rate = Number(unitForm.memberRate);
-    if (unitForm.memberRate === "" || isNaN(rate) || rate < 0) errs.memberRate = "Required";
+    const rawRate = String(unitForm.memberRate ?? "").trim();
+    const rate = Number(rawRate);
+    if (rawRate === "") errs.memberRate = "Required";
+    else if (!Number.isFinite(rate) || rate <= 0) errs.memberRate = "Price must be greater than 0";
 
-    if (unitForm.nonmemberRate !== "" && (isNaN(Number(unitForm.nonmemberRate)) || Number(unitForm.nonmemberRate) < 0)) {
-      errs.nonmemberRate = "Invalid rate";
+    const rawNonmember = String(unitForm.nonmemberRate ?? "").trim();
+    if (rawNonmember !== "" && (!Number.isFinite(Number(rawNonmember)) || Number(rawNonmember) <= 0)) {
+      errs.nonmemberRate = "Price must be greater than 0";
     }
 
     if (
@@ -1046,11 +1089,9 @@ export default function Units() {
 
     setFormErrors(errs);
     if (Object.keys(errs).length > 0) {
-      if (
-        errs.unitId ||
-        errs.unitPrefix ||
-        errs.name ||
-        errs.category ||
+      if (errs.unitId || errs.unitPrefix || errs.name || errs.category) {
+        setActiveFormTab("basic");
+      } else if (
         errs.pricingUnit ||
         errs.memberRate ||
         errs.nonmemberRate ||
@@ -1058,7 +1099,7 @@ export default function Units() {
         errs.additionalOperatorFee ||
         errs.additionalTransportFee
       ) {
-        setActiveFormTab("basic");
+        setActiveFormTab("rate");
       } else if (errs.horsepower || errs.currentMeterReading) {
         setActiveFormTab("specs");
       } else if (errs.acquisitionCost) {
@@ -1117,7 +1158,7 @@ export default function Units() {
       if (editingUnit) {
         const res = await api(`/machinery-units/${editingUnit._id || editingUnit.id || editingUnit.unitId}`, {
           method: "PUT",
-          body: payload,
+          body: { ...payload, version: editingUnit.version },
         });
 
         if (res.ok) {
@@ -1304,7 +1345,7 @@ export default function Units() {
           </div>
 
           <div className="wz-units-right-actions">
-            {/* Add Unit Button */}
+            <ManagerHistoryButton subject="Units" active={historyOpen} onClick={() => { setHistoryOpen(!historyOpen); setCurrentPage(1);  }} />
             <button
               className="wz-btn-add-unit"
               onClick={openAddModal}
@@ -1323,7 +1364,7 @@ export default function Units() {
               borderRadius: "16px",
               padding: "60px 24px",
               textAlign: "center",
-              color: "#64748b",
+              color: "var(--wz-text-muted, #64748b)",
             }}
           >
             Loading machinery fleet units...
@@ -1336,11 +1377,11 @@ export default function Units() {
               borderRadius: "16px",
               padding: "60px 24px",
               textAlign: "center",
-              color: "#64748b",
+              color: "var(--wz-text-muted, #64748b)",
             }}
           >
             <div style={{ fontSize: "1.8rem", marginBottom: "8px" }}>🚜</div>
-            <h3 style={{ margin: "0 0 6px 0", color: "#0f172a", fontSize: "1.1rem" }}>No machinery units found</h3>
+            <h3 style={{ margin: "0 0 6px 0", color: "var(--wz-text-main, #0f172a)", fontSize: "1.1rem" }}>No machinery units found</h3>
             <p style={{ margin: 0, fontSize: "0.85rem" }}>
               No units matched your filter or search query. Try clearing your search or adding a new unit.
             </p>
@@ -1384,9 +1425,9 @@ export default function Units() {
                               style={{ width: "36px", height: "36px", borderRadius: "6px", objectFit: "cover" }}
                             />
                             <div>
-                              <div style={{ fontWeight: "700", color: "#0f172a" }}>{u.name}</div>
+                              <div style={{ fontWeight: "700", color: "var(--wz-text-main, #0f172a)" }}>{u.name}</div>
                               {u.serialNumber && (
-                                <div style={{ fontSize: "0.72rem", color: "#94a3b8" }}>S/N: {u.serialNumber}</div>
+                                <div style={{ fontSize: "0.72rem", color: "var(--wz-text-muted, #94a3b8)" }}>S/N: {u.serialNumber}</div>
                               )}
                             </div>
                           </div>
@@ -1394,22 +1435,22 @@ export default function Units() {
 
                         {/* 3. Type (Category) */}
                         <td>
-                          <span style={{ fontSize: "0.82rem", fontWeight: "600", color: "#334155" }}>
+                          <span style={{ fontSize: "0.82rem", fontWeight: "600", color: "var(--wz-text-main, #334155)" }}>
                             {u.category}
                           </span>
                         </td>
 
                         {/* 4. Rental Rate */}
                         <td>
-                          <div style={{ fontWeight: "700", color: "#0f172a" }}>
+                          <div style={{ fontWeight: "700", color: "var(--wz-text-main, #0f172a)" }}>
                             ₱{Number(u.memberRate !== undefined ? u.memberRate : u.ratePerDay).toLocaleString()}
-                            <span style={{ fontSize: "0.75rem", fontWeight: "500", color: "#64748b" }}>
+                            <span style={{ fontSize: "0.75rem", fontWeight: "500", color: "var(--wz-text-muted, #64748b)" }}>
                               {" "}
                               {u.pricingUnit === "Per Hectare" ? "/hec" : u.pricingUnit === "Per Hour" ? "/hr" : "/day"}
                             </span>
                           </div>
                           {u.nonmemberRate > 0 && (
-                            <div style={{ fontSize: "0.7rem", color: "#94a3b8" }}>
+                            <div style={{ fontSize: "0.7rem", color: "var(--wz-text-muted, #94a3b8)" }}>
                               Non-member: ₱{Number(u.nonmemberRate).toLocaleString()}
                             </div>
                           )}
@@ -1419,17 +1460,17 @@ export default function Units() {
                         <td>
                           {u.assignedDriver && u.assignedDriver !== "Unassigned" ? (
                             <div>
-                              <div style={{ fontWeight: "700", color: "#0f172a", fontSize: "0.86rem" }}>
+                              <div style={{ fontWeight: "700", color: "var(--wz-text-main, #0f172a)", fontSize: "0.86rem" }}>
                                 {u.assignedDriver}
                               </div>
                               {u.driverPhone && (
-                                <div style={{ fontSize: "0.72rem", color: "#64748b" }}>
+                                <div style={{ fontSize: "0.72rem", color: "var(--wz-text-muted, #64748b)" }}>
                                   {u.driverPhone}
                                 </div>
                               )}
                             </div>
                           ) : (
-                            <span style={{ color: "#94a3b8", fontStyle: "italic", fontSize: "0.82rem" }}>
+                            <span style={{ color: "var(--wz-text-muted, #94a3b8)", fontStyle: "italic", fontSize: "0.82rem" }}>
                               Unassigned
                             </span>
                           )}
@@ -1492,63 +1533,67 @@ export default function Units() {
         )}
 
         {/* ================= Bottom Pagination Footer ================= */}
-        <div className="wz-table-footer" style={{ marginTop: "24px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "#64748b" }}>
-            <span>Results per page:</span>
-            <select
-              className="wz-dropdown-select"
-              value={pageSize}
-              onChange={(e) => {
-                const val = Number(e.target.value);
-                setPageSize(val);
-                setCurrentPage(1);
-                localStorage.setItem("kimpc_manager_pageSize", String(val));
-              }}
-            >
-              <option value="8">8</option>
-              <option value="16">16</option>
-              <option value="24">24</option>
-              <option value="50">50</option>
-            </select>
-            <span style={{ marginLeft: "12px" }}>
-              Showing {filteredUnits.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
-              {Math.min(currentPage * pageSize, filteredUnits.length)} of {filteredUnits.length} units
-            </span>
-          </div>
-
-          <div className="wz-pagination-btns">
-            <button
-              className="wz-page-btn"
-              disabled={currentPage <= 1}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              title="Previous Page"
-            >
-              &lt;
-            </button>
-
-            {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-              <button
-                key={p}
-                className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
-                onClick={() => setCurrentPage(p)}
+        {adminPagination ? (
+          <AdminTablePagination label="Machinery units" page={currentPage} total={filteredUnits.length} onPageChange={setCurrentPage} />
+        ) : (
+          <div className="wz-table-footer" style={{ marginTop: "24px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "var(--wz-text-muted, #64748b)" }}>
+              <span>Results per page:</span>
+              <select
+                className="wz-dropdown-select"
+                value={pageSize}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setPageSize(val);
+                  setCurrentPage(1);
+                  localStorage.setItem("kimpc_manager_pageSize", String(val));
+                }}
               >
-                {p}
-              </button>
-            ))}
+                <option value="8">8</option>
+                <option value="16">16</option>
+                <option value="24">24</option>
+                <option value="50">50</option>
+              </select>
+              <span style={{ marginLeft: "12px" }}>
+                Showing {filteredUnits.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
+                {Math.min(currentPage * pageSize, filteredUnits.length)} of {filteredUnits.length} units
+              </span>
+            </div>
 
-            <button
-              className="wz-page-btn"
-              disabled={currentPage >= totalPages}
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              title="Next Page"
-            >
-              &gt;
-            </button>
+            <div className="wz-pagination-btns">
+              <button
+                className="wz-page-btn"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                title="Previous Page"
+              >
+                &lt;
+              </button>
+
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+                <button
+                  key={p}
+                  className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
+                  onClick={() => setCurrentPage(p)}
+                >
+                  {p}
+                </button>
+              ))}
+
+              <button
+                className="wz-page-btn"
+                disabled={currentPage >= totalPages}
+onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                title="Next Page"
+              >
+                &gt;
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </main>
 
-      {/* ================= 1. Add / Edit Unit Modal (Minimalist 3-Tab Layout) ================= */}
+      {/* Add / Edit Unit Modal */}
       {showAddModal && (
         <div className="wz-booking-modal-overlay" onClick={() => !savingUnit && setShowAddModal(false)}>
           <div
@@ -1576,8 +1621,7 @@ export default function Units() {
               </button>
             </div>
 
-            {/* 3-Tab Switcher */}
-            <div className="wz-modal-tab-bar" role="tablist">
+            <div className="wz-modal-tab-bar wz-unit-form-tabs" role="tablist" aria-label="Unit form sections">
               <button
                 type="button"
                 role="tab"
@@ -1585,12 +1629,21 @@ export default function Units() {
                 className={`wz-modal-tab-btn ${activeFormTab === "basic" ? "active" : ""}`}
                 onClick={() => setActiveFormTab("basic")}
               >
-                <span>Unit &amp; Rate</span>
+                <span>Unit details</span>
                 {(formErrors.unitId ||
                   formErrors.unitPrefix ||
                   formErrors.name ||
-                  formErrors.category ||
-                  formErrors.pricingUnit ||
+                  formErrors.category) && <span className="wz-unit-tab-dot" />}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeFormTab === "rate"}
+                className={`wz-modal-tab-btn ${activeFormTab === "rate" ? "active" : ""}`}
+                onClick={() => setActiveFormTab("rate")}
+              >
+                <span>Rental rates</span>
+                {(formErrors.pricingUnit ||
                   formErrors.memberRate ||
                   formErrors.nonmemberRate ||
                   formErrors.minRentalQuantity ||
@@ -1932,8 +1985,12 @@ export default function Units() {
                       </div>
                     </div>
 
-                    {/* Pricing */}
-                    <div className="wz-unit-section-divider">
+                  </>
+                )}
+
+                {activeFormTab === "rate" && (
+                  <>
+                    <div>
                       <div className="wz-unit-grid-3">
                         <div className="wz-unit-field">
                           <label className="wz-unit-label">
@@ -1956,7 +2013,7 @@ export default function Units() {
                           </label>
                           <input
                             type="number"
-                            min="0"
+                            min="1"
                             step="1"
                             placeholder="2800"
                             value={unitForm.memberRate}
@@ -1970,7 +2027,7 @@ export default function Units() {
                           <label className="wz-unit-label">Non-Member (₱)</label>
                           <input
                             type="number"
-                            min="0"
+                            min="1"
                             step="1"
                             placeholder="Optional"
                             value={unitForm.nonmemberRate}
@@ -2500,7 +2557,7 @@ export default function Units() {
                     <h3 className="wz-unit-modal-title">{detailUnit.name}</h3>
                     <span className={`wz-cond-badge ${condClass}`}>{cond}</span>
                   </div>
-                  <div style={{ fontSize: "0.78rem", color: "#64748b", marginTop: "3px" }}>
+                  <div style={{ fontSize: "0.78rem", color: "var(--wz-text-muted, #64748b)", marginTop: "3px" }}>
                     {detailUnit.category}
                     {brandModel ? ` · ${brandModel}` : ""}
                   </div>
@@ -2650,7 +2707,7 @@ export default function Units() {
                       </div>
                     )}
                     {(detailUnit.operatingRestrictions || detailUnit.notes) && (
-                      <div style={{ marginTop: infoItems.length > 0 ? "10px" : 0, fontSize: "0.8rem", color: "#475569", display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <div style={{ marginTop: infoItems.length > 0 ? "10px" : 0, fontSize: "0.8rem", color: "var(--wz-text-muted, #475569)", display: "flex", flexDirection: "column", gap: "4px" }}>
                         {detailUnit.operatingRestrictions && (
                           <div><strong>Restrictions:</strong> {detailUnit.operatingRestrictions}</div>
                         )}
@@ -2673,7 +2730,7 @@ export default function Units() {
                         <div key={m._id} className="wz-view-log-row">
                           <div>
                             <strong>{m.maintenanceType}</strong>
-                            {m.reason ? <span style={{ color: "#64748b" }}> — {m.reason}</span> : null}
+                            {m.reason ? <span style={{ color: "var(--wz-text-muted, #64748b)" }}> — {m.reason}</span> : null}
                           </div>
                           <span style={{ color: "#0284c7", fontWeight: "600", whiteSpace: "nowrap" }}>
                             {m.startDate} to {m.endDate}
@@ -2737,7 +2794,7 @@ export default function Units() {
               </h3>
               <button
                 onClick={() => setRetiringUnit(null)}
-                style={{ background: "none", border: "none", fontSize: "1.4rem", cursor: "pointer", color: "#94a3b8" }}
+                style={{ background: "none", border: "none", fontSize: "1.4rem", cursor: "pointer", color: "var(--wz-text-muted, #94a3b8)" }}
               >
                 &times;
               </button>
@@ -2769,7 +2826,7 @@ export default function Units() {
               </div>
             ) : (
               <div>
-                <p style={{ margin: "0 0 14px 0", fontSize: "0.88rem", color: "#475569", lineHeight: "1.5" }}>
+                <p style={{ margin: "0 0 14px 0", fontSize: "0.88rem", color: "var(--wz-text-muted, #475569)", lineHeight: "1.5" }}>
                   Are you sure you want to retire <strong>{retiringUnit.unitId} ({retiringUnit.name})</strong>?
                   <br /><br />
                   Retiring marks the unit as decommissioned / out of service. All historical rental records and maintenance logs are safely preserved for co-op audits.
@@ -2802,17 +2859,17 @@ export default function Units() {
           <div className="wz-modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "540px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px" }}>
               <div>
-                <h3 style={{ margin: "0 0 4px 0", fontSize: "1.2rem", fontWeight: "800", color: "#0f172a" }}>
+                <h3 style={{ margin: "0 0 4px 0", fontSize: "1.2rem", fontWeight: "800", color: "var(--wz-text-main, #0f172a)" }}>
                   Change Operating Status
                 </h3>
-                <div style={{ fontSize: "0.82rem", color: "#64748b" }}>
+                <div style={{ fontSize: "0.82rem", color: "var(--wz-text-muted, #64748b)" }}>
                   Unit: <span className="wz-unit-code-badge">{statusModalUnit.unitId}</span> &bull; <strong>{statusModalUnit.name}</strong>
                 </div>
               </div>
               <button
                 disabled={statusSubmitting}
                 onClick={() => setStatusModalUnit(null)}
-                style={{ background: "none", border: "none", fontSize: "1.4rem", cursor: "pointer", color: "#94a3b8" }}
+                style={{ background: "none", border: "none", fontSize: "1.4rem", cursor: "pointer", color: "var(--wz-text-muted, #94a3b8)" }}
               >
                 &times;
               </button>
@@ -2825,7 +2882,7 @@ export default function Units() {
             )}
 
             {/* Current Status banner */}
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 12px", background: "#f8fafc", borderRadius: "8px", marginBottom: "12px", fontSize: "0.8rem", color: "#475569" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 12px", background: "#f8fafc", borderRadius: "8px", marginBottom: "12px", fontSize: "0.8rem", color: "var(--wz-text-muted, #475569)" }}>
               <span>Current Operating Condition:</span>
               <strong>{statusModalUnit.operatingCondition || (statusModalUnit.status === "Available" ? "Operational" : statusModalUnit.status === "Maintenance" ? "Under Maintenance" : "Retired")}</strong>
             </div>
@@ -2892,14 +2949,14 @@ export default function Units() {
 
             {/* Note alert if taking unit out of service */}
             {(selectedStatus === "Under Maintenance" || selectedStatus === "Retired") && (
-              <div style={{ padding: "8px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", fontSize: "0.78rem", color: "#475569", marginBottom: "14px", lineHeight: "1.4" }}>
+              <div style={{ padding: "8px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", fontSize: "0.78rem", color: "var(--wz-text-muted, #475569)", marginBottom: "14px", lineHeight: "1.4" }}>
                 <strong>System Rule:</strong> Active approved member bookings will be checked before taking this unit out of service.
               </div>
             )}
 
             {/* Optional Status Notes */}
             <div style={{ marginBottom: "16px" }}>
-              <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "#334155", marginBottom: "4px" }}>
+              <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "var(--wz-text-main, #334155)", marginBottom: "4px" }}>
                 Status / Workshop Notes (Optional)
               </label>
               <textarea
@@ -2958,17 +3015,17 @@ export default function Units() {
           <div className="wz-modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "560px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px" }}>
               <div>
-                <h3 style={{ margin: "0 0 4px 0", fontSize: "1.25rem", fontWeight: "800", color: "#0f172a" }}>
+                <h3 style={{ margin: "0 0 4px 0", fontSize: "1.25rem", fontWeight: "800", color: "var(--wz-text-main, #0f172a)" }}>
                   Assign Driver to Machinery
                 </h3>
-                <div style={{ fontSize: "0.82rem", color: "#64748b" }}>
+                <div style={{ fontSize: "0.82rem", color: "var(--wz-text-muted, #64748b)" }}>
                   Unit: <span className="wz-unit-code-badge">{driverModalUnit.unitId}</span> &bull; <strong>{driverModalUnit.name}</strong>
                 </div>
               </div>
               <button
                 disabled={driverSubmitting}
                 onClick={() => setDriverModalUnit(null)}
-                style={{ background: "none", border: "none", fontSize: "1.4rem", cursor: "pointer", color: "#94a3b8" }}
+                style={{ background: "none", border: "none", fontSize: "1.4rem", cursor: "pointer", color: "var(--wz-text-muted, #94a3b8)" }}
               >
                 &times;
               </button>
@@ -2981,16 +3038,16 @@ export default function Units() {
             )}
 
             {/* Current Assignment Callout */}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", marginBottom: "14px", fontSize: "0.84rem", color: "#475569" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", marginBottom: "14px", fontSize: "0.84rem", color: "var(--wz-text-muted, #475569)" }}>
               <div>
-                <span style={{ color: "#64748b", fontSize: "0.78rem", display: "block" }}>Currently Assigned Driver:</span>
-                <strong style={{ color: "#0f172a", fontSize: "0.95rem" }}>
+                <span style={{ color: "var(--wz-text-muted, #64748b)", fontSize: "0.78rem", display: "block" }}>Currently Assigned Driver:</span>
+                <strong style={{ color: "var(--wz-text-main, #0f172a)", fontSize: "0.95rem" }}>
                   {driverModalUnit.assignedDriver && driverModalUnit.assignedDriver !== "Unassigned"
                     ? driverModalUnit.assignedDriver
                     : "No Driver Assigned (Unassigned)"}
                 </strong>
                 {driverModalUnit.driverPhone && (
-                  <span style={{ fontSize: "0.75rem", color: "#64748b", marginLeft: "6px" }}>
+                  <span style={{ fontSize: "0.75rem", color: "var(--wz-text-muted, #64748b)", marginLeft: "6px" }}>
                     &bull; {driverModalUnit.driverPhone}
                   </span>
                 )}
@@ -3060,7 +3117,7 @@ export default function Units() {
                     height: "36px",
                     borderRadius: "50%",
                     background: "#e2e8f0",
-                    color: "#64748b",
+                    color: "var(--wz-text-muted, #64748b)",
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "center",
@@ -3070,8 +3127,8 @@ export default function Units() {
                     —
                   </div>
                   <div>
-                    <div style={{ fontWeight: "700", color: "#334155", fontSize: "0.88rem" }}>Unassigned</div>
-                    <div style={{ fontSize: "0.75rem", color: "#64748b" }}>Self-operated or no designated driver</div>
+                    <div style={{ fontWeight: "700", color: "var(--wz-text-main, #334155)", fontSize: "0.88rem" }}>Unassigned</div>
+                    <div style={{ fontSize: "0.75rem", color: "var(--wz-text-muted, #64748b)" }}>Self-operated or no designated driver</div>
                   </div>
                 </div>
                 {(!driverModalUnit.assignedDriver || driverModalUnit.assignedDriver === "Unassigned") && (
@@ -3143,7 +3200,7 @@ export default function Units() {
                         )}
                         <div>
                           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                            <span style={{ fontWeight: "700", color: "#0f172a", fontSize: "0.88rem" }}>{driver.name}</span>
+                            <span style={{ fontWeight: "700", color: "var(--wz-text-main, #0f172a)", fontSize: "0.88rem" }}>{driver.name}</span>
                             <span style={{
                               fontSize: "0.7rem",
                               fontWeight: "600",
@@ -3155,7 +3212,7 @@ export default function Units() {
                               {driver.status || "Active"}
                             </span>
                           </div>
-                          <div style={{ fontSize: "0.75rem", color: "#64748b" }}>
+                          <div style={{ fontSize: "0.75rem", color: "var(--wz-text-muted, #64748b)" }}>
                             {driver.phone || "No phone"} {driver.email ? `• ${driver.email}` : ""}
                           </div>
                         </div>
@@ -3169,7 +3226,7 @@ export default function Units() {
                             gap: "4px",
                             fontSize: "0.75rem",
                             fontWeight: "700",
-                            color: "#0f172a",
+                            color: "var(--wz-text-main, #0f172a)",
                             background: "#e2e8f0",
                             padding: "4px 9px",
                             borderRadius: "12px"
@@ -3203,7 +3260,7 @@ export default function Units() {
                 })}
 
               {drivers.length === 0 && (
-                <div style={{ padding: "20px", textAlign: "center", color: "#94a3b8", fontSize: "0.85rem" }}>
+                <div style={{ padding: "20px", textAlign: "center", color: "var(--wz-text-muted, #94a3b8)", fontSize: "0.85rem" }}>
                   {driversLoading ? "Loading drivers from registry..." : "No drivers registered yet."}
                 </div>
               )}

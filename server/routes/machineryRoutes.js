@@ -1,5 +1,6 @@
 const express = require("express");
 const mongoose = require("mongoose");
+const { withTransaction } = require("../utils/transaction");
 const path = require("path");
 const fs = require("fs");
 const jwt = require("jsonwebtoken");
@@ -17,8 +18,10 @@ const { syncMaintenanceToGoogleCalendar } = require("../services/googleCalendarS
 const cloudinaryService = require("../services/cloudinaryService");
 const { getMachineryUtilization } = require("../controllers/managerAnalyticsController");
 const { clean, fail, isSameMachineryMatch } = require("./routeHelpers");
+const { assertVersion, saveVersioned, rethrowConcurrency } = require("../utils/concurrency");
 
-const JWT_SECRET = process.env.JWT_SECRET || "minders-secret-jwt-key-cooperative-2026";
+const JWT_SECRET = require("../config/jwtSecret");
+const { verifyToken } = require("../config/jwt");
 
 /**
  * Optional authentication helper: identifies user role if Bearer token present.
@@ -30,7 +33,7 @@ async function optionalAuth(req, res, next) {
     try {
       const token = authorization.slice("Bearer ".length).trim();
       const payload = jwt.verify(token, JWT_SECRET);
-      if (payload.id || payload.email) {
+      if (!payload.passwordChangeOnly && (payload.id || payload.email)) {
         const account = await Account.findOne(
           payload.id ? { _id: payload.id } : { email: String(payload.email).trim().toLowerCase() }
         ).select("_id email fullName role");
@@ -408,6 +411,14 @@ async function seedDefaultMachineryUnits() {
 /**
  * Normalizes a unit document ensuring all new fields have clean fallbacks.
  */
+// Rental prices must be real, finite numbers strictly greater than zero (rejects "", null, "abc", 0, negatives).
+function isPositivePrice(value) {
+  if (value === null || value === undefined) return false;
+  if (typeof value === "string" && !value.trim()) return false;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0;
+}
+
 function normalizeUnit(unit) {
   const obj = unit.toObject ? unit.toObject() : { ...unit };
   if (obj.brand === "Generic" || obj.model === "Standard") {
@@ -605,6 +616,54 @@ function findPrefixConflictOwner(prefix, category, typePrefixes, allUnits) {
 }
 
 /**
+ * GET /api/public/fleet-summary
+ * Unauthenticated, aggregate-only fleet snapshot for the login page: counts per
+ * machinery type. Exposes no unit ids, serials, costs, notes or locations.
+ */
+router.get("/public/fleet-summary", async (req, res) => {
+  try {
+    const units = await MachineryUnit.find({ isArchived: { $ne: true } }).select("category operatingCondition status");
+    const byCategory = new Map();
+    let operational = 0;
+    let maintenance = 0;
+
+    units.forEach((u) => {
+      let cond = u.operatingCondition;
+      if (!cond || cond === "Operational") {
+        if (u.status === "Maintenance" || u.status === "Repair") cond = "Under Maintenance";
+        else if (["Dispose", "Unavailable", "Retired"].includes(u.status)) cond = "Retired";
+        else cond = "Operational";
+      }
+      if (cond === "Retired") return;
+
+      const key = clean(u.category) || "Other";
+      const row = byCategory.get(key) || { category: key, total: 0, operational: 0 };
+      row.total += 1;
+      if (cond === "Operational") {
+        row.operational += 1;
+        operational += 1;
+      } else {
+        maintenance += 1;
+      }
+      byCategory.set(key, row);
+    });
+
+    const categories = [...byCategory.values()].sort((a, b) => b.total - a.total);
+    res.json({
+      ok: true,
+      total: operational + maintenance,
+      operational,
+      underMaintenance: maintenance,
+      categories,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error("Error fetching public fleet summary:", err);
+    res.status(500).json({ ok: false, error: "Failed to load fleet summary." });
+  }
+});
+
+/**
  * GET /api/machinery-units
  * Returns machinery units with summary counts, search, filtering, and role-based data scrubbing.
  */
@@ -613,7 +672,6 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
     // Auto-seeding disabled so cooperative manager can manage authentic KIMPC machinery units cleanly.
 
     const {
-      search,
       type,
       category,
       condition,
@@ -621,12 +679,15 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
       page = 1,
       limit = 0, // 0 returns all
     } = req.query;
+    // M9: coerce arrays to first value; escape regex special chars; cap length.
+    const rawSearch = Array.isArray(req.query.search) ? req.query.search[0] : req.query.search;
+    const search = String(rawSearch || "").slice(0, 100);
 
     const filter = { isArchived: { $ne: true } };
 
     // Search by asset code (unitId), name, brand, model, or serial number
-    if (search && search.trim()) {
-      const q = search.trim();
+    if (search && String(search).trim()) {
+      const q = escapeRegExp(String(search).trim().slice(0, 100));
       filter.$or = [
         { unitId: { $regex: q, $options: "i" } },
         { name: { $regex: q, $options: "i" } },
@@ -713,6 +774,7 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
       units = units.map((u) => {
         delete u.acquisitionCost;
         delete u.notes;
+        delete u.driverPhone; // staff contact data; a member's own booking carries its driver's phone
         return u;
       });
     }
@@ -730,6 +792,7 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
       limit: limitNum,
     });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error fetching machinery units:", err);
     res.status(500).json({ ok: false, error: "Failed to fetch machinery units" });
   }
@@ -820,6 +883,7 @@ router.get("/machinery-units/:id", optionalAuth, async (req, res) => {
     if (!isManagerOrAdmin) {
       delete normalized.acquisitionCost;
       delete normalized.notes;
+      delete normalized.driverPhone;
     }
 
     // Attach maintenance records from MachineryMaintenance collection
@@ -845,6 +909,7 @@ router.get("/machinery-units/:id", optionalAuth, async (req, res) => {
       bookings
     });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error fetching machinery unit details:", err);
     res.status(500).json({ ok: false, error: "Error fetching unit details" });
   }
@@ -876,8 +941,8 @@ router.post("/machinery-units", authManager, async (req, res) => {
     if (!pricingUnit) {
       return fail(res, 400, "Pricing Unit (Per Hectare, Per Hour, Per Day) is required.");
     }
-    if (isNaN(memberRate) || memberRate < 0) {
-      return fail(res, 400, "Member Rental Rate is required and must be a non-negative number.");
+    if (!isPositivePrice(body.memberRate !== undefined ? body.memberRate : body.ratePerDay)) {
+      return fail(res, 400, "Member Rental Rate is required and must be a number greater than zero.");
     }
     if (!["Operational", "Under Maintenance", "Retired"].includes(operatingCondition)) {
       return fail(res, 400, "Operating condition must be Operational, Under Maintenance, or Retired.");
@@ -888,8 +953,8 @@ router.post("/machinery-units", authManager, async (req, res) => {
       body.nonmemberRate !== undefined && body.nonmemberRate !== "" && body.nonmemberRate !== null
         ? Number(body.nonmemberRate)
         : null;
-    if (nonmemberRate !== null && (isNaN(nonmemberRate) || nonmemberRate < 0)) {
-      return fail(res, 400, "Non-member rate cannot be negative.");
+    if (nonmemberRate !== null && !isPositivePrice(nonmemberRate)) {
+      return fail(res, 400, "Non-member rate must be a number greater than zero.");
     }
 
     const minRentalQuantity = Number(body.minRentalQuantity || 1);
@@ -1023,7 +1088,7 @@ router.post("/machinery-units", authManager, async (req, res) => {
       body.imageUrl
     );
 
-    const newUnit = await MachineryUnit.create({
+    const newUnitData = {
       unitId,
       name,
       category,
@@ -1069,25 +1134,34 @@ router.post("/machinery-units", authManager, async (req, res) => {
       notes: clean(body.notes),
       assignedDriver: clean(body.assignedDriver) || "Unassigned",
       driverPhone: clean(body.driverPhone) || "",
-    });
+    };
 
     const managerEmail = req.user?.email || "manager";
 
-    if (effectivePrefix) {
-      const existingKeyForCategory = Object.keys(typePrefixes).find(
-        (k) => k.toLowerCase() === category.toLowerCase()
-      );
-      const targetKey = existingKeyForCategory || category;
-      if (typePrefixes[targetKey] !== effectivePrefix) {
-        typePrefixes[targetKey] = effectivePrefix;
-        await SystemSetting.setSystemSetting(
-          TYPE_PREFIXES_SETTING_KEY,
-          typePrefixes,
-          "Unique uppercase Unit ID prefixes per machinery type",
-          managerEmail
+    // Unit + type-prefix map commit together in one snapshot transaction. The prefix map is
+    // re-read inside the transaction so a concurrent create cannot overwrite another prefix.
+    const newUnit = await withTransaction(async () => {
+      const [created] = await MachineryUnit.create([newUnitData]);
+      if (effectivePrefix) {
+        const saved = await SystemSetting.getSystemSetting(TYPE_PREFIXES_SETTING_KEY, {});
+        const latest = saved && typeof saved === "object" && !Array.isArray(saved) ? { ...saved } : {};
+        const existingKeyForCategory = Object.keys(latest).find(
+          (k) => k.toLowerCase() === category.toLowerCase()
         );
+        const targetKey = existingKeyForCategory || category;
+        if (latest[targetKey] !== effectivePrefix) {
+          latest[targetKey] = effectivePrefix;
+          await SystemSetting.setSystemSetting(
+            TYPE_PREFIXES_SETTING_KEY,
+            latest,
+            "Unique uppercase Unit ID prefixes per machinery type",
+            managerEmail
+          );
+        }
+        Object.assign(typePrefixes, latest); // response shows the committed map
       }
-    }
+      return created;
+    });
 
     const modelLabel = [name, [brand, model].filter(Boolean).join(" ")].filter(Boolean).join(" - ");
     await logAudit({
@@ -1106,6 +1180,7 @@ router.post("/machinery-units", authManager, async (req, res) => {
       message: `Machinery unit ${unitId} successfully registered.`,
     });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error creating machinery unit:", err);
     res.status(500).json({ ok: false, error: err.message || "Failed to create machinery unit." });
   }
@@ -1127,6 +1202,7 @@ router.put("/machinery-units/:id", authManager, async (req, res) => {
       unit = await MachineryUnit.findOne({ unitId: clean(id) });
     }
     if (!unit) return res.status(404).json({ ok: false, error: "Machinery unit not found." });
+    assertVersion(unit, req.body?.version);
 
     const body = req.body || {};
     const oldCondition = unit.operatingCondition || (unit.status === "Available" ? "Operational" : "Under Maintenance");
@@ -1201,7 +1277,9 @@ router.put("/machinery-units/:id", authManager, async (req, res) => {
     if (body.pricingUnit) unit.pricingUnit = clean(body.pricingUnit);
     if (body.memberRate !== undefined || body.ratePerDay !== undefined) {
       const rate = Number(body.memberRate !== undefined ? body.memberRate : body.ratePerDay);
-      if (isNaN(rate) || rate < 0) return fail(res, 400, "Member rental rate cannot be negative.");
+      if (!isPositivePrice(body.memberRate !== undefined ? body.memberRate : body.ratePerDay)) {
+        return fail(res, 400, "Member rental rate must be a number greater than zero.");
+      }
       unit.memberRate = rate;
       unit.ratePerDay = rate;
       unit.ratePerHour = unit.pricingUnit === "Per Hour" ? rate : Math.round(rate / 6);
@@ -1209,7 +1287,7 @@ router.put("/machinery-units/:id", authManager, async (req, res) => {
     if (body.nonmemberRate !== undefined) {
       const nmRate =
         body.nonmemberRate === "" || body.nonmemberRate === null ? null : Number(body.nonmemberRate);
-      if (nmRate !== null && (isNaN(nmRate) || nmRate < 0)) return fail(res, 400, "Non-member rate cannot be negative.");
+      if (nmRate !== null && !isPositivePrice(nmRate)) return fail(res, 400, "Non-member rate must be a number greater than zero.");
       unit.nonmemberRate = nmRate;
     }
     if (body.minRentalQuantity !== undefined) {
@@ -1282,7 +1360,7 @@ router.put("/machinery-units/:id", authManager, async (req, res) => {
     if (body.assignedDriver !== undefined) unit.assignedDriver = clean(body.assignedDriver) || "Unassigned";
     if (body.driverPhone !== undefined) unit.driverPhone = clean(body.driverPhone) || "";
 
-    await unit.save();
+    await saveVersioned(unit);
 
     const managerEmail = req.user?.email || "manager";
     await logAudit({
@@ -1300,6 +1378,7 @@ router.put("/machinery-units/:id", authManager, async (req, res) => {
       message: `Machinery unit ${unit.unitId} successfully updated.`,
     });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error updating machinery unit:", err);
     res.status(500).json({ ok: false, error: err.message || "Failed to update machinery unit." });
   }
@@ -1321,6 +1400,7 @@ router.patch("/machinery-units/:id/status", authManager, async (req, res) => {
       unit = await MachineryUnit.findOne({ unitId: clean(id) });
     }
     if (!unit) return res.status(404).json({ ok: false, error: "Machinery unit not found." });
+    assertVersion(unit, req.body?.version);
 
     const newCondition = clean(req.body.operatingCondition);
     if (!["Operational", "Under Maintenance", "Retired"].includes(newCondition)) {
@@ -1354,7 +1434,7 @@ router.patch("/machinery-units/:id/status", authManager, async (req, res) => {
     if (req.body.conditionNotes !== undefined) {
       unit.conditionNotes = clean(req.body.conditionNotes);
     }
-    await unit.save();
+    await saveVersioned(unit);
 
     const managerEmail = req.user?.email || "manager";
     await logAudit({
@@ -1372,6 +1452,7 @@ router.patch("/machinery-units/:id/status", authManager, async (req, res) => {
       message: `Unit ${unit.unitId} condition updated to ${newCondition}.`,
     });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error updating unit condition:", err);
     res.status(500).json({ ok: false, error: "Failed to update machinery condition." });
   }
@@ -1393,6 +1474,7 @@ router.patch("/machinery-units/:id/driver", authManager, async (req, res) => {
       unit = await MachineryUnit.findOne({ unitId: clean(id) });
     }
     if (!unit) return res.status(404).json({ ok: false, error: "Machinery unit not found." });
+    assertVersion(unit, req.body?.version);
 
     const body = req.body || {};
     const oldDriver = unit.assignedDriver || "Unassigned";
@@ -1402,7 +1484,7 @@ router.patch("/machinery-units/:id/driver", authManager, async (req, res) => {
     unit.assignedDriver = newDriver;
     unit.driverPhone = newPhone;
 
-    await unit.save();
+    await saveVersioned(unit);
 
     const managerEmail = req.user?.email || "manager";
     await logAudit({
@@ -1420,6 +1502,7 @@ router.patch("/machinery-units/:id/driver", authManager, async (req, res) => {
       message: `Assigned driver for ${unit.unitId} updated to "${newDriver}".`,
     });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error updating unit driver:", err);
     res.status(500).json({ ok: false, error: err.message || "Failed to update assigned driver." });
   }
@@ -1441,6 +1524,7 @@ router.patch("/machinery-units/:id/retire", authManager, async (req, res) => {
       unit = await MachineryUnit.findOne({ unitId: clean(id) });
     }
     if (!unit) return res.status(404).json({ ok: false, error: "Machinery unit not found." });
+    assertVersion(unit, req.body?.version);
 
     // Check active bookings
     const todayIso = new Date().toISOString().split("T")[0];
@@ -1462,7 +1546,7 @@ router.patch("/machinery-units/:id/retire", authManager, async (req, res) => {
 
     unit.operatingCondition = "Retired";
     unit.status = "Dispose";
-    await unit.save();
+    await saveVersioned(unit);
 
     const managerEmail = req.user?.email || "manager";
     await logAudit({
@@ -1480,6 +1564,7 @@ router.patch("/machinery-units/:id/retire", authManager, async (req, res) => {
       message: `Machinery unit ${unit.unitId} retired successfully.`,
     });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error retiring machinery unit:", err);
     res.status(500).json({ ok: false, error: "Failed to retire machinery unit." });
   }
@@ -1501,6 +1586,7 @@ router.delete("/machinery-units/:id", authManager, async (req, res) => {
       unit = await MachineryUnit.findOne({ unitId: clean(id) });
     }
     if (!unit) return res.status(404).json({ ok: false, error: "Machinery unit not found." });
+    assertVersion(unit, req.body?.version);
 
     // Check if unit has ANY booking history in Application collection
     const bookingCount = await Application.countDocuments({
@@ -1529,6 +1615,7 @@ router.delete("/machinery-units/:id", authManager, async (req, res) => {
 
     res.json({ ok: true, message: `Machinery unit ${unit.unitId} removed from fleet.` });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error deleting unit:", err);
     res.status(500).json({ ok: false, error: "Failed to delete unit." });
   }
@@ -1567,6 +1654,8 @@ const handleMachineryAvailability = async (req, res) => {
 
     let bookedUnits = [];
     let maintenanceUnits = [];
+    // Member names are personal data: only staff see who booked a unit.
+    const showMemberNames = ["manager", "admin"].includes(String(req.user?.role || "").toLowerCase());
 
     if (startDate && endDate) {
       bookedUnits = activeBookings
@@ -1576,7 +1665,7 @@ const handleMachineryAvailability = async (req, res) => {
           unitId: b.machineryUnitId,
           startDate: b.startDate,
           endDate: b.endDate,
-          memberName: b.memberName,
+          memberName: showMemberNames ? b.memberName : undefined,
           status: b.status,
         }));
 
@@ -1605,7 +1694,7 @@ const handleMachineryAvailability = async (req, res) => {
         unitId: b.machineryUnitId,
         startDate: b.startDate,
         endDate: b.endDate,
-        memberName: b.memberName,
+        memberName: showMemberNames ? b.memberName : undefined,
         status: b.status,
       })),
       allActiveMaintenance: activeMaintenances.map((m) => ({
@@ -1623,7 +1712,9 @@ const handleMachineryAvailability = async (req, res) => {
   }
 };
 
-router.get("/machinery-availability", handleMachineryAvailability);
+// GET /api/machinery-availability - Return booking and maintenance availability for machinery.
+router.get("/machinery-availability", optionalAuth, handleMachineryAvailability);
+// GET /api/manager/machinery-availability - Manager-prefixed alias for machinery availability.
 router.get("/manager/machinery-availability", handleMachineryAvailability);
 
 /**
@@ -1635,6 +1726,7 @@ router.get("/manager/machinery-maintenance", async (req, res) => {
     const records = await MachineryMaintenance.find({}).sort({ startDate: -1 });
     res.json(records);
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error fetching maintenance records:", error);
     res.status(500).json({ error: "Failed to fetch maintenance records." });
   }
@@ -1668,23 +1760,28 @@ router.post("/manager/machinery-maintenance", authManager, async (req, res) => {
       endDate: { $gte: startDate },
     });
 
-    const record = await MachineryMaintenance.create({
-      equipmentUnitId,
-      equipmentName,
-      startDate,
-      endDate,
-      status: "Out of Service",
-      maintenanceType,
-      reason,
-      assignedMechanic: clean(req.body.assignedMechanic) || "In-house Co-op Technician",
-      loggedByManager: managerEmail,
-    });
+    // Maintenance record and unit condition must change together.
+    let record;
+    await withTransaction(async (session) => {
+      [record] = await MachineryMaintenance.create([{
+        equipmentUnitId,
+        equipmentName,
+        startDate,
+        endDate,
+        status: "Out of Service",
+        maintenanceType,
+        reason,
+        assignedMechanic: clean(req.body.assignedMechanic) || "In-house Co-op Technician",
+        loggedByManager: managerEmail,
+      }], { session });
 
-    // Also update the unit's operatingCondition to "Under Maintenance"
-    await MachineryUnit.updateOne(
-      { unitId: equipmentUnitId },
-      { $set: { operatingCondition: "Under Maintenance", status: "Maintenance" } }
-    );
+      // Also update the unit's operatingCondition to "Under Maintenance"
+      await MachineryUnit.updateOne(
+        { unitId: equipmentUnitId },
+        { $set: { operatingCondition: "Under Maintenance", status: "Maintenance" }, $inc: { version: 1 } },
+        { session }
+      );
+    });
 
     syncMaintenanceToGoogleCalendar(record, req.user).catch((err) => {
       console.warn("[GoogleCalendar] Background maintenance sync note:", err.message);
@@ -1713,6 +1810,7 @@ router.post("/manager/machinery-maintenance", authManager, async (req, res) => {
       message: `Unit ${equipmentUnitId} (${equipmentName}) set to Out of Service.`,
     });
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error creating maintenance record:", error);
     res.status(500).json({ error: "Failed to schedule maintenance." });
   }
@@ -1725,21 +1823,27 @@ router.post("/manager/machinery-maintenance", authManager, async (req, res) => {
 router.delete("/manager/machinery-maintenance/:id", authManager, async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return fail(res, 400, "Invalid maintenance record id.");
-    const record = await MachineryMaintenance.findByIdAndDelete(req.params.id);
-    if (!record) return fail(res, 404, "Maintenance record not found.");
+    // Record removal and unit back-in-service flip must change together.
+    const record = await withTransaction(async (session) => {
+      const deleted = await MachineryMaintenance.findByIdAndDelete(req.params.id, { session });
+      if (!deleted) return null;
 
-    // Check if there are other active maintenance schedules for this unit
-    const remainingMaint = await MachineryMaintenance.countDocuments({
-      equipmentUnitId: record.equipmentUnitId,
-      status: { $in: ["Out of Service", "In Repair", "Scheduled Maintenance"] }
+      // Check if there are other active maintenance schedules for this unit
+      const remainingMaint = await MachineryMaintenance.countDocuments({
+        equipmentUnitId: deleted.equipmentUnitId,
+        status: { $in: ["Out of Service", "In Repair", "Scheduled Maintenance"] }
+      }).session(session);
+
+      if (remainingMaint === 0) {
+        await MachineryUnit.updateOne(
+          { unitId: deleted.equipmentUnitId },
+          { $set: { operatingCondition: "Operational", status: "Available" }, $inc: { version: 1 } },
+          { session }
+        );
+      }
+      return deleted;
     });
-
-    if (remainingMaint === 0) {
-      await MachineryUnit.updateOne(
-        { unitId: record.equipmentUnitId },
-        { $set: { operatingCondition: "Operational", status: "Available" } }
-      );
-    }
+    if (!record) return fail(res, 404, "Maintenance record not found.");
 
     await logAudit({
       action: "EQUIPMENT_RETURNED_TO_SERVICE",
@@ -1752,6 +1856,7 @@ router.delete("/manager/machinery-maintenance/:id", authManager, async (req, res
 
     res.json({ ok: true, message: "Maintenance completed. Equipment back in operational service." });
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error deleting maintenance record:", error);
     res.status(500).json({ error: "Failed to remove maintenance record." });
   }

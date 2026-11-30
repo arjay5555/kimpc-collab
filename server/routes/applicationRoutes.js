@@ -1,3 +1,4 @@
+const { reserveMachinery } = require("../services/reservationGuard");
 const express = require("express");
 const mongoose = require("mongoose");
 const router = express.Router();
@@ -10,6 +11,8 @@ const Notification = require("../models/Notification");
 const authenticate = require("../middleware/authenticate");
 
 const authManager = require("../middleware/authManager");
+const paymentConfig = require("../services/paymentSettings");
+const PDFDocument = require("pdfkit");
 const { logAudit } = require("../services/auditLogger");
 const {
   syncBookingToGoogleCalendar,
@@ -28,12 +31,23 @@ const {
   isSameMachineryMatch,
 } = require("./routeHelpers");
 const {
+  findBookingConflict,
+  findUnitBlocker,
+  parseHectares,
+  checkMinimumHectares,
+  unitRatePerHectare,
+  unitLockKey,
+  withUnitLock,
+  UnitLockBusyError,
+} = require("../utils/bookingGuards");
+const {
   round2,
   computePaymentSummary,
   syncApplicationFinancials,
   applyCancellationFinancialEffects,
   findLinkedRefundsForPayment,
 } = require("../utils/paymentSummary");
+const { assertVersion, saveVersioned, rethrowConcurrency } = require("../utils/concurrency");
 
 function serializeApplication(appDoc) {
   const obj = appDoc && typeof appDoc.toObject === "function" ? appDoc.toObject() : { ...(appDoc || {}) };
@@ -44,6 +58,20 @@ function serializeApplication(appDoc) {
   }
   obj.financialSummary = computePaymentSummary(obj);
   return obj;
+}
+
+function serializeForViewer(booking, req) {
+  const row = serializeApplication(booking);
+  const cover = req.auth?.coverPermissions;
+  if (!cover || req.user.role !== "manager" || cleanEmail(row.memberEmail) === cleanEmail(req.user.email)) return row;
+  const fields = ["_id", "id", "displayId", "equipment", "machineryModel", "machineryUnitId",
+    "status", "startDate", "endDate", "createdAt", "submittedAt", "assignedDriver", "cancellationRequested", "cancellationRequestedAt"];
+  if (cover.bookings) fields.push("version", "memberName", "farmLocation", "memberPhone", "farmerPhone",
+    "clientPhone", "hectares", "bookingType", "paymentMethod", "paymentStatus", "managerRemarks");
+  if (cover.payments || cover.expenses) fields.push("totalAmount", "paymentTerms", "financials", "financialSummary");
+  if (cover.payments) fields.push("version", "memberName", "paymentMethod", "paymentStatus", "paymentHistory",
+    "refunds", "refundDetermination", "receiptNo", "paymentAmount", "ratePerHectare", "timeline");
+  return Object.fromEntries(fields.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]));
 }
 
 function getRequestIdempotencyKey(req) {
@@ -79,10 +107,6 @@ function checkManagerUser(req, res) {
   return true;
 }
 
-function optionalAuthentication(req, res, next) {
-  if (!(req.headers.authorization || "").startsWith("Bearer ")) return next();
-  return authenticate(req, res, next);
-}
 
 function bookingTimestamp(value, endOfDate = false) {
   const raw = clean(value);
@@ -96,14 +120,16 @@ function bookingTimestamp(value, endOfDate = false) {
 // ---------- Equipment applications ----------
 
 // ?memberEmail=... returns one member's requests; without it, everything (manager/admin queue).
-router.get("/applications", optionalAuthentication, async (req, res) => {
+router.get("/applications", authenticate, async (req, res) => {
   try {
-    const memberEmail = req.user?.role === "member" ? req.user.email : cleanEmail(req.query.memberEmail);
+    const isStaff = ["manager", "admin"].includes(req.user.role);
+    const memberEmail = isStaff ? cleanEmail(req.query.memberEmail) : cleanEmail(req.user.email);
     const filter = memberEmail ? { memberEmail } : {};
     const applications = await Application.find(filter).sort({ createdAt: -1 }).lean();
 
     // Ensure clientAvatar and memberPhone / farmerPhone / clientPhone are populated from Account
-    const allEmails = [...new Set(applications.map((a) => a.memberEmail).filter(Boolean))];
+    const mayReadContacts = !req.auth?.coverPermissions || req.user.role !== "manager" || req.auth.coverPermissions.bookings;
+    const allEmails = mayReadContacts ? [...new Set(applications.map((a) => a.memberEmail).filter(Boolean))] : [];
     if (allEmails.length > 0) {
       const accounts = await Account.find({ email: { $in: allEmails } }).select("email phone avatar").lean();
       const accountMap = new Map(accounts.map((acc) => [acc.email.toLowerCase(), acc]));
@@ -150,21 +176,25 @@ router.get("/applications", optionalAuthentication, async (req, res) => {
       });
     }
 
-    res.json(applications.map(serializeApplication));
+    res.json(applications.map((booking) => serializeForViewer(booking, req)));
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error fetching applications:", error);
     res.status(500).json({ error: "Failed to fetch applications." });
   }
 });
 
-router.post("/applications", optionalAuthentication, async (req, res) => {
+router.post("/applications", authenticate, async (req, res) => {
   try {
-    const memberEmail = req.user?.role === "member" ? req.user.email : cleanEmail(req.body.memberEmail);
+    const isStaff = ["manager", "admin"].includes(req.user.role);
+    const memberEmail = isStaff ? cleanEmail(req.body.memberEmail || req.user.email) : cleanEmail(req.user.email);
     const equipment = clean(req.body.equipment);
     const machineryUnitId = clean(req.body.machineryUnitId);
     const startDate = clean(req.body.startDate);
     const endDate = clean(req.body.endDate);
-    const hectares = Math.max(0.1, Number(req.body.hectares) || 1);
+    const parsedHectares = parseHectares(req.body.hectares);
+    if (parsedHectares.error) return fail(res, 400, parsedHectares.error);
+    const hectares = parsedHectares.value;
     const bookingType = clean(req.body.bookingType).toLowerCase() || "hectare";
     const farmLocation = clean(req.body.farmLocation || req.body.location);
     const farmFormattedAddress = clean(req.body.farmFormattedAddress || farmLocation);
@@ -197,6 +227,13 @@ router.post("/applications", optionalAuthentication, async (req, res) => {
     const endTimestamp = bookingTimestamp(endDate, true);
     if (startTimestamp === null || endTimestamp === null) return fail(res, 400, "Enter valid booking dates.");
     if (endTimestamp <= startTimestamp) return fail(res, 400, "The end date must be on or after the start date.");
+    // BUG-017: no past start, max rental duration and max lead time (managers may back-date walk-ins).
+    {
+      const { validateBookingDates } = require("../utils/bookingDateRules");
+      const isStaff = ["manager", "admin"].includes(req.user?.role);
+      const bookingDateError = validateBookingDates(startDate, endDate, { allowPastStart: isStaff });
+      if (bookingDateError) return fail(res, 400, bookingDateError);
+    }
 
     // Block new assignments to units under maintenance or retired
     let targetUnit = null;
@@ -214,36 +251,30 @@ router.post("/applications", optionalAuthentication, async (req, res) => {
             `Cannot book machinery unit "${targetUnit.unitId || equipment}": Unit is currently ${cond}.`
           );
         }
+        const minError = checkMinimumHectares(targetUnit, hectares);
+        if (minError) return fail(res, 400, minError);
       }
     }
 
     // Automatic Maintenance Overlap Protection:
-    const overlappingMaints = await MachineryMaintenance.find({
-      status: { $in: ["Out of Service", "In Repair", "Scheduled Maintenance"] },
+    const maintenanceBlocker = await findUnitBlocker({
+      unitId: machineryUnitId || targetUnit?.unitId,
+      equipment,
+      startDate,
+      endDate,
     });
-    const maintenanceConflict = overlappingMaints.find((m) =>
-      isSameMachineryMatch(m.equipmentUnitId, m.equipmentName, machineryUnitId, equipment) &&
-      m.startDate <= endDate &&
-      m.endDate >= startDate
-    );
-
-    if (maintenanceConflict) {
-      return fail(
-        res,
-        409,
-        `Cannot book "${equipment}": Unit is scheduled for ${maintenanceConflict.maintenanceType} from ${maintenanceConflict.startDate} to ${maintenanceConflict.endDate}.`
-      );
+    if (maintenanceBlocker) {
+      return fail(res, maintenanceBlocker.status, `Cannot book: ${maintenanceBlocker.error}`);
     }
 
-    // Quantity: 1 Enforcement — Cannot book an already APPROVED or CHECKED-OUT machinery unit
-    const overlappingBookings = await Application.find({
-      status: { $in: ["Approved", "Checked-Out"] },
-      startDate: { $lte: endDate },
-      endDate: { $gte: startDate },
+    // Quantity: 1 per unit. Only bookings that hold the slot (Approved / Checked-Out /
+    // Cancellation Requested) block a new request; Pending requests do not (rule R1).
+    const bookingConflict = await findBookingConflict({
+      unitId: machineryUnitId || targetUnit?.unitId,
+      equipment,
+      startDate,
+      endDate,
     });
-    const bookingConflict = overlappingBookings.find((b) =>
-      isSameMachineryMatch(b.machineryUnitId, b.equipment, machineryUnitId, equipment)
-    );
 
     if (bookingConflict) {
       return fail(
@@ -277,7 +308,8 @@ router.post("/applications", optionalAuthentication, async (req, res) => {
       );
     }
 
-    const ratePerHectare = Number(req.body.ratePerHectare) || Number(targetUnit?.memberRate) || Number(targetUnit?.ratePerHectare) || 2500;
+    // Price always comes from the machinery unit; only staff may override it.
+    const ratePerHectare = (isStaff && Number(req.body.ratePerHectare) > 0 ? Number(req.body.ratePerHectare) : 0) || Number(targetUnit?.memberRate) || Number(targetUnit?.ratePerHectare) || 2500;
     const totalAmount = Math.round(ratePerHectare * hectares);
     const unitBrandModel = [targetUnit?.brand, targetUnit?.model].map((s) => clean(s)).filter(Boolean).join(" ");
     const machineryModel = clean(unitBrandModel || req.body.machineryModel || targetUnit?.name || "Standard Model");
@@ -293,11 +325,49 @@ router.post("/applications", optionalAuthentication, async (req, res) => {
     const now = new Date();
 
     const paymentMethod = clean(req.body.paymentMethod) === "GCash" ? "GCash" : "Cash";
+    const paymentSettings = await paymentConfig.getPaymentSettings();
+    if (paymentMethod === "Cash" && !paymentSettings.cashEnabled) return fail(res, 400, "Cash payments are disabled.");
     const cashPaymentOption = paymentMethod === "Cash" ? clean(req.body.cashPaymentOption) || "Upon Pickup" : "";
     let gcashProof = paymentMethod === "GCash" ? clean(req.body.gcashProof) : "";
 
+    let gcashOcr;
+    let verifiedGcashReference;
+    if (paymentMethod === "GCash") {
+      const imageDataUrl = gcashProof.startsWith("data:image/") ? gcashProof : "";
+      if (isStaff && !imageDataUrl) return fail(res, 400, "Upload a GCash receipt image.");
+      if (imageDataUrl || gcashProof.startsWith("http")) {
+        const scan = await ocrService.scanGcashReceipt({
+          imageDataUrl,
+          imageUrl: imageDataUrl ? "" : gcashProof,
+          expectedAmount: totalAmount,
+        }).catch(() => null);
+        if (scan?.ok) gcashOcr = scan.extracted;
+      }
+      if (isStaff && !gcashOcr?.isGcashReceipt) {
+        return fail(res, 422, "Could not confirm a GCash receipt. Upload a clear GCash receipt or retry the scan.");
+      }
+      if (isStaff && (!gcashOcr.referenceNumber || !gcashOcr.amount || !/\d{1,2}:\d{2}/.test(gcashOcr.dateTime))) {
+        return fail(res, 422, "The receipt must show the amount, reference number, date, and time.");
+      }
+      if (isStaff && Math.round(gcashOcr.amount * 100) !== Math.round(totalAmount * 100)) {
+        return fail(res, 422, "The GCash receipt amount must match the booking total.");
+      }
+      if (isStaff && !gcashOcr.matchesKimpcNumber) {
+        return fail(res, 422, "The GCash receipt must show KIMPC as the recipient.");
+      }
+      if (gcashOcr?.referenceNumber) {
+        const reference = gcashOcr.referenceNumber.replace(/[\s-]/g, "");
+        if (await ocrService.checkDuplicateReference(reference, null, true)) {
+          return fail(res, 409, "This GCash receipt reference has already been used.");
+        }
+        if (gcashOcr.isGcashReceipt) {
+          await Application.init();
+          verifiedGcashReference = reference;
+        }
+      }
+    }
+
     // Upload GCash receipt proof to Cloudinary if base64 data URI provided
-    const rawGcashProofInput = gcashProof;
     if (paymentMethod === "GCash" && gcashProof && gcashProof.startsWith("data:image/")) {
       try {
         const uploadResult = await cloudinaryService.uploadImage(gcashProof, {
@@ -307,46 +377,6 @@ router.post("/applications", optionalAuthentication, async (req, res) => {
         gcashProof = uploadResult.url;
       } catch (err) {
         console.warn("Could not upload GCash proof to Cloudinary, saving local fallback/base64:", err.message);
-      }
-    }
-
-    let gcashOcr = undefined;
-    if (paymentMethod === "GCash" && gcashProof) {
-      if (req.body.gcashOcr && (req.body.gcashOcr.referenceNumber || req.body.gcashOcr.rawText)) {
-        const o = req.body.gcashOcr;
-        const cleanRef = clean(o.referenceNumber || "");
-        const dup = await ocrService.checkDuplicateReference(cleanRef).catch(() => false);
-        gcashOcr = {
-          referenceNumber: cleanRef,
-          amount: o.amount != null && Number.isFinite(Number(o.amount)) ? Number(o.amount) : null,
-          dateTime: clean(o.dateTime || ""),
-          recipientText: clean(o.recipientText || ""),
-          matchesKimpcNumber: Boolean(o.matchesKimpcNumber),
-          amountMatchesExpected:
-            o.amount != null && Number.isFinite(Number(o.amount))
-              ? Math.abs(Number(o.amount) - totalAmount) < 1
-              : null,
-          isDuplicateReference: dup,
-          rawText: String(o.rawText || "").slice(0, 2000),
-          scannedAt: o.scannedAt ? new Date(o.scannedAt) : new Date(),
-          source: clean(o.source || "ocr.space"),
-        };
-      } else {
-        try {
-          const ocrRes = await ocrService.scanGcashReceipt({
-            imageDataUrl: rawGcashProofInput.startsWith("data:image/") ? rawGcashProofInput : "",
-            imageUrl: gcashProof.startsWith("http") ? gcashProof : "",
-            expectedAmount: totalAmount,
-          });
-          if (ocrRes.ok && ocrRes.extracted) {
-            gcashOcr = {
-              ...ocrRes.extracted,
-              scannedAt: new Date(),
-            };
-          }
-        } catch {
-          // Non-blocking fallback if OCR provider times out
-        }
       }
     }
 
@@ -366,56 +396,86 @@ router.post("/applications", optionalAuthentication, async (req, res) => {
       },
     ];
 
-    const application = await Application.create({
-      memberEmail: memberEmail || "walkin@kimpc.test",
-      memberName: memberName || "Cooperative Member",
-      equipment,
-      machineryUnitId: machineryUnitId || targetUnit?.unitId || "",
-      machineryModel,
-      imageUrl: targetUnit?.imageUrl || (Array.isArray(targetUnit?.photos) && targetUnit?.photos[0]) || "",
-      clientAvatar: memberAccount?.avatar || "",
-      assignedDriver,
-      driverPhone,
-      startDate,
-      endDate,
-      bookingType: "hectare",
-      hectares,
-      ratePerHectare,
-      totalAmount,
-      farmLocation,
-      farmCoordinates,
-      farmFormattedAddress,
-      deliveryDistanceKm,
-      estimatedTravelMinutes,
-      status: "Pending",
-      paymentStatus: "Pending",
-      paymentAmount: 0,
-      paymentMethod,
-      cashPaymentOption,
-      gcashProof,
-      ...(gcashOcr ? { gcashOcr } : {}),
-      receiptNo,
-      paymentHistory: [],
-      refunds: [],
-      isWalkIn: Boolean(req.body.isWalkIn),
-      farmerPhone: memberPhone,
-      memberPhone,
-      clientPhone: memberPhone,
-      timeline: initialTimeline,
-      financials: {
-        dailyRate: ratePerHectare,
-        ratePerHectare,
+    // Bug #4: the duplicate check and the insert run under one per-member, per-machine lock, so a
+    // double-submitted (or re-clicked) request cannot create a second active booking.
+    const bookingUnitId = machineryUnitId || targetUnit?.unitId || "";
+    const duplicateKey = memberEmail
+      ? `member:${memberEmail}:${unitLockKey({ machineryUnitId: bookingUnitId, equipment })}`
+      : "";
+    const created = await withUnitLock(duplicateKey, async () => {
+      if (memberEmail) {
+        const mine = await Application.find({
+          memberEmail,
+          status: { $in: ["Pending", "Approved", "Checked-Out", "Cancellation Requested"] },
+          startDate: { $lte: endDate },
+          endDate: { $gte: startDate },
+        }).select("machineryUnitId equipment startDate endDate status").lean();
+        const duplicate = mine.find((b) => isSameMachineryMatch(b.machineryUnitId, b.equipment, bookingUnitId, equipment));
+        if (duplicate) return { duplicate };
+      }
+      const doc = await Application.create({
+        memberEmail: memberEmail || "walkin@kimpc.test",
+        memberName: memberName || "Cooperative Member",
+        equipment,
+        machineryUnitId: machineryUnitId || targetUnit?.unitId || "",
+        machineryModel,
+        imageUrl: targetUnit?.imageUrl || (Array.isArray(targetUnit?.photos) && targetUnit?.photos[0]) || "",
+        clientAvatar: memberAccount?.avatar || "",
+        assignedDriver,
+        driverPhone,
+        startDate,
+        endDate,
+        bookingType: "hectare",
         hectares,
-        totalPaid: 0,
-        refundAmount: 0,
+        ratePerHectare,
+        totalAmount,
+        paymentTerms: paymentConfig.bookingPaymentTerms(paymentSettings, startDate),
+        farmLocation,
+        farmCoordinates,
+        farmFormattedAddress,
+        deliveryDistanceKm,
+        estimatedTravelMinutes,
+        status: "Pending",
+        paymentStatus: "Pending",
+        paymentAmount: 0,
         paymentMethod,
-        isSettled: false,
-      },
+        cashPaymentOption,
+        gcashProof,
+        ...(gcashOcr ? { gcashOcr } : {}),
+        ...(verifiedGcashReference ? { verifiedGcashReference } : {}),
+        receiptNo,
+        paymentHistory: [],
+        refunds: [],
+        isWalkIn: isStaff ? Boolean(req.body.isWalkIn) : false,
+        farmerPhone: memberPhone,
+        memberPhone,
+        clientPhone: memberPhone,
+        timeline: initialTimeline,
+        financials: {
+          dailyRate: ratePerHectare,
+          ratePerHectare,
+          hectares,
+          totalPaid: 0,
+          refundAmount: 0,
+          paymentMethod,
+          isSettled: false,
+        },
+      });
+      return { application: doc };
     });
+    if (created.duplicate) {
+      const d = created.duplicate;
+      return fail(
+        res,
+        409,
+        `You already have a ${String(d.status).toLowerCase()} booking for "${equipment}" from ${d.startDate} to ${d.endDate}.`
+      );
+    }
+    const { application } = created;
 
     await logAudit({
       action: "BOOKING_REQUESTED",
-      actorEmail: memberEmail || req.user?.email || "anonymous",
+      actorEmail: req.user?.email || memberEmail || "anonymous",
       actorRole: req.user?.role || "member",
       targetEmail: memberEmail,
       targetName: memberName,
@@ -439,7 +499,7 @@ router.post("/applications", optionalAuthentication, async (req, res) => {
 
     // Notify managers in-app about new member booking
     try {
-      const managers = await Account.find({ role: "manager" }).select("email").lean();
+      const managers = await Account.find(Account.activeManagersFilter()).select("email").lean();
       if (managers.length > 0) {
         await Notification.insertMany(
           managers.map((m) => ({
@@ -457,26 +517,62 @@ router.post("/applications", optionalAuthentication, async (req, res) => {
 
     res.status(201).json(application);
   } catch (error) {
+    if (error instanceof UnitLockBusyError) return fail(res, 409, error.message);
+    if (error.code === 11000 && error.keyPattern?.verifiedGcashReference) {
+      return fail(res, 409, "This GCash receipt reference has already been used.");
+    }
+    rethrowConcurrency(error);
     console.error("Error creating application:", error);
     res.status(500).json({ error: "Failed to create application." });
   }
 });
 
-router.get("/applications/:id", optionalAuthentication, async (req, res) => {
+router.get("/applications/:id/payment-document", authenticate, async (req, res) => {
+  const booking = await findApplicationByAnyId(req.params.id);
+  const staffAllowed = ["admin", "manager"].includes(req.user.role) &&
+    (!req.auth?.coverPermissions || req.auth.coverPermissions.payments);
+  if (!booking || (!staffAllowed && cleanEmail(booking.memberEmail) !== cleanEmail(req.user.email))) {
+    return fail(res, 404, "Booking not found.");
+  }
+  const invoice = req.query.type === "invoice";
+  const payment = !invoice && booking.paymentHistory.find((entry) => String(entry._id) === req.query.payment && !entry.isVoided && entry.receiptNo);
+  if (!invoice && !payment) return fail(res, 404, "Receipt not found.");
+  const summary = computePaymentSummary(booking);
+  const detail = payment?.receiptDetails || paymentConfig.receiptDetails(await paymentConfig.getPaymentSettings(), booking);
+  const money = (value) => `PHP ${Number(value || 0).toLocaleString("en-PH", { minimumFractionDigits: 2 })}`;
+  res.type("pdf").set("Content-Disposition", `inline; filename="${invoice ? "rental-invoice" : "payment-receipt"}.pdf"`);
+  const pdf = new PDFDocument({ margin: 52 });
+  pdf.pipe(res);
+  pdf.fontSize(20).text(detail.businessName || "KIMPC Cooperative Machinery Rental");
+  if (detail.contact) pdf.fontSize(10).text(detail.contact);
+  pdf.moveDown().fontSize(16).text(invoice ? "Rental invoice" : `Payment receipt ${payment.receiptNo}`);
+  pdf.moveDown().fontSize(11).text(`Booking: ${booking.displayId || booking.id}`)
+    .text(`Member: ${booking.memberName}`).text(`Equipment: ${booking.equipment}`)
+    .text(`Rental: ${booking.startDate} to ${booking.endDate}`);
+  if (invoice) {
+    if (booking.paymentTerms?.dueDate) pdf.text(`Payment due: ${booking.paymentTerms.dueDate}`);
+    pdf.text(`Charge: ${money(summary.applicableCharge)}`).text(`Balance: ${money(summary.balanceDue)}`);
+    if (!summary.isClosedBooking && booking.paymentTerms?.securityDeposit) pdf.text(`Security deposit included: ${money(booking.paymentTerms.securityDeposit)}`);
+    if (summary.paymentLateFee) pdf.text(`Late payment fee included: ${money(summary.paymentLateFee)}`);
+  } else {
+    pdf.text(`Received: ${money(payment.amount)} via ${payment.paymentMethod}`)
+      .text(`Date: ${payment.dateTime}`).text(`Received by: ${payment.receivedBy}`);
+    if (payment.referenceNumber) pdf.text(`Reference: ${payment.referenceNumber}`);
+  }
+  pdf.text(`Rental tax (${detail.taxRate}%): ${money(detail.taxAmount)}`);
+  if (detail.terms) pdf.moveDown().text(detail.terms);
+  if (invoice && detail.refundPolicy) pdf.moveDown().text("Refund policy").text(detail.refundPolicy);
+  if (detail.footer) pdf.moveDown().text(detail.footer);
+  pdf.end();
+});
+
+router.get("/applications/:id", authenticate, async (req, res) => {
   try {
-    let app = null;
-    if (mongoose.isValidObjectId(req.params.id)) {
-      app = await Application.findById(req.params.id);
-    }
-    if (!app) {
-      app = await Application.findOne({
-        $or: [
-          { displayId: req.params.id },
-          { displayId: req.params.id.toUpperCase() },
-        ],
-      });
-    }
+    const app = await findApplicationByAnyId(req.params.id);
     if (!app) return fail(res, 404, "Application not found.");
+    if (!["manager", "admin"].includes(req.user.role) && cleanEmail(app.memberEmail) !== cleanEmail(req.user.email)) {
+      return fail(res, 404, "Application not found.");
+    }
     const appObj = app.toObject ? app.toObject() : app;
     if (!appObj.imageUrl && (appObj.machineryUnitId || appObj.equipment)) {
       const u = await MachineryUnit.findOne({
@@ -503,8 +599,9 @@ router.get("/applications/:id", optionalAuthentication, async (req, res) => {
         }
       }
     }
-    res.json(serializeApplication(appObj));
+    res.json(serializeForViewer(appObj, req));
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error fetching application:", error);
     res.status(500).json({ error: "Failed to fetch application." });
   }
@@ -518,17 +615,13 @@ async function findApplicationByAnyId(rawIdInput) {
     existing = await Application.findById(rawId);
   }
   if (!existing) {
-    existing = await Application.findOne({
-      $or: [
-        { displayId: rawId },
-        { displayId: rawId.toUpperCase() },
-      ],
-    });
-  }
-  if (!existing) {
+    // displayId is virtual (APP-<last 6 hex of _id>), so match on the ObjectId suffix in the DB.
     const suffix = rawId.replace(/^APP-/i, "").toLowerCase();
-    const apps = await Application.find().sort({ createdAt: -1 }).limit(200);
-    existing = apps.find((a) => String(a._id).slice(-6).toLowerCase() === suffix || String(a._id) === rawId) || null;
+    if (/^[0-9a-f]{6}$/.test(suffix)) {
+      existing = await Application.findOne({
+        $expr: { $eq: [{ $substrCP: [{ $toString: "$_id" }, 18, 6] }, suffix] },
+      }).sort({ createdAt: -1 });
+    }
   }
   return existing;
 }
@@ -537,6 +630,9 @@ async function findApplicationByAnyId(rawIdInput) {
  * Shared validated & idempotent payment recording helper used by POST /payments and legacy PATCH /applications/:id.
  */
 async function recordApplicationPayment(existing, req) {
+  if (req.auth?.coverPermissions && req.auth.coverPermissions.payments !== "edit") {
+    return { ok: false, status: 403, error: "Payment recording permission is required." };
+  }
   if (!existing.financials) existing.financials = {};
   if (!Array.isArray(existing.paymentHistory)) existing.paymentHistory = [];
   if (!Array.isArray(existing.timeline)) existing.timeline = [];
@@ -550,6 +646,7 @@ async function recordApplicationPayment(existing, req) {
     const existingSummary = computePaymentSummary(existing);
     return { ok: true, deduplicated: true, summary: existingSummary, paymentEntry: null };
   }
+  assertVersion(existing, req.body?.version);
 
   const preSummary = computePaymentSummary(existing);
   const payableCap = round2(preSummary.maxPayableAmount ?? preSummary.balanceDue);
@@ -589,14 +686,45 @@ async function recordApplicationPayment(existing, req) {
   }
 
   const appliedAmount = Math.min(roundedRequested, payableCap);
-  const paymentMethod = clean(req.body?.paymentMethod) || existing.paymentMethod || "Cash";
+  const paymentMethod = clean(req.body?.paymentMethod) || "Cash";
+  const settings = await paymentConfig.getPaymentSettings();
+  const ruleError = paymentConfig.checkPayment(settings, req, paymentMethod, appliedAmount, payableCap, preSummary.grossPaid);
+  if (ruleError) return { ok: false, status: 400, error: ruleError };
   const referenceNumber = clean(req.body?.referenceNumber || req.body?.paymentReference);
   const dateTime = clean(req.body?.dateTime || req.body?.paymentDateTime || req.body?.paymentDate) || now.toISOString();
   const receiverName = clean(req.user?.fullName || req.user?.email) || "Manager";
   const seqSuffix = String(existing.paymentHistory.length + 1).padStart(2, "0");
   const receiptNo =
-    clean(req.body?.receiptNo) ||
-    `OR-${now.getFullYear()}-${String(existing._id).slice(-4).toUpperCase()}-${seqSuffix}`;
+    (settings.autoReceipt && paymentConfig.receiptNumber(settings, existing._id, seqSuffix, now)) ||
+    clean(req.body?.receiptNo) || "";
+
+  // BUG-003: non-cash payments need a verifiable reference, and a reference/OR number may only be used once.
+  if (paymentMethod.toLowerCase() !== "cash" && !referenceNumber) {
+    return { ok: false, status: 400, error: `A ${paymentMethod} reference number is required to record this payment.` };
+  }
+  if (referenceNumber) {
+    const escapedRef = referenceNumber.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const refPattern = new RegExp("^\\s*" + escapedRef + "\\s*$", "i");
+    const refOwner = await Application.findOne(
+      { paymentHistory: { $elemMatch: { referenceNumber: refPattern, isVoided: { $ne: true } } } },
+      { displayId: 1 }
+    ).lean();
+    if (refOwner) {
+      const ownerLabel = refOwner.displayId || `APP-${String(refOwner._id).slice(-6).toUpperCase()}`;
+      return {
+        ok: false,
+        status: 409,
+        error: `Reference number "${referenceNumber}" has already been recorded for booking ${ownerLabel}. Duplicate payments are not allowed.`,
+      };
+    }
+  }
+  if (
+    receiptNo && existing.paymentHistory.some(
+      (p) => !p.isVoided && clean(p.receiptNo).toLowerCase() === receiptNo.toLowerCase()
+    )
+  ) {
+    return { ok: false, status: 409, error: `Receipt / OR number "${receiptNo}" is already used on this booking.` };
+  }
 
   const isCompleting = appliedAmount >= payableCap - 0.01;
   const defaultType = preSummary.isCancelled && preSummary.cancellationFee > 0
@@ -609,11 +737,32 @@ async function recordApplicationPayment(existing, req) {
     ? "Down Payment"
     : "Partial Rental Payment";
   const paymentType = clean(req.body?.paymentType) || defaultType;
-  const proofOfPayment = clean(req.body?.proofOfPayment);
+  if ((settings.fullPayment && ["Down Payment", "Partial Rental Payment"].includes(paymentType)) ||
+      (!settings.partialPayments && paymentType === "Partial Rental Payment")) {
+    return { ok: false, status: 400, error: "This payment type is disabled in Payment Settings." };
+  }
+  let proofOfPayment = clean(req.body?.proofOfPayment);
+  if (req.body?.paymentScreenshot !== undefined) {
+    const screenshot = req.body.paymentScreenshot;
+    if (!["gcash", "bank transfer"].includes(paymentMethod.toLowerCase()) ||
+        typeof screenshot !== "string" || screenshot.length > 7_000_000 ||
+        !/^data:image\/(?:jpeg|png|webp);base64,/i.test(screenshot)) {
+      return { ok: false, status: 400, error: "Upload a JPG, PNG, or WebP payment screenshot up to 5 MB." };
+    }
+    try {
+      proofOfPayment = cloudinaryService.normalizeImageInput(screenshot);
+      const [mime, base64] = proofOfPayment.split(",", 2);
+      if (!/^data:image\/(?:jpeg|png|webp);base64$/i.test(mime) ||
+          Buffer.byteLength(base64, "base64") > 5 * 1024 * 1024) throw new Error("Unsupported image");
+    } catch {
+      return { ok: false, status: 400, error: "The payment screenshot could not be read." };
+    }
+  }
   const notes = clean(req.body?.notes);
 
   existing.paymentHistory.push({
     receiptNo,
+    receiptDetails: receiptNo ? paymentConfig.receiptDetails(settings, existing) : undefined,
     amount: appliedAmount,
     paymentMethod,
     paymentType,
@@ -644,7 +793,10 @@ async function recordApplicationPayment(existing, req) {
     note: `${paymentType} of ₱${appliedAmount.toLocaleString()} (${paymentMethod}). Total Paid: ₱${postSummary.grossPaid.toLocaleString()} / ₱${effectiveTarget.toLocaleString()} · Balance Due: ₱${postSummary.balanceDue.toLocaleString()}. OR No: ${receiptNo}${referenceNumber ? ` · Ref: ${referenceNumber}` : ""}.`,
   });
 
-  await existing.save();
+  // Force a version check so two simultaneous submissions for the same booking cannot both
+  // append a payment (prevents duplicate/over-payment races). A stale save becomes a 409.
+  existing.increment();
+  await saveVersioned(existing);
 
   const createdEntry = existing.paymentHistory[existing.paymentHistory.length - 1];
 
@@ -670,17 +822,18 @@ async function recordApplicationPayment(existing, req) {
     req,
   });
 
-  try {
+  if (settings.confirmationAlerts) try {
+    const receiptNote = receiptNo ? ` Receipt: ${receiptNo}.` : "";
     await Notification.create({
       memberEmail: existing.memberEmail,
       title:
         postSummary.balanceDue <= 0
-          ? "Payment Confirmed & Receipt Ready"
+          ? (receiptNo ? "Payment Confirmed & Receipt Ready" : "Payment Confirmed")
           : `${paymentType} Recorded`,
       message:
         postSummary.balanceDue <= 0
-          ? `Your payment of ₱${appliedAmount.toLocaleString()} for ${existing.equipment} has been verified and settled (Total Paid: ₱${postSummary.grossPaid.toLocaleString()}). OR #${receiptNo}.`
-          : `${paymentType} of ₱${appliedAmount.toLocaleString()} for ${existing.equipment} has been recorded (Total Paid: ₱${postSummary.grossPaid.toLocaleString()} of ₱${effectiveTarget.toLocaleString()}; Remaining balance: ₱${postSummary.balanceDue.toLocaleString()}). OR #${receiptNo}.`,
+          ? `Your payment of ₱${appliedAmount.toLocaleString()} for ${existing.equipment} has been verified and settled (Total Paid: ₱${postSummary.grossPaid.toLocaleString()}).${receiptNote}`
+          : `${paymentType} of ₱${appliedAmount.toLocaleString()} for ${existing.equipment} has been recorded (Total Paid: ₱${postSummary.grossPaid.toLocaleString()} of ₱${effectiveTarget.toLocaleString()}; Remaining balance: ₱${postSummary.balanceDue.toLocaleString()}).${receiptNote}`,
       type: "booking",
       relatedApplicationId: existing._id,
     });
@@ -698,6 +851,7 @@ const handleApplicationUpdate = async (req, res) => {
     }
     const existing = await findApplicationByAnyId(req.params.id);
     if (!existing) return fail(res, 404, "Application not found.");
+    assertVersion(existing, req.body?.version);
 
     const actorEmail = cleanEmail(req.user.email);
     const actorRole = clean(req.user.role).toLowerCase();
@@ -739,7 +893,7 @@ const handleApplicationUpdate = async (req, res) => {
         );
       }
 
-      const newEquipment = clean(req.body.equipment || existing.equipment);
+      let newEquipment = clean(req.body.equipment || existing.equipment);
       const newStartDate = clean(req.body.startDate || existing.startDate);
       const newEndDate = clean(req.body.endDate || existing.endDate);
 
@@ -750,46 +904,80 @@ const handleApplicationUpdate = async (req, res) => {
         return fail(res, 400, "End date must be on or after the start date.");
       }
 
-      // Automatic Maintenance Overlap Protection
-      const maintenanceConflict = await MachineryMaintenance.findOne({
-        equipmentName: { $regex: new RegExp(newEquipment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") },
-        status: { $in: ["Out of Service", "In Repair", "Scheduled Maintenance"] },
-        startDate: { $lte: newEndDate },
-        endDate: { $gte: newStartDate },
-      });
-
-      if (maintenanceConflict) {
-        return fail(
-          res,
-          409,
-          `Equipment "${newEquipment}" is currently Out of Service for ${maintenanceConflict.maintenanceType} (${maintenanceConflict.startDate} to ${maintenanceConflict.endDate}). Bookings are temporarily blocked for these dates.`
-        );
+      // Shared booking date rules on reschedule (same as create). Only checked when the dates
+      // actually change; an unchanged, already-started start date is allowed.
+      if (newStartDate !== existing.startDate || newEndDate !== existing.endDate) {
+        const { validateBookingDates } = require("../utils/bookingDateRules");
+        const rescheduleDateError = validateBookingDates(newStartDate, newEndDate, {
+          allowPastStart: isManagerOrAdmin || newStartDate === existing.startDate,
+        });
+        if (rescheduleDateError) return fail(res, 400, rescheduleDateError);
       }
+
+      // QA BUG-09: switching equipment resolves the new unit, so the unit id, price and
+      // conflict checks all follow the machine the member actually picked.
+      const requestedUnitId = clean(req.body.machineryUnitId);
+      const isEquipmentChanged =
+        newEquipment.toLowerCase() !== String(existing.equipment || "").trim().toLowerCase() ||
+        Boolean(requestedUnitId && requestedUnitId !== clean(existing.machineryUnitId));
+      let newUnit = null;
+      if (isEquipmentChanged) {
+        newUnit = await MachineryUnit.findOne(requestedUnitId ? { unitId: requestedUnitId } : { name: newEquipment });
+        if (!newUnit) return fail(res, 404, "Selected machinery unit was not found.");
+        newEquipment = clean(newUnit.name) || newEquipment;
+      }
+      const newUnitId = isEquipmentChanged ? clean(newUnit.unitId) : clean(existing.machineryUnitId);
+
+      // QA BUG-15 / BUG-19: reject invalid hectares and enforce the unit's minimum.
+      let newHectares = Number(existing.hectares) || 1;
+      if (req.body.hectares !== undefined) {
+        const parsed = parseHectares(req.body.hectares);
+        if (parsed.error) return fail(res, 400, parsed.error);
+        newHectares = parsed.value;
+      }
+      if (isEquipmentChanged || req.body.hectares !== undefined) {
+        const unitForMin =
+          newUnit ||
+          (await MachineryUnit.findOne(newUnitId ? { unitId: newUnitId } : { name: newEquipment }).lean());
+        const minError = checkMinimumHectares(unitForMin, newHectares);
+        if (minError) return fail(res, 400, minError);
+      }
+
+      // Unit condition (only for a newly chosen unit) + maintenance windows
+      const editBlocker = await findUnitBlocker({
+        unit: isEquipmentChanged ? newUnit : null,
+        unitId: newUnitId,
+        equipment: newEquipment,
+        startDate: newStartDate,
+        endDate: newEndDate,
+      });
+      if (editBlocker) return fail(res, editBlocker.status, `Cannot update booking: ${editBlocker.error}`);
 
       const previousEquipment = existing.equipment;
       const previousDates = `${existing.startDate} – ${existing.endDate}`;
       const previousLocation = existing.farmLocation;
 
       const isDatesChanged = newStartDate !== existing.startDate || newEndDate !== existing.endDate;
-      if (isDatesChanged) {
-        // Enforce conflict checking when rescheduling
-        const overlappingBookings = await Application.find({
-          _id: { $ne: existing._id },
-          status: { $in: ["Pending", "Approved", "Checked-Out"] },
-          startDate: { $lte: newEndDate },
-          endDate: { $gte: newStartDate },
+      if (isDatesChanged || isEquipmentChanged) {
+        // QA BUG-16 / rule R1: only bookings that hold the slot block a reschedule; other
+        // members' Pending requests do not.
+        const conflict = await findBookingConflict({
+          unitId: newUnitId,
+          equipment: newEquipment,
+          startDate: newStartDate,
+          endDate: newEndDate,
+          excludeId: existing._id,
         });
-        const conflict = overlappingBookings.find((b) =>
-          isSameMachineryMatch(b.machineryUnitId, b.equipment, existing.machineryUnitId, existing.equipment)
-        );
         if (conflict) {
           return fail(
             res,
             409,
-            `Cannot reschedule to these dates: Machinery "${existing.equipment}" is already booked by another reservation from ${conflict.startDate} to ${conflict.endDate}. Please choose different dates.`
+            `Cannot update booking: Machinery "${newEquipment}" is already reserved from ${conflict.startDate} to ${conflict.endDate}. Please choose different dates or another machine.`
           );
         }
+      }
 
+      if (isDatesChanged) {
         existing.rescheduledAt = new Date();
         if (!existing.rescheduleHistory) existing.rescheduleHistory = [];
         existing.rescheduleHistory.push({
@@ -812,7 +1000,24 @@ const handleApplicationUpdate = async (req, res) => {
       }
 
       existing.equipment = newEquipment;
+      existing.machineryUnitId = newUnitId;
+      if (isEquipmentChanged) {
+        const unitBrandModel = [newUnit.brand, newUnit.model].map((s) => clean(s)).filter(Boolean).join(" ");
+        existing.machineryModel = clean(unitBrandModel || newUnit.name);
+        existing.imageUrl = newUnit.imageUrl || (Array.isArray(newUnit.photos) && newUnit.photos[0]) || "";
+        const newRate = unitRatePerHectare(newUnit) || 2500;
+        existing.ratePerHectare = newRate;
+        existing.totalAmount = Math.round(newRate * newHectares);
+        if (!existing.financials) existing.financials = {};
+        existing.financials.ratePerHectare = newRate;
+        syncApplicationFinancials(existing);
+      }
       existing.startDate = newStartDate;
+      if (existing.paymentTerms && !existing.paymentTerms.lateFeeAssessed && Number.isInteger(existing.paymentTerms.dueDaysBefore)) {
+        const due = new Date(newStartDate + "T00:00:00Z");
+        due.setUTCDate(due.getUTCDate() - existing.paymentTerms.dueDaysBefore);
+        existing.paymentTerms = { ...existing.paymentTerms, dueDate: due.toISOString().slice(0, 10) };
+      }
       existing.endDate = newEndDate;
       if (req.body.farmLocation !== undefined) {
         existing.farmLocation = clean(req.body.farmLocation);
@@ -839,8 +1044,8 @@ const handleApplicationUpdate = async (req, res) => {
       if (req.body.bookingType) {
         existing.bookingType = clean(req.body.bookingType);
       }
-      if (req.body.hectares !== undefined) {
-        existing.hectares = Math.max(0.1, Number(req.body.hectares) || 1);
+      if (req.body.hectares !== undefined || isEquipmentChanged) {
+        existing.hectares = newHectares;
         const rate = existing.ratePerHectare || existing.financials?.ratePerHectare || existing.financials?.dailyRate || 2500;
         existing.totalAmount = Math.round(rate * existing.hectares);
         if (!existing.financials) existing.financials = {};
@@ -848,7 +1053,7 @@ const handleApplicationUpdate = async (req, res) => {
         existing.financials.ratePerHectare = rate;
         syncApplicationFinancials(existing);
       }
-      await existing.save();
+      await saveVersioned(existing);
 
       await logAudit({
         action: "BOOKING_UPDATED",
@@ -906,22 +1111,85 @@ const handleApplicationUpdate = async (req, res) => {
     }
 
     // If approving, enforce that no other booking is already approved on overlapping dates (Quantity: 1)
-    if (newStatus === "Approved") {
-      const overlappingBookings = await Application.find({
-        _id: { $ne: existing._id },
-        status: { $in: ["Approved", "Checked-Out"] },
-        startDate: { $lte: existing.endDate },
-        endDate: { $gte: existing.startDate },
+    // reserveMachinery re-checks this inside a transaction at save time, so concurrent approvals for the
+    // same unit are serialised (QA BUG-06).
+    if (newStatus === "Approved" && existing.status !== "Approved") {
+      // QA BUG-11: the unit may have broken down or been scheduled for maintenance after the
+      // member submitted the request.
+      const approvalUnit = await MachineryUnit.findOne(
+        existing.machineryUnitId ? { unitId: existing.machineryUnitId } : { name: existing.equipment }
+      ).lean();
+      const approvalBlocker = await findUnitBlocker({
+        unit: approvalUnit,
+        unitId: existing.machineryUnitId,
+        equipment: existing.equipment,
+        startDate: existing.startDate,
+        endDate: existing.endDate,
       });
-      const existingConflict = overlappingBookings.find((b) =>
-        isSameMachineryMatch(b.machineryUnitId, b.equipment, existing.machineryUnitId, existing.equipment)
-      );
+      if (approvalBlocker) {
+        return fail(res, approvalBlocker.status, `Cannot approve: ${approvalBlocker.error}`);
+      }
+    }
+    if (newStatus === "Approved") {
+      const existingConflict = await findBookingConflict({
+        unitId: existing.machineryUnitId,
+        equipment: existing.equipment,
+        startDate: existing.startDate,
+        endDate: existing.endDate,
+        excludeId: existing._id,
+      });
       if (existingConflict) {
         return fail(
           res,
           409,
           `Cannot approve: "${existing.equipment}" (Quantity: 1) is already booked by ${existingConflict.memberName} from ${existingConflict.startDate} to ${existingConflict.endDate}.`
         );
+      }
+    }
+
+    // BUG-031: Block approval when the GCash receipt scan shows a duplicate reference or an
+    // amount mismatch, unless the manager explicitly overrides with a documented reason.
+    // Flags are recomputed here (never trusted from the client or a stale stored value).
+    let paymentOverrideRecord = null;
+    if (newStatus === "Approved" && existing.status !== "Approved") {
+      let expectedAmount = Number(existing.totalAmount) || null;
+      try {
+        const summary = computePaymentSummary(existing.toObject());
+        if (Number(summary?.rentalCharge) > 0) expectedAmount = Number(summary.rentalCharge);
+      } catch {
+        // fall back to totalAmount
+      }
+      const risk = await ocrService.assessGcashPaymentRisk(existing, { expectedAmount });
+      if (risk.hasScan && existing.gcashOcr) {
+        existing.gcashOcr.isDuplicateReference = risk.isDuplicateReference;
+        if (risk.detectedAmount !== null && risk.expectedAmount !== null) {
+          existing.gcashOcr.amountMatchesExpected = !risk.amountMismatch;
+        }
+      }
+      if (risk.flags.length > 0) {
+        const overrideRequested =
+          req.body.paymentVerificationOverride === true || req.body.paymentVerificationOverride === "true";
+        const overrideReason = clean(req.body.paymentVerificationOverrideReason);
+        if (!overrideRequested || overrideReason.length < 5) {
+          return res.status(409).json({
+            ok: false,
+            code: "PAYMENT_VERIFICATION_REQUIRED",
+            error: `Cannot approve: payment verification failed (${risk.flags.join("; ")}). Confirm you have manually verified this payment and provide a reason to override.`,
+            paymentRisk: risk,
+          });
+        }
+        paymentOverrideRecord = {
+          overridden: true,
+          reason: overrideReason,
+          flags: risk.flags,
+          referenceNumber: risk.referenceNumber,
+          detectedAmount: risk.detectedAmount,
+          expectedAmount: risk.expectedAmount,
+          overriddenBy: clean(req.user?.fullName || actorEmail) || actorEmail,
+          overriddenByEmail: actorEmail,
+          overriddenAt: new Date(),
+        };
+        existing.paymentVerificationOverride = paymentOverrideRecord;
       }
     }
 
@@ -937,7 +1205,9 @@ const handleApplicationUpdate = async (req, res) => {
         title: "Booking Approved",
         timestamp: nowTs,
         actor: actorRole === "admin" ? "Admin" : "Manager",
-        note: "Booking approved and scheduled for machinery dispatch.",
+        note: paymentOverrideRecord
+          ? `Booking approved with payment verification override. Flags: ${paymentOverrideRecord.flags.join("; ")}. Reason: ${paymentOverrideRecord.reason}`
+          : "Booking approved and scheduled for machinery dispatch.",
       });
     } else if (newStatus === "Checked-Out") {
       existing.dispatchedAt = nowTs;
@@ -1000,7 +1270,12 @@ const handleApplicationUpdate = async (req, res) => {
         nowTs,
       });
     }
-    await existing.save();
+    if (newStatus === "Approved" || newStatus === "Checked-Out") {
+      const reservation = await reserveMachinery(existing, () => saveVersioned(existing));
+      if (reservation.blocked) return fail(res, 409, "Machinery is already reserved or under maintenance for these dates.");
+    } else {
+      await saveVersioned(existing);
+    }
 
     // Push approved bookings to Google Calendar (try/catch safe)
     if (newStatus === "Approved") {
@@ -1040,6 +1315,13 @@ const handleApplicationUpdate = async (req, res) => {
         newStatus,
         changedBy: actorEmail,
         changedAt: new Date().toISOString(),
+        ...(paymentOverrideRecord
+          ? {
+              paymentVerificationOverride: true,
+              paymentVerificationFlags: paymentOverrideRecord.flags,
+              paymentVerificationOverrideReason: paymentOverrideRecord.reason,
+            }
+          : {}),
       },
       req,
     });
@@ -1068,11 +1350,14 @@ const handleApplicationUpdate = async (req, res) => {
 
     res.json(existing);
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error updating application:", error);
     res.status(500).json({ error: "Failed to update application." });
   }
 };
 
+// Approvals are serialised by reserveMachinery (services/reservationGuard), which re-checks
+// availability inside a transaction before saving (QA BUG-06).
 router.patch("/applications/:id", authenticate, handleApplicationUpdate);
 router.put("/applications/:id", authenticate, handleApplicationUpdate);
 
@@ -1082,6 +1367,7 @@ router.delete("/applications/:id", authenticate, async (req, res) => {
     if (!mongoose.isValidObjectId(req.params.id)) return fail(res, 400, "Invalid application id.");
     const existing = await Application.findById(req.params.id);
     if (!existing) return fail(res, 404, "Application not found.");
+    assertVersion(existing, req.body?.version);
 
     const actorEmail = cleanEmail(req.user.email);
     const actorRole = clean(req.user.role).toLowerCase();
@@ -1112,7 +1398,7 @@ router.delete("/applications/:id", authenticate, async (req, res) => {
         actorName: clean(req.user?.fullName || actorEmail) || "Member",
         nowTs,
       });
-      await existing.save();
+      await saveVersioned(existing);
 
       await logAudit({
         action: "BOOKING_CANCELLED",
@@ -1150,10 +1436,10 @@ router.delete("/applications/:id", authenticate, async (req, res) => {
         actor: "Member",
         note: `Reason: ${existing.cancellationReason}`,
       });
-      await existing.save();
+      await saveVersioned(existing);
 
       // Notify managers
-      const managers = await Account.find({ role: "manager" }).select("email").lean();
+      const managers = await Account.find(Account.activeManagersFilter()).select("email").lean();
       if (managers.length > 0) {
         await Notification.insertMany(
           managers.map((m) => ({
@@ -1193,6 +1479,7 @@ router.delete("/applications/:id", authenticate, async (req, res) => {
 
     return fail(res, 400, `Cannot cancel booking with current status "${existing.status}".`);
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error cancelling application:", error);
     res.status(500).json({ error: "Failed to cancel application." });
   }
@@ -1204,6 +1491,7 @@ router.post("/applications/:id/request-cancellation", authenticate, async (req, 
     if (!mongoose.isValidObjectId(req.params.id)) return fail(res, 400, "Invalid application id.");
     const existing = await Application.findById(req.params.id);
     if (!existing) return fail(res, 404, "Application not found.");
+    assertVersion(existing, req.body?.version);
 
     const actorEmail = cleanEmail(req.user.email);
     if (req.user.role === "member" && actorEmail !== cleanEmail(existing.memberEmail)) {
@@ -1231,7 +1519,7 @@ router.post("/applications/:id/request-cancellation", authenticate, async (req, 
         actorName: clean(req.user?.fullName || actorEmail) || "Member",
         nowTs,
       });
-      await existing.save();
+      await saveVersioned(existing);
 
       await logAudit({
         action: "BOOKING_CANCELLED",
@@ -1273,7 +1561,7 @@ router.post("/applications/:id/request-cancellation", authenticate, async (req, 
       actor: "Member",
       note: `Reason: ${existing.cancellationReason}`,
     });
-    await existing.save();
+    await saveVersioned(existing);
 
     await logAudit({
       action: "BOOKING_CANCELLATION_REQUESTED",
@@ -1296,7 +1584,7 @@ router.post("/applications/:id/request-cancellation", authenticate, async (req, 
     });
 
     // Notify managers
-    const managers = await Account.find({ role: "manager" }).select("email").lean();
+    const managers = await Account.find(Account.activeManagersFilter()).select("email").lean();
     if (managers.length > 0) {
       await Notification.insertMany(
         managers.map((m) => ({
@@ -1317,6 +1605,7 @@ router.post("/applications/:id/request-cancellation", authenticate, async (req, 
       application: existing,
     });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error requesting cancellation:", err);
     res.status(500).json({ error: "Failed to request cancellation." });
   }
@@ -1328,6 +1617,7 @@ router.post("/applications/:id/grant-cancellation", authManager, async (req, res
     if (!mongoose.isValidObjectId(req.params.id)) return fail(res, 400, "Invalid application id.");
     const existing = await Application.findById(req.params.id);
     if (!existing) return fail(res, 404, "Application not found.");
+    assertVersion(existing, req.body?.version);
 
     existing.status = "Cancelled";
     existing.cancellationRequested = false;
@@ -1348,7 +1638,7 @@ router.post("/applications/:id/grant-cancellation", authManager, async (req, res
       actorName: clean(req.user?.fullName || req.user?.email) || "Manager",
       nowTs,
     });
-    await existing.save();
+    await saveVersioned(existing);
 
     // Remove from Google Calendar if scheduled
     deleteBookingFromGoogleCalendar(existing, req.user).catch((err) => {
@@ -1381,6 +1671,7 @@ router.post("/applications/:id/grant-cancellation", authManager, async (req, res
 
     res.json({ ok: true, message: "Booking cancellation granted successfully.", application: existing });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error granting cancellation:", err);
     res.status(500).json({ error: "Failed to grant cancellation." });
   }
@@ -1392,6 +1683,15 @@ router.post("/applications/:id/decline-cancellation", authManager, async (req, r
     if (!mongoose.isValidObjectId(req.params.id)) return fail(res, 400, "Invalid application id.");
     const existing = await Application.findById(req.params.id);
     if (!existing) return fail(res, 404, "Application not found.");
+    assertVersion(existing, req.body?.version);
+    // QA BUG-07: only a booking whose member asked to cancel can be "declined" back to Approved.
+    if (existing.status !== "Cancellation Requested") {
+      return fail(
+        res,
+        400,
+        `Only bookings with a pending cancellation request can be declined (current status: ${existing.status}).`
+      );
+    }
 
     const reason = clean(req.body.reason) || "Booking schedule must proceed as confirmed.";
     existing.status = "Approved";
@@ -1406,7 +1706,8 @@ router.post("/applications/:id/decline-cancellation", authManager, async (req, r
       actor: "Manager",
       note: `Declined: ${reason}`,
     });
-    await existing.save();
+    const reservation = await reserveMachinery(existing, () => saveVersioned(existing));
+    if (reservation.blocked) return fail(res, 409, "Machinery is already reserved or under maintenance for these dates.");
 
     // Notify member
     await Notification.create({
@@ -1434,6 +1735,7 @@ router.post("/applications/:id/decline-cancellation", authManager, async (req, r
 
     res.json({ ok: true, message: "Cancellation request declined.", application: existing });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error declining cancellation:", err);
     res.status(500).json({ error: "Failed to decline cancellation." });
   }
@@ -1453,6 +1755,7 @@ router.patch("/applications/:id/inspection", authManager, async (req, res) => {
 
     const application = await Application.findById(req.params.id);
     if (!application) return fail(res, 404, "Application not found.");
+    assertVersion(application, req.body?.version);
 
     const inspectionData = {
       odometerHours: Number(odometerHours) || 0,
@@ -1488,7 +1791,7 @@ router.patch("/applications/:id/inspection", authManager, async (req, res) => {
       });
     }
 
-    await application.save();
+    await saveVersioned(application);
 
     await logAudit({
       action: isCheckout ? "RENTAL_HANDOVER_CHECKOUT" : "RENTAL_RETURN_CHECKIN",
@@ -1511,6 +1814,7 @@ router.patch("/applications/:id/inspection", authManager, async (req, res) => {
 
     res.json({ ok: true, application, message: isCheckout ? "Check-out inspection recorded." : "Check-in return completed." });
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error updating inspection:", error);
     res.status(500).json({ error: "Failed to record inspection." });
   }
@@ -1537,6 +1841,7 @@ router.post("/applications/:id/payments", authManager, async (req, res) => {
       application: existing,
     });
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error recording booking payment:", error);
     return res.status(500).json({ error: "Failed to record payment transaction." });
   }
@@ -1561,6 +1866,7 @@ router.post("/applications/:id/void-payment", authManager, async (req, res) => {
         application: existing,
       });
     }
+    assertVersion(existing, req.body?.version);
 
     const reason = clean(req.body.reason);
     if (!reason) {
@@ -1667,7 +1973,7 @@ router.post("/applications/:id/void-payment", authManager, async (req, res) => {
       note: `Voided ₱${voidedAmount.toLocaleString()} (${voidedReceiptNo || "OR"}). Reason: ${reason}${refundReviewNote ? ` · Linked Refund Review: ${refundReviewNote}` : ""}. Total Paid: ₱${postSummary.grossPaid.toLocaleString()} · Balance Due: ₱${postSummary.balanceDue.toLocaleString()}.`,
     });
 
-    await existing.save();
+    await saveVersioned(existing);
 
     await logAudit({
       action: "PAYMENT_VOIDED",
@@ -1708,6 +2014,7 @@ router.post("/applications/:id/void-payment", authManager, async (req, res) => {
       application: existing,
     });
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error voiding payment transaction:", error);
     return res.status(500).json({ error: "Failed to void payment transaction." });
   }
@@ -1729,6 +2036,7 @@ router.post("/applications/:id/refund-determination", authManager, async (req, r
         application: existing,
       });
     }
+    assertVersion(existing, req.body?.version);
 
     const summary = computePaymentSummary(existing);
     if (!summary.isClosedBooking) {
@@ -1779,7 +2087,7 @@ router.post("/applications/:id/refund-determination", authManager, async (req, r
       note: `${decision === "refund_due" ? `Refund Pending: ₱${postSummary.refundDueRemaining.toLocaleString()}` : "No refund due for this cancellation"}${existing.cancellationFee > 0 ? ` · Cancellation Fee: ₱${existing.cancellationFee.toLocaleString()}` : ""}${note ? ` · ${note}` : ""}.`,
     });
 
-    await existing.save();
+    await saveVersioned(existing);
 
     await logAudit({
       action: "REFUND_DETERMINATION_UPDATED",
@@ -1823,6 +2131,7 @@ router.post("/applications/:id/refund-determination", authManager, async (req, r
       application: existing,
     });
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error updating refund determination:", error);
     return res.status(500).json({ error: "Failed to update refund determination." });
   }
@@ -1849,6 +2158,10 @@ router.post("/applications/:id/refunds", authManager, async (req, res) => {
         application: existing,
       });
     }
+    assertVersion(existing, req.body?.version);
+    const settings = await paymentConfig.getPaymentSettings();
+    if (!settings.refundsEnabled) return fail(res, 403, "Refunds are disabled.");
+    if (settings.adminRefundApproval && req.user.role !== "admin") return fail(res, 403, "An administrator must record and approve this refund.");
 
     const preSummary = computePaymentSummary(existing);
     if (preSummary.grossPaid <= 0) {
@@ -1933,6 +2246,8 @@ router.post("/applications/:id/refunds", authManager, async (req, res) => {
       referenceNumber,
       paymentMethod,
       recordedBy,
+      approvedBy: req.user.role === "admin" ? req.user.email : "",
+      approvedAt: req.user.role === "admin" ? now : null,
       recordedAt: now,
       notes: clean(req.body.notes),
       idempotencyKey,
@@ -1956,7 +2271,7 @@ router.post("/applications/:id/refunds", authManager, async (req, res) => {
       note: `Refunded ₱${requestedAmount.toLocaleString()} against ${linkedPayment.receiptNo || "original payment"} (${paymentMethod}). Ref: ${referenceNumber} · Reason: ${reason}. Total Refunded: ₱${postSummary.totalRefunded.toLocaleString()} of ₱${postSummary.grossPaid.toLocaleString()}.`,
     });
 
-    await existing.save();
+    await saveVersioned(existing);
     const createdRefund = existing.refunds[existing.refunds.length - 1];
 
     await logAudit({
@@ -1983,7 +2298,7 @@ router.post("/applications/:id/refunds", authManager, async (req, res) => {
       req,
     });
 
-    try {
+    if (settings.refundAlerts) try {
       await Notification.create({
         memberEmail: existing.memberEmail,
         title: "Refund Issued",
@@ -2002,6 +2317,7 @@ router.post("/applications/:id/refunds", authManager, async (req, res) => {
       application: existing,
     });
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error recording refund:", error);
     return res.status(500).json({ error: "Failed to record refund." });
   }
@@ -2024,6 +2340,7 @@ router.post("/applications/:id/review-flagged-payment", authManager, async (req,
         application: existing,
       });
     }
+    assertVersion(existing, req.body?.version);
 
     const outcome = clean(req.body.outcome);
     if (!["confirmed_received", "not_received_void"].includes(outcome)) {
@@ -2076,7 +2393,7 @@ router.post("/applications/:id/review-flagged-payment", authManager, async (req,
         note: `Confirmed ₱${Number(target.amount || 0).toLocaleString()} (${target.receiptNo || "OR"}) was received.${note ? ` Note: ${note}` : ""} Payment Status: ${postSummary.paymentStatus}.`,
       });
 
-      await existing.save();
+      await saveVersioned(existing);
 
       await logAudit({
         action: "FLAGGED_PAYMENT_CONFIRMED",
@@ -2141,7 +2458,7 @@ router.post("/applications/:id/review-flagged-payment", authManager, async (req,
       note: `Voided ₱${Number(target.amount || 0).toLocaleString()} (${target.receiptNo || "OR"}) on voided booking. Reason: ${note}. Balance Due: ₱${postSummary.balanceDue.toLocaleString()}.`,
     });
 
-    await existing.save();
+    await saveVersioned(existing);
 
     await logAudit({
       action: "FLAGGED_PAYMENT_VOIDED",
@@ -2166,6 +2483,7 @@ router.post("/applications/:id/review-flagged-payment", authManager, async (req,
       application: existing,
     });
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error reviewing flagged payment:", error);
     return res.status(500).json({ error: "Failed to review flagged payment." });
   }
@@ -2182,24 +2500,39 @@ router.post("/applications/:id/scan-gcash", authManager, async (req, res) => {
 
     const existing = await Application.findById(id);
     if (!existing) return fail(res, 404, "Booking not found.");
+    assertVersion(existing, req.body?.version);
     if (!existing.gcashProof) return fail(res, 400, "No GCash proof screenshot is attached to this booking.");
 
+    // Receipts saved by the local-upload fallback are stored as "/uploads/<file>"; read them from disk.
+    let localDataUrl = "";
+    const localMatch = String(existing.gcashProof).match(/^\/uploads\/([A-Za-z0-9._-]+\.(jpe?g|png|gif|webp))$/i);
+    if (localMatch) {
+      const filePath = require("path").join(__dirname, "..", "uploads", localMatch[1]);
+      try {
+        const buf = await require("fs").promises.readFile(filePath);
+        const mime = /jpe?g/i.test(localMatch[2]) ? "jpeg" : localMatch[2].toLowerCase();
+        localDataUrl = `data:image/${mime};base64,${buf.toString("base64")}`;
+      } catch {
+        return fail(res, 404, "The stored GCash receipt file could not be found on the server.");
+      }
+    }
+
     const result = await ocrService.scanGcashReceipt({
-      imageDataUrl: existing.gcashProof.startsWith("data:image/") ? existing.gcashProof : "",
+      imageDataUrl: localDataUrl || (existing.gcashProof.startsWith("data:image/") ? existing.gcashProof : ""),
       imageUrl: existing.gcashProof.startsWith("http") ? existing.gcashProof : "",
       expectedAmount: existing.totalAmount || null,
       excludeApplicationId: existing._id,
     });
 
     if (!result.ok) {
-      return res.status(result.disabled ? 403 : 422).json(result);
+      return res.status(result.disabled ? 403 : result.unavailable ? 503 : 422).json(result);
     }
 
     existing.gcashOcr = {
       ...result.extracted,
       scannedAt: new Date(),
     };
-    await existing.save();
+    await saveVersioned(existing);
 
     return res.json({
       ok: true,
@@ -2207,6 +2540,7 @@ router.post("/applications/:id/scan-gcash", authManager, async (req, res) => {
       application: existing,
     });
   } catch (err) {
+    rethrowConcurrency(err);
     console.error("Error scanning application GCash proof:", err);
     return res.status(500).json({ ok: false, error: "Failed to scan GCash receipt." });
   }

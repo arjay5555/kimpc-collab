@@ -3,6 +3,7 @@ import { api } from "../../services/api";
 import { useAuth } from "../../context/AuthContext";
 import AdminSidebar from "../../components/AdminSidebar";
 import AdminTopbar from "../../components/AdminTopbar";
+import IntegrationTestPanel from "../../components/IntegrationTestPanel";
 import "../../styles/admin-kimpc.css";
 
 function ApiSourceBadge({ isCustom }) {
@@ -37,88 +38,10 @@ function ApiSourceBadge({ isCustom }) {
   );
 }
 
-function formatExpected(expected) {
-  if (!Array.isArray(expected)) return String(expected);
-  const sorted = [...expected].sort((a, b) => a - b);
-  const min = sorted[0];
-  const max = sorted[sorted.length - 1];
-  if (sorted.length > 2 && max - min === sorted.length - 1) {
-    return `${min}–${max}`;
-  }
-  if (sorted.includes(120)) {
-    return "58–64 or 120";
-  }
-  if (sorted.length === 2 && sorted[1] - sorted[0] === 1) {
-    return `${sorted[0]}–${sorted[1]}`;
-  }
-  if (sorted.length === 2 && sorted[1] >= 100) {
-    return "48+";
-  }
-  return sorted.join(" or ");
-}
-
-function CharCountBadge({ current, expected, unit = "chars" }) {
-  const cleanVal = String(current || "").trim();
-  const len = cleanVal.length;
-  if (!len) return null;
-  const isMatch = Array.isArray(expected) ? expected.includes(len) : len === expected;
-  const label = formatExpected(expected);
-
-  return (
-    <div
-      style={{
-        display: "flex",
-        justifyContent: "flex-end",
-        alignItems: "center",
-        marginTop: "4px",
-      }}
-    >
-      <span
-        style={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "5px",
-          padding: "2px 8px",
-          borderRadius: "9999px",
-          fontSize: "0.69rem",
-          fontWeight: 600,
-          fontVariantNumeric: "tabular-nums",
-          letterSpacing: "0.01em",
-          background: isMatch ? "#ecfdf5" : "#fef2f2",
-          color: isMatch ? "#047857" : "#b91c1c",
-          border: `1px solid ${isMatch ? "#a7f3d0" : "#fecaca"}`,
-          transition: "all 0.15s ease",
-        }}
-      >
-        {isMatch ? (
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-            <polyline points="20 6 9 17 4 12" />
-          </svg>
-        ) : (
-          <span
-            style={{
-              width: "6px",
-              height: "6px",
-              borderRadius: "50%",
-              backgroundColor: "#ef4444",
-              display: "inline-block",
-              flexShrink: 0,
-            }}
-          />
-        )}
-        <span>
-          {len} / {label} {unit}
-        </span>
-      </span>
-    </div>
-  );
-}
-
 export default function AdminIntegrations() {
   const { user } = useAuth();
   const [settings, setSettings] = useState({
     googleLoginEnabled: true,
-    facebookLoginEnabled: false,
     recaptchaEnabled: true,
     weatherEnabled: true,
     oneSignalEnabled: true,
@@ -134,7 +57,6 @@ export default function AdminIntegrations() {
   // Customizable API Keys State
   const [apiKeys, setApiKeys] = useState({
     google: { clientId: "", clientSecret: "", isCustom: false, source: "default" },
-    facebook: { appId: "", appSecret: "", isCustom: false, source: "default" },
     recaptcha: { siteKey: "", secretKey: "", isCustom: false, source: "default" },
     weather: { apiKey: "", isCustom: false, source: "default" },
     oneSignal: { appId: "", restApiKey: "", isCustom: false, source: "default" },
@@ -145,24 +67,9 @@ export default function AdminIntegrations() {
     ocrSpace: { apiKey: "", isCustom: false, source: "default" },
   });
 
-  // Key form inputs
-  const [keyInputs, setKeyInputs] = useState({
-    google: { clientId: "", clientSecret: "" },
-    facebook: { appId: "", appSecret: "" },
-    recaptcha: { siteKey: "", secretKey: "" },
-    weather: { apiKey: "" },
-    oneSignal: { appId: "", restApiKey: "" },
-    cloudinary: { cloudName: "", apiKey: "", apiSecret: "" },
-    email: { user: "", pass: "", from: "" },
-    calendar: { clientId: "", clientSecret: "", redirectUri: "" },
-    ors: { apiKey: "" },
-    ocrSpace: { apiKey: "" },
-  });
-
   // Drawer expansion state (toggled via Edit icon)
   const [expandedKeys, setExpandedKeys] = useState({
     google: false,
-    facebook: false,
     recaptcha: false,
     weather: false,
     oneSignal: false,
@@ -173,23 +80,6 @@ export default function AdminIntegrations() {
     ocrSpace: false,
   });
 
-  // Reveal / Hide secrets toggle
-  const [revealSecrets, setRevealSecrets] = useState({
-    google: false,
-    facebook: false,
-    recaptcha: false,
-    weather: false,
-    oneSignal: false,
-    cloudinary: false,
-    email: false,
-    calendar: false,
-    ors: false,
-    ocrSpace: false,
-  });
-
-  // Individual saving state & feedback
-  const [keySaving, setKeySaving] = useState({});
-  const [keyFeedback, setKeyFeedback] = useState({});
 
   // 6-Digit PIN Security Modal State
   const [pinModal, setPinModal] = useState({
@@ -199,7 +89,6 @@ export default function AdminIntegrations() {
     isFirstPin: false,
   });
   // Page-session PIN authorization (persists across actions while on this page, resets upon navigating away)
-  const [isPinAuthorized, setIsPinAuthorized] = useState(false);
   const [adminHasPin, setAdminHasPin] = useState(null);
   const [pinDigits, setPinDigits] = useState(["", "", "", "", "", ""]);
   const [confirmPinDigits, setConfirmPinDigits] = useState(["", "", "", "", "", ""]);
@@ -246,10 +135,10 @@ export default function AdminIntegrations() {
     useRef(null),
   ];
 
-  // Reset page-level authorization whenever this component unmounts (admin navigates to another page)
+  // Stop the developer-authorization status polling when the admin leaves this page.
+  // (PIN approval is now requested per change, so there is no page-level authorization to reset.)
   useEffect(() => {
     return () => {
-      setIsPinAuthorized(false);
       if (devPollTimerRef.current) {
         clearInterval(devPollTimerRef.current);
       }
@@ -265,6 +154,7 @@ export default function AdminIntegrations() {
   }, [resendCooldown]);
 
   const handleClosePinModal = () => {
+    pinModal.onCancel?.();
     if (devPollTimerRef.current) {
       clearInterval(devPollTimerRef.current);
     }
@@ -290,11 +180,10 @@ export default function AdminIntegrations() {
           setDevAuthStatus("APPROVED");
           const callback = devAuthCallbackRef.current;
           setTimeout(() => {
-            setIsPinAuthorized(true);
             setPinModal({ open: false, actionDescription: "", onSuccess: null, isFirstPin: false });
             setDevAuthStep(false);
             if (typeof callback === "function") {
-              callback();
+              callback(reqId);
             }
           }, 900);
         } else if (st === "DENIED") {
@@ -322,7 +211,9 @@ export default function AdminIntegrations() {
     return () => window.removeEventListener("focus", handleFocusCheck);
   }, [devAuthStep, devAuthStatus, devAuthRequestId]);
 
-  const startDeveloperAuthorization = async (actionDesc, callback) => {
+  const currentPinProof = useRef(null);
+  const startDeveloperAuthorization = async (actionDesc, callback, pinProof = currentPinProof.current) => {
+    currentPinProof.current = pinProof;
     devPollResolvedRef.current = false;
     devAuthCallbackRef.current = callback;
     setDevAuthStep(true);
@@ -338,6 +229,8 @@ export default function AdminIntegrations() {
         body: {
           adminEmail,
           actionDescription: actionDesc || "Modify System Integrations",
+          pinProof,
+          ...pinModal.change,
         },
       });
 
@@ -404,11 +297,10 @@ export default function AdminIntegrations() {
       setDevAuthStatus("APPROVED");
       const callback = pinModal.onSuccess;
       setTimeout(() => {
-        setIsPinAuthorized(true);
         setPinModal({ open: false, actionDescription: "", onSuccess: null, isFirstPin: false });
         setDevAuthStep(false);
         if (typeof callback === "function") {
-          callback();
+          callback(devAuthRequestId);
         }
       }, 1200);
     } catch (err) {
@@ -498,15 +390,7 @@ export default function AdminIntegrations() {
     checkPinStatus();
   }, [user?.email]);
 
-  const requestPinAuthorization = async (actionDescription, onSuccess) => {
-    // If already authorized during this visit on the integrations page, proceed immediately!
-    if (isPinAuthorized) {
-      if (typeof onSuccess === "function") {
-        onSuccess();
-      }
-      return;
-    }
-
+  const requestPinAuthorization = async (actionDescription, onSuccess, change, onCancel) => {
     setPinDigits(["", "", "", "", "", ""]);
     setConfirmPinDigits(["", "", "", "", "", ""]);
     setPinError("");
@@ -526,7 +410,7 @@ export default function AdminIntegrations() {
     setPinModal({
       open: true,
       actionDescription,
-      onSuccess,
+      onSuccess, change, onCancel,
       isFirstPin: !hasPin,
     });
     setTimeout(() => {
@@ -568,7 +452,7 @@ export default function AdminIntegrations() {
       }
 
       // PIN Verified successfully! Now proceed to Step 2: System Developer Dual-Control Authorization
-      await startDeveloperAuthorization(pinModal.actionDescription, pinModal.onSuccess);
+      await startDeveloperAuthorization(pinModal.actionDescription, pinModal.onSuccess, res.data.deleteToken);
     } catch (err) {
       setPinError("Network error while verifying PIN.");
       setPinLoading(false);
@@ -615,8 +499,14 @@ export default function AdminIntegrations() {
       }
 
       setAdminHasPin(true);
-      // Initial PIN set! Now proceed to Step 2: System Developer Dual-Control Authorization
-      await startDeveloperAuthorization(pinModal.actionDescription, pinModal.onSuccess);
+      const proof = await api("/admin/verify-pin", { method: "POST", body: { pin: newPin } });
+      if (!proof.ok) {
+        setPinError(proof.data?.error || "PIN verification failed. Try again.");
+        setPinModal((modal) => ({ ...modal, isFirstPin: false }));
+        setPinLoading(false);
+        return;
+      }
+      await startDeveloperAuthorization(pinModal.actionDescription, pinModal.onSuccess, proof.data.deleteToken);
     } catch (err) {
       setPinError("Network error while setting initial PIN.");
       setPinLoading(false);
@@ -737,14 +627,17 @@ export default function AdminIntegrations() {
     }
   };
 
-  const handleRequestEdit = (serviceKey, serviceName) => {
+  const handleRequestEdit = (serviceKey) => {
     if (expandedKeys[serviceKey]) {
       setExpandedKeys((p) => ({ ...p, [serviceKey]: false }));
     } else {
-      requestPinAuthorization(`edit ${serviceName} credentials`, () => {
-        setExpandedKeys((p) => ({ ...p, [serviceKey]: true }));
-      });
+      setExpandedKeys((p) => ({ ...p, [serviceKey]: true }));
     }
+  };
+
+  // Applies the provider state returned after Test & Save activation or Use Default.
+  const applyIntegrationState = (id, st) => {
+    setApiKeys((p) => ({ ...p, [id]: { ...p[id], ...st, isCustom: st.mode === "custom" } }));
   };
 
   // 1. Fetch current integration switches & customizable keys
@@ -755,7 +648,6 @@ export default function AdminIntegrations() {
       if (res.ok && res.data) {
         setSettings({
           googleLoginEnabled: res.data.googleLoginEnabled ?? true,
-          facebookLoginEnabled: res.data.facebookLoginEnabled ?? false,
           recaptchaEnabled: res.data.recaptchaEnabled ?? true,
           weatherEnabled: res.data.weatherEnabled ?? true,
           oneSignalEnabled: res.data.oneSignalEnabled ?? true,
@@ -767,64 +659,21 @@ export default function AdminIntegrations() {
         });
       }
 
-      const keysRes = await api("/admin/integrations/keys", { skipCache: true });
-      if (keysRes.ok && keysRes.data?.data) {
-        const d = keysRes.data?.data || keysRes.data || {};
-        setApiKeys({
-          google: d.google || {},
-          facebook: d.facebook || {},
-          recaptcha: d.recaptcha || {},
-          weather: d.weather || {},
-          oneSignal: d.oneSignal || {},
-          cloudinary: d.cloudinary || {},
-          email: d.email || {},
-          calendar: d.calendar || {},
-          ors: d.ors || {},
-          ocrSpace: d.ocrSpace || {},
-        });
-
-        setKeyInputs({
-          google: {
-            clientId: d.google?.isCustom ? (d.google?.customClientId || "") : (d.google?.defaultClientId || ""),
-            clientSecret: d.google?.isCustom ? (d.google?.customClientSecret || "") : (d.google?.defaultClientSecret || ""),
-          },
-          facebook: {
-            appId: d.facebook?.isCustom ? (d.facebook?.customAppId || "") : (d.facebook?.defaultAppId || ""),
-            appSecret: d.facebook?.isCustom ? (d.facebook?.customAppSecret || "") : (d.facebook?.defaultAppSecret || ""),
-          },
-          recaptcha: {
-            siteKey: d.recaptcha?.isCustom ? (d.recaptcha?.customSiteKey || "") : (d.recaptcha?.defaultSiteKey || ""),
-            secretKey: d.recaptcha?.isCustom ? (d.recaptcha?.customSecretKey || "") : (d.recaptcha?.defaultSecretKey || ""),
-          },
-          weather: {
-            apiKey: d.weather?.isCustom ? (d.weather?.customKey || "") : (d.weather?.defaultKey || ""),
-          },
-          oneSignal: {
-            appId: d.oneSignal?.isCustom ? (d.oneSignal?.customAppId || "") : (d.oneSignal?.defaultAppId || ""),
-            restApiKey: d.oneSignal?.isCustom ? (d.oneSignal?.customRestApiKey || "") : (d.oneSignal?.defaultRestKey || ""),
-          },
-          cloudinary: {
-            cloudName: d.cloudinary?.isCustom ? (d.cloudinary?.customCloudName || "") : (d.cloudinary?.defaultCloudName || ""),
-            apiKey: d.cloudinary?.isCustom ? (d.cloudinary?.customApiKey || "") : (d.cloudinary?.defaultApiKey || ""),
-            apiSecret: d.cloudinary?.isCustom ? (d.cloudinary?.customApiSecret || "") : (d.cloudinary?.defaultApiSecret || ""),
-          },
-          email: {
-            user: d.email?.isCustom ? (d.email?.customUser || "") : (d.email?.defaultUser || ""),
-            pass: d.email?.isCustom ? (d.email?.customPass || "") : (d.email?.defaultPass || ""),
-            from: d.email?.isCustom ? (d.email?.customFrom || "") : (d.email?.defaultFrom || ""),
-          },
-          calendar: {
-            clientId: d.calendar?.isCustom ? (d.calendar?.customClientId || "") : (d.calendar?.defaultClientId || ""),
-            clientSecret: d.calendar?.isCustom ? (d.calendar?.customClientSecret || "") : (d.calendar?.defaultClientSecret || ""),
-            redirectUri: d.calendar?.isCustom ? (d.calendar?.customRedirectUri || "") : (d.calendar?.defaultRedirectUri || ""),
-          },
-          ors: {
-            apiKey: d.ors?.isCustom ? (d.ors?.customKey || "") : (d.ors?.defaultKey || ""),
-          },
-          ocrSpace: {
-            apiKey: d.ocrSpace?.isCustom ? (d.ocrSpace?.customKey || "") : (d.ocrSpace?.defaultKey || ""),
-          },
-        });
+      // Active Default/Custom state per integration (secrets are masked by the server).
+      const cfgRes = await api("/admin/integrations/config", { skipCache: true });
+      if (cfgRes.ok && cfgRes.data?.providers) {
+        const next = {};
+        for (const [id, st] of Object.entries(cfgRes.data.providers)) {
+          next[id] = { ...st, isCustom: st.mode === "custom" };
+        }
+        setApiKeys(next);
+      } else {
+        // Without this the credential panels would wait forever for field definitions.
+        const loadError =
+          cfgRes.status === 404
+            ? "The server does not have the Test & Save endpoints. Restart the backend so it runs the latest code."
+            : cfgRes.data?.error || "Could not load integration settings.";
+        setApiKeys((p) => Object.fromEntries(Object.entries(p).map(([id, st]) => [id, { ...st, loadError }])));
       }
     } catch (err) {
       console.error("Error fetching integrations:", err);
@@ -838,6 +687,14 @@ export default function AdminIntegrations() {
     fetchSettingsAndKeys();
   }, []);
 
+  const authorizedIntegrationChange = (endpoint, change, description) => new Promise((resolve) => {
+    requestPinAuthorization(description, async (approvalId) => {
+      try { resolve(await api(endpoint, { method: "POST", body: { ...change, approvalId } })); }
+      catch { resolve({ ok: false, data: { error: "Could not save the approved change." } }); }
+    }, { endpoint, change: { enabled: change.enabled, expectedVersion: change.expectedVersion, testId: change.testId } },
+    () => resolve({ ok: false, data: { error: "Approval cancelled." } }));
+  });
+
   // Update a single setting switch with dual-route guarantee (dedicated endpoint + fallback PUT)
   const updateSetting = async (endpoint, key, value, label) => {
     const previous = settings[key];
@@ -845,19 +702,7 @@ export default function AdminIntegrations() {
     setFeedback({ message: `Updating ${label}...`, isError: false });
 
     try {
-      // 1. Try dedicated endpoint first (e.g. /admin/settings/google-login)
-      let res = await api(endpoint, {
-        method: "POST",
-        body: { enabled: value },
-      });
-
-      // 2. Also try PUT /admin/settings as reliable fallback
-      if (!res.ok) {
-        res = await api("/admin/settings", {
-          method: "PUT",
-          body: { [key]: value },
-        });
-      }
+      const res = await authorizedIntegrationChange(endpoint, { enabled: value }, (value ? "Enable " : "Disable ") + label);
 
       if (!res.ok) {
         setSettings((prev) => ({ ...prev, [key]: previous }));
@@ -879,616 +724,43 @@ export default function AdminIntegrations() {
   // Toggle handlers mapped to both dedicated routes and PUT with 6-digit PIN protection
   const handleToggleGoogle = () => {
     const nextState = !settings.googleLoginEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Google Sign-In`, () => {
-      updateSetting("/admin/settings/google-login", "googleLoginEnabled", nextState, "Google Sign-In");
-    });
+    updateSetting("/admin/settings/google-login", "googleLoginEnabled", nextState, "Google Sign-In");
   };
-  const handleToggleFacebook = () => {
-    const nextState = !settings.facebookLoginEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Facebook Sign-In`, () => {
-      updateSetting("/admin/settings/facebook-login", "facebookLoginEnabled", nextState, "Facebook Sign-In");
-    });
-  };
+
   const handleToggleRecaptcha = () => {
     const nextState = !settings.recaptchaEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Google reCAPTCHA v2`, () => {
-      updateSetting("/admin/settings/recaptcha", "recaptchaEnabled", nextState, "Google reCAPTCHA v2");
-    });
+    updateSetting("/admin/settings/recaptcha", "recaptchaEnabled", nextState, "Google reCAPTCHA v2");
   };
   const handleToggleWeather = () => {
     const nextState = !settings.weatherEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Kalilangan Weather Forecast API`, () => {
-      updateSetting("/admin/settings/weather", "weatherEnabled", nextState, "Kalilangan Weather Forecast API");
-    });
+    updateSetting("/admin/settings/weather", "weatherEnabled", nextState, "Kalilangan Weather Forecast API");
   };
   const handleToggleOrs = () => {
     const nextState = !settings.orsEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} OpenRouteService Maps & Routing`, () => {
-      updateSetting("/admin/settings/ors", "orsEnabled", nextState, "OpenRouteService Maps & Routing");
-    });
+    updateSetting("/admin/settings/ors", "orsEnabled", nextState, "OpenRouteService Maps & Routing");
   };
   const handleToggleOcrSpace = () => {
     const nextState = !settings.ocrSpaceEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} OCR.space GCash Receipt Scanner`, () => {
-      updateSetting("/admin/settings/ocr-space", "ocrSpaceEnabled", nextState, "OCR.space GCash Receipt Scanner");
-    });
+    updateSetting("/admin/settings/ocr-space", "ocrSpaceEnabled", nextState, "OCR.space GCash Receipt Scanner");
   };
   const handleToggleOneSignal = () => {
     const nextState = !settings.oneSignalEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} OneSignal Web Push`, () => {
-      updateSetting("/admin/settings/onesignal", "oneSignalEnabled", nextState, "OneSignal Web Push");
-    });
+    updateSetting("/admin/settings/onesignal", "oneSignalEnabled", nextState, "OneSignal Web Push");
   };
   const handleToggleCloudinary = () => {
     const nextState = !settings.cloudinaryEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Cloudinary Media Storage`, () => {
-      updateSetting("/admin/settings/cloudinary", "cloudinaryEnabled", nextState, "Cloudinary Media Storage");
-    });
+    updateSetting("/admin/settings/cloudinary", "cloudinaryEnabled", nextState, "Cloudinary Media Storage");
   };
   const handleToggleEmailReset = () => {
     const nextState = !settings.emailResetEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Gmail Password Reset Service`, () => {
-      updateSetting("/admin/settings/email-reset", "emailResetEnabled", nextState, "Gmail Password Reset Service");
-    });
+    updateSetting("/admin/settings/email-reset", "emailResetEnabled", nextState, "Gmail Password Reset Service");
   };
   const handleToggleGoogleCalendar = () => {
     const nextState = !settings.googleCalendarEnabled;
-    requestPinAuthorization(`${nextState ? "enable" : "disable"} Google Calendar Integration`, () => {
-      updateSetting("/admin/settings/google-calendar", "googleCalendarEnabled", nextState, "Google Calendar Integration");
-    });
+    updateSetting("/admin/settings/google-calendar", "googleCalendarEnabled", nextState, "Google Calendar Integration");
   };
 
   // Save / Reset Handlers for Customizable Keys
-  const handleSaveGoogleKeys = async () => {
-    setKeySaving((p) => ({ ...p, google: true }));
-    setKeyFeedback((p) => ({ ...p, google: null }));
-    try {
-      const res = await api("/admin/integrations/keys/google", {
-        method: "POST",
-        body: {
-          clientId: keyInputs.google.clientId.trim(),
-          clientSecret: keyInputs.google.clientSecret.trim(),
-        },
-      });
-      if (!res.ok) {
-        setKeyFeedback((p) => ({ ...p, google: { isError: true, message: res.data?.error || "Failed to update Google credentials." } }));
-      } else {
-        setKeyFeedback((p) => ({ ...p, google: { isError: false, message: "Google credentials saved & written to server/.env successfully!" } }));
-        fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, google: null })), 4000);
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, google: { isError: true, message: "Network error saving Google credentials." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, google: false }));
-    }
-  };
-
-  const handleResetGoogleKeys = async () => {
-    if (!window.confirm("Reset Google credentials to default system code keys?")) return;
-    setKeySaving((p) => ({ ...p, google: true }));
-    try {
-      const res = await api("/admin/integrations/keys/google/reset", { method: "POST" });
-      if (res.ok) {
-        const defs = res.data?.defaultKeys || {
-          clientId: apiKeys.google?.defaultClientId || "",
-          clientSecret: apiKeys.google?.defaultClientSecret || "",
-        };
-        setKeyInputs((p) => ({
-          ...p,
-          google: {
-            clientId: defs.clientId || "",
-            clientSecret: defs.clientSecret || "",
-          },
-        }));
-        setKeyFeedback((p) => ({ ...p, google: { isError: false, message: "Reset to default system credentials." } }));
-        await fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, google: null })), 4000);
-      } else {
-        setKeyFeedback((p) => ({ ...p, google: { isError: true, message: res.data?.error || "Failed to reset Google credentials." } }));
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, google: { isError: true, message: "Network error resetting Google credentials." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, google: false }));
-    }
-  };
-
-  const handleSaveFacebookKeys = async () => {
-    setKeySaving((p) => ({ ...p, facebook: true }));
-    setKeyFeedback((p) => ({ ...p, facebook: null }));
-    try {
-      const res = await api("/admin/integrations/keys/facebook", {
-        method: "POST",
-        body: {
-          appId: keyInputs.facebook.appId.trim(),
-          appSecret: keyInputs.facebook.appSecret.trim(),
-        },
-      });
-      if (!res.ok) {
-        setKeyFeedback((p) => ({ ...p, facebook: { isError: true, message: res.data?.error || "Failed to update Facebook credentials." } }));
-      } else {
-        setKeyFeedback((p) => ({ ...p, facebook: { isError: false, message: "Facebook credentials saved & written to server/.env successfully!" } }));
-        fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, facebook: null })), 4000);
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, facebook: { isError: true, message: "Network error saving Facebook credentials." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, facebook: false }));
-    }
-  };
-
-  const handleResetFacebookKeys = async () => {
-    if (!window.confirm("Reset Facebook credentials to default system code keys?")) return;
-    setKeySaving((p) => ({ ...p, facebook: true }));
-    try {
-      const res = await api("/admin/integrations/keys/facebook/reset", { method: "POST" });
-      if (res.ok) {
-        const defs = res.data?.defaultKeys || {
-          appId: apiKeys.facebook?.defaultAppId || "",
-          appSecret: apiKeys.facebook?.defaultAppSecret || "",
-        };
-        setKeyInputs((p) => ({
-          ...p,
-          facebook: {
-            appId: defs.appId || "",
-            appSecret: defs.appSecret || "",
-          },
-        }));
-        setKeyFeedback((p) => ({ ...p, facebook: { isError: false, message: "Reset to default system credentials." } }));
-        await fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, facebook: null })), 4000);
-      } else {
-        setKeyFeedback((p) => ({ ...p, facebook: { isError: true, message: res.data?.error || "Failed to reset Facebook credentials." } }));
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, facebook: { isError: true, message: "Network error resetting Facebook credentials." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, facebook: false }));
-    }
-  };
-
-  const handleSaveRecaptchaKeys = async () => {
-    setKeySaving((p) => ({ ...p, recaptcha: true }));
-    setKeyFeedback((p) => ({ ...p, recaptcha: null }));
-    try {
-      const res = await api("/admin/integrations/keys/recaptcha", {
-        method: "POST",
-        body: {
-          siteKey: keyInputs.recaptcha.siteKey.trim(),
-          secretKey: keyInputs.recaptcha.secretKey.trim(),
-        },
-      });
-      if (!res.ok) {
-        setKeyFeedback((p) => ({ ...p, recaptcha: { isError: true, message: res.data?.error || "Failed to update reCAPTCHA keys." } }));
-      } else {
-        setKeyFeedback((p) => ({ ...p, recaptcha: { isError: false, message: "reCAPTCHA keys saved & written to server/.env successfully!" } }));
-        fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, recaptcha: null })), 4000);
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, recaptcha: { isError: true, message: "Network error saving reCAPTCHA keys." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, recaptcha: false }));
-    }
-  };
-
-  const handleResetRecaptchaKeys = async () => {
-    if (!window.confirm("Reset reCAPTCHA keys to default system code keys?")) return;
-    setKeySaving((p) => ({ ...p, recaptcha: true }));
-    try {
-      const res = await api("/admin/integrations/keys/recaptcha/reset", { method: "POST" });
-      if (res.ok) {
-        const defs = res.data?.defaultKeys || {
-          siteKey: apiKeys.recaptcha?.defaultSiteKey || "",
-          secretKey: apiKeys.recaptcha?.defaultSecretKey || "",
-        };
-        setKeyInputs((p) => ({
-          ...p,
-          recaptcha: {
-            siteKey: defs.siteKey || "",
-            secretKey: defs.secretKey || "",
-          },
-        }));
-        setKeyFeedback((p) => ({ ...p, recaptcha: { isError: false, message: "Reset to default system credentials." } }));
-        await fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, recaptcha: null })), 4000);
-      } else {
-        setKeyFeedback((p) => ({ ...p, recaptcha: { isError: true, message: res.data?.error || "Failed to reset reCAPTCHA keys." } }));
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, recaptcha: { isError: true, message: "Network error resetting reCAPTCHA keys." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, recaptcha: false }));
-    }
-  };
-
-  const handleSaveWeatherKey = async () => {
-    setKeySaving((p) => ({ ...p, weather: true }));
-    setKeyFeedback((p) => ({ ...p, weather: null }));
-    try {
-      const res = await api("/admin/integrations/keys/weather", {
-        method: "POST",
-        body: {
-          apiKey: keyInputs.weather.apiKey.trim(),
-        },
-      });
-      if (!res.ok) {
-        setKeyFeedback((p) => ({ ...p, weather: { isError: true, message: res.data?.error || "Failed to update Weather API key." } }));
-      } else {
-        setKeyFeedback((p) => ({ ...p, weather: { isError: false, message: "Weather API key saved & written to server/.env successfully!" } }));
-        fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, weather: null })), 4000);
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, weather: { isError: true, message: "Network error saving Weather API key." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, weather: false }));
-    }
-  };
-
-  const handleResetWeatherKey = async () => {
-    if (!window.confirm("Reset Weather API key to default system code key?")) return;
-    setKeySaving((p) => ({ ...p, weather: true }));
-    try {
-      const res = await api("/admin/integrations/keys/weather/reset", { method: "POST" });
-      if (res.ok) {
-        const defs = res.data?.defaultKeys || {
-          apiKey: apiKeys.weather?.defaultKey || "",
-        };
-        setKeyInputs((p) => ({
-          ...p,
-          weather: {
-            apiKey: defs.apiKey || "",
-          },
-        }));
-        setKeyFeedback((p) => ({ ...p, weather: { isError: false, message: "Reset to default system credentials." } }));
-        await fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, weather: null })), 4000);
-      } else {
-        setKeyFeedback((p) => ({ ...p, weather: { isError: true, message: res.data?.error || "Failed to reset Weather API key." } }));
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, weather: { isError: true, message: "Network error resetting Weather API key." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, weather: false }));
-    }
-  };
-
-  const handleSaveOrsKey = async () => {
-    setKeySaving((p) => ({ ...p, ors: true }));
-    setKeyFeedback((p) => ({ ...p, ors: null }));
-    try {
-      const res = await api("/admin/integrations/keys/ors", {
-        method: "POST",
-        body: {
-          apiKey: keyInputs.ors.apiKey.trim(),
-        },
-      });
-      if (!res.ok) {
-        setKeyFeedback((p) => ({ ...p, ors: { isError: true, message: res.data?.error || "Failed to update OpenRouteService API key." } }));
-      } else {
-        setKeyFeedback((p) => ({ ...p, ors: { isError: false, message: "OpenRouteService API key saved & written to server/.env successfully!" } }));
-        fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, ors: null })), 4000);
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, ors: { isError: true, message: "Network error saving OpenRouteService API key." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, ors: false }));
-    }
-  };
-
-  const handleResetOrsKey = async () => {
-    if (!window.confirm("Reset OpenRouteService API key to default system code key?")) return;
-    setKeySaving((p) => ({ ...p, ors: true }));
-    try {
-      const res = await api("/admin/integrations/keys/ors/reset", { method: "POST" });
-      if (res.ok) {
-        const defs = res.data?.defaultKeys || {
-          apiKey: apiKeys.ors?.defaultKey || "",
-        };
-        setKeyInputs((p) => ({
-          ...p,
-          ors: {
-            apiKey: defs.apiKey || "",
-          },
-        }));
-        setKeyFeedback((p) => ({ ...p, ors: { isError: false, message: "Reset to default system credentials." } }));
-        await fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, ors: null })), 4000);
-      } else {
-        setKeyFeedback((p) => ({ ...p, ors: { isError: true, message: res.data?.error || "Failed to reset OpenRouteService API key." } }));
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, ors: { isError: true, message: "Network error resetting OpenRouteService API key." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, ors: false }));
-    }
-  };
-
-  const handleSaveOcrSpaceKey = async () => {
-    setKeySaving((p) => ({ ...p, ocrSpace: true }));
-    setKeyFeedback((p) => ({ ...p, ocrSpace: null }));
-    try {
-      const res = await api("/admin/integrations/keys/ocr-space", {
-        method: "POST",
-        body: {
-          apiKey: keyInputs.ocrSpace.apiKey.trim(),
-        },
-      });
-      if (!res.ok) {
-        setKeyFeedback((p) => ({ ...p, ocrSpace: { isError: true, message: res.data?.error || "Failed to update OCR.space API key." } }));
-      } else {
-        setKeyFeedback((p) => ({ ...p, ocrSpace: { isError: false, message: "OCR.space API key saved & written to server/.env successfully!" } }));
-        fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, ocrSpace: null })), 4000);
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, ocrSpace: { isError: true, message: "Network error saving OCR.space API key." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, ocrSpace: false }));
-    }
-  };
-
-  const handleResetOcrSpaceKey = async () => {
-    if (!window.confirm("Reset OCR.space API key to default system code key?")) return;
-    setKeySaving((p) => ({ ...p, ocrSpace: true }));
-    try {
-      const res = await api("/admin/integrations/keys/ocr-space/reset", { method: "POST" });
-      if (res.ok) {
-        const defs = res.data?.defaultKeys || {
-          apiKey: apiKeys.ocrSpace?.defaultKey || "",
-        };
-        setKeyInputs((p) => ({
-          ...p,
-          ocrSpace: {
-            apiKey: defs.apiKey || "",
-          },
-        }));
-        setKeyFeedback((p) => ({ ...p, ocrSpace: { isError: false, message: "Reset to default system credentials." } }));
-        await fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, ocrSpace: null })), 4000);
-      } else {
-        setKeyFeedback((p) => ({ ...p, ocrSpace: { isError: true, message: res.data?.error || "Failed to reset OCR.space API key." } }));
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, ocrSpace: { isError: true, message: "Network error resetting OCR.space API key." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, ocrSpace: false }));
-    }
-  };
-
-  const handleSaveOneSignalKeys = async () => {
-    setKeySaving((p) => ({ ...p, oneSignal: true }));
-    setKeyFeedback((p) => ({ ...p, oneSignal: null }));
-    try {
-      const res = await api("/admin/integrations/keys/onesignal", {
-        method: "POST",
-        body: {
-          appId: keyInputs.oneSignal.appId.trim(),
-          restApiKey: keyInputs.oneSignal.restApiKey.trim(),
-        },
-      });
-      if (!res.ok) {
-        setKeyFeedback((p) => ({ ...p, oneSignal: { isError: true, message: res.data?.error || "Failed to update OneSignal credentials." } }));
-      } else {
-        setKeyFeedback((p) => ({ ...p, oneSignal: { isError: false, message: "OneSignal credentials saved & written to server/.env successfully!" } }));
-        fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, oneSignal: null })), 4000);
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, oneSignal: { isError: true, message: "Network error saving OneSignal credentials." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, oneSignal: false }));
-    }
-  };
-
-  const handleResetOneSignalKeys = async () => {
-    if (!window.confirm("Reset OneSignal credentials to default system code keys?")) return;
-    setKeySaving((p) => ({ ...p, oneSignal: true }));
-    try {
-      const res = await api("/admin/integrations/keys/onesignal/reset", { method: "POST" });
-      if (res.ok) {
-        const defs = res.data?.defaultKeys || {
-          appId: apiKeys.oneSignal?.defaultAppId || "",
-          restApiKey: apiKeys.oneSignal?.defaultRestKey || "",
-        };
-        setKeyInputs((p) => ({
-          ...p,
-          oneSignal: {
-            appId: defs.appId || "",
-            restApiKey: defs.restApiKey || "",
-          },
-        }));
-        setKeyFeedback((p) => ({ ...p, oneSignal: { isError: false, message: "Reset to default system credentials." } }));
-        await fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, oneSignal: null })), 4000);
-      } else {
-        setKeyFeedback((p) => ({ ...p, oneSignal: { isError: true, message: res.data?.error || "Failed to reset OneSignal credentials." } }));
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, oneSignal: { isError: true, message: "Network error resetting OneSignal credentials." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, oneSignal: false }));
-    }
-  };
-
-  const handleSaveCloudinaryKeys = async () => {
-    setKeySaving((p) => ({ ...p, cloudinary: true }));
-    setKeyFeedback((p) => ({ ...p, cloudinary: null }));
-    try {
-      const res = await api("/admin/integrations/keys/cloudinary", {
-        method: "POST",
-        body: {
-          cloudName: keyInputs.cloudinary.cloudName.trim(),
-          apiKey: keyInputs.cloudinary.apiKey.trim(),
-          apiSecret: keyInputs.cloudinary.apiSecret.trim(),
-        },
-      });
-      if (!res.ok) {
-        setKeyFeedback((p) => ({ ...p, cloudinary: { isError: true, message: res.data?.error || "Failed to update Cloudinary credentials." } }));
-      } else {
-        setKeyFeedback((p) => ({ ...p, cloudinary: { isError: false, message: "Cloudinary credentials saved & written to server/.env successfully!" } }));
-        fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, cloudinary: null })), 4000);
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, cloudinary: { isError: true, message: "Network error saving Cloudinary credentials." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, cloudinary: false }));
-    }
-  };
-
-  const handleResetCloudinaryKeys = async () => {
-    if (!window.confirm("Reset Cloudinary credentials to default system code keys?")) return;
-    setKeySaving((p) => ({ ...p, cloudinary: true }));
-    try {
-      const res = await api("/admin/integrations/keys/cloudinary/reset", { method: "POST" });
-      if (res.ok) {
-        const defs = res.data?.defaultKeys || {
-          cloudName: apiKeys.cloudinary?.defaultCloudName || "",
-          apiKey: apiKeys.cloudinary?.defaultApiKey || "",
-          apiSecret: apiKeys.cloudinary?.defaultApiSecret || "",
-        };
-        setKeyInputs((p) => ({
-          ...p,
-          cloudinary: {
-            cloudName: defs.cloudName || "",
-            apiKey: defs.apiKey || "",
-            apiSecret: defs.apiSecret || "",
-          },
-        }));
-        setKeyFeedback((p) => ({ ...p, cloudinary: { isError: false, message: "Reset to default system credentials." } }));
-        await fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, cloudinary: null })), 4000);
-      } else {
-        setKeyFeedback((p) => ({ ...p, cloudinary: { isError: true, message: res.data?.error || "Failed to reset Cloudinary credentials." } }));
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, cloudinary: { isError: true, message: "Network error resetting Cloudinary credentials." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, cloudinary: false }));
-    }
-  };
-
-  const handleSaveEmailKeys = async () => {
-    setKeySaving((p) => ({ ...p, email: true }));
-    setKeyFeedback((p) => ({ ...p, email: null }));
-    try {
-      const res = await api("/admin/integrations/keys/email", {
-        method: "POST",
-        body: {
-          user: keyInputs.email.user.trim(),
-          pass: keyInputs.email.pass.trim(),
-          from: keyInputs.email.from.trim(),
-        },
-      });
-      if (!res.ok) {
-        setKeyFeedback((p) => ({ ...p, email: { isError: true, message: res.data?.error || "Failed to update Gmail SMTP credentials." } }));
-      } else {
-        setKeyFeedback((p) => ({ ...p, email: { isError: false, message: "Gmail SMTP credentials saved & written to server/.env successfully!" } }));
-        fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, email: null })), 4000);
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, email: { isError: true, message: "Network error saving Gmail SMTP credentials." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, email: false }));
-    }
-  };
-
-  const handleResetEmailKeys = async () => {
-    if (!window.confirm("Reset Gmail SMTP credentials to default system code keys?")) return;
-    setKeySaving((p) => ({ ...p, email: true }));
-    try {
-      const res = await api("/admin/integrations/keys/email/reset", { method: "POST" });
-      if (res.ok) {
-        const defs = res.data?.defaultKeys || {
-          user: apiKeys.email?.defaultUser || "",
-          pass: apiKeys.email?.defaultPass || "",
-          from: apiKeys.email?.defaultFrom || "",
-        };
-        setKeyInputs((p) => ({
-          ...p,
-          email: {
-            user: defs.user || "",
-            pass: defs.pass || "",
-            from: defs.from || "",
-          },
-        }));
-        setKeyFeedback((p) => ({ ...p, email: { isError: false, message: "Reset to default system credentials." } }));
-        await fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, email: null })), 4000);
-      } else {
-        setKeyFeedback((p) => ({ ...p, email: { isError: true, message: res.data?.error || "Failed to reset Gmail SMTP credentials." } }));
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, email: { isError: true, message: "Network error resetting Gmail SMTP credentials." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, email: false }));
-    }
-  };
-
-  const handleSaveCalendarKeys = async () => {
-    setKeySaving((p) => ({ ...p, calendar: true }));
-    setKeyFeedback((p) => ({ ...p, calendar: null }));
-    try {
-      const res = await api("/admin/integrations/keys/calendar", {
-        method: "POST",
-        body: {
-          clientId: keyInputs.calendar.clientId.trim(),
-          clientSecret: keyInputs.calendar.clientSecret.trim(),
-          redirectUri: keyInputs.calendar.redirectUri.trim(),
-        },
-      });
-      if (!res.ok) {
-        setKeyFeedback((p) => ({ ...p, calendar: { isError: true, message: res.data?.error || "Failed to update Google Calendar credentials." } }));
-      } else {
-        setKeyFeedback((p) => ({ ...p, calendar: { isError: false, message: "Google Calendar credentials saved & written to server/.env successfully!" } }));
-        fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, calendar: null })), 4000);
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, calendar: { isError: true, message: "Network error saving Google Calendar credentials." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, calendar: false }));
-    }
-  };
-
-  const handleResetCalendarKeys = async () => {
-    if (!window.confirm("Reset Google Calendar credentials to default system code keys?")) return;
-    setKeySaving((p) => ({ ...p, calendar: true }));
-    try {
-      const res = await api("/admin/integrations/keys/calendar/reset", { method: "POST" });
-      if (res.ok) {
-        const defs = res.data?.defaultKeys || {
-          clientId: apiKeys.calendar?.defaultClientId || "",
-          clientSecret: apiKeys.calendar?.defaultClientSecret || "",
-          redirectUri: apiKeys.calendar?.defaultRedirectUri || "",
-        };
-        setKeyInputs((p) => ({
-          ...p,
-          calendar: {
-            clientId: defs.clientId || "",
-            clientSecret: defs.clientSecret || "",
-            redirectUri: defs.redirectUri || "",
-          },
-        }));
-        setKeyFeedback((p) => ({ ...p, calendar: { isError: false, message: "Reset to default system credentials." } }));
-        await fetchSettingsAndKeys();
-        setTimeout(() => setKeyFeedback((p) => ({ ...p, calendar: null })), 4000);
-      } else {
-        setKeyFeedback((p) => ({ ...p, calendar: { isError: true, message: res.data?.error || "Failed to reset Google Calendar credentials." } }));
-      }
-    } catch {
-      setKeyFeedback((p) => ({ ...p, calendar: { isError: true, message: "Network error resetting Google Calendar credentials." } }));
-    } finally {
-      setKeySaving((p) => ({ ...p, calendar: false }));
-    }
-  };
-
   return (
     <div className="wz-dashboard-container">
       {/* ================= Left Navigation Sidebar ================= */}
@@ -1502,7 +774,6 @@ export default function AdminIntegrations() {
           subtitle="Configure third-party service connections, custom API credentials (.env), and operational switches."
           settings={settings}
           onToggleGoogle={handleToggleGoogle}
-          onToggleFacebook={handleToggleFacebook}
           onToggleRecaptcha={handleToggleRecaptcha}
           onToggleWeather={handleToggleWeather}
           onToggleOneSignal={handleToggleOneSignal}
@@ -1686,449 +957,12 @@ export default function AdminIntegrations() {
 
             {/* Custom Google Keys Expandable Drawer */}
             {expandedKeys.google && (
-              <div
-                style={{
-                  background: "#f8fafc",
-                  padding: "18px 24px",
-                  borderTop: "1px solid #f1f5f9",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                  <div style={{ fontSize: "0.82rem", fontWeight: 700, color: "#334155" }}>
-                    Configure Custom Google OAuth Credentials (.env)
-                  </div>
-                  <span
-                    style={{
-                      fontSize: "0.72rem",
-                      fontWeight: 700,
-                      padding: "2px 8px",
-                      borderRadius: "6px",
-                      background: apiKeys.google?.isCustom ? "#dcfce7" : "#e2e8f0",
-                      color: apiKeys.google?.isCustom ? "#15803d" : "#475569",
-                    }}
-                  >
-                    Active API: {apiKeys.google?.isCustom ? "Custom" : "Default"}
-                  </span>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      GOOGLE_CLIENT_ID
-                    </label>
-                    <input
-                      type="text"
-                      name="kimpc_custom_google_client_id"
-                      id="kimpc_custom_google_client_id"
-                      autoComplete="one-time-code"
-                      autoCorrect="off"
-                      spellCheck="false"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                      className="wz-form-input"
-                      style={{ fontSize: "0.82rem", background: "#ffffff" }}
-                      placeholder={apiKeys.google?.defaultClientIdMasked ? `Example (Default): ${apiKeys.google.defaultClientIdMasked}` : "e.g. 1047648325603-...apps.googleusercontent.com"}
-                      value={keyInputs.google.clientId}
-                      onChange={(e) => setKeyInputs((p) => ({ ...p, google: { ...p.google, clientId: e.target.value } }))}
-                    />
-                    <CharCountBadge current={keyInputs.google.clientId} expected={[70, 71, 72, 73, 74, 75]} unit="chars" />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      GOOGLE_CLIENT_SECRET
-                    </label>
-                    <div style={{ display: "flex", gap: "6px" }}>
-                      <input
-                        type={revealSecrets.google ? "text" : "password"}
-                        name="kimpc_custom_google_client_secret"
-                        id="kimpc_custom_google_client_secret"
-                        autoComplete="new-password"
-                        autoCorrect="off"
-                        spellCheck="false"
-                        data-lpignore="true"
-                        data-1p-ignore="true"
-                        data-bwignore="true"
-                        data-form-type="other"
-                        className="wz-form-input"
-                        style={{ fontSize: "0.82rem", background: "#ffffff", flex: 1 }}
-                        placeholder={apiKeys.google?.defaultClientSecretMasked ? `Example (Default): ${apiKeys.google.defaultClientSecretMasked}` : "e.g. GOCSPX-..."}
-                        value={keyInputs.google.clientSecret}
-                        onChange={(e) => setKeyInputs((p) => ({ ...p, google: { ...p.google, clientSecret: e.target.value } }))}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setRevealSecrets((p) => ({ ...p, google: !p.google }))}
-                        title={revealSecrets.google ? "Hide secret" : "Reveal secret"}
-                        style={{
-                          width: "38px",
-                          height: "38px",
-                          background: "#ffffff",
-                          border: "1px solid #cbd5e1",
-                          borderRadius: "8px",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          cursor: "pointer",
-                          color: revealSecrets.google ? "#166534" : "#64748b",
-                          flexShrink: 0,
-                          transition: "all 0.15s ease",
-                        }}
-                      >
-                        {revealSecrets.google ? (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-                            <line x1="1" y1="1" x2="23" y2="23" />
-                          </svg>
-                        ) : (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                            <circle cx="12" cy="12" r="3" />
-                          </svg>
-                        )}
-                      </button>
-                    </div>
-                    <CharCountBadge current={keyInputs.google.clientSecret} expected={35} unit="chars" />
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "14px", flexWrap: "wrap", gap: "10px" }}>
-                  <span style={{ fontSize: "0.76rem", color: "#64748b" }}>
-                    Leave blank or click Reset to Default to revert back to system code keys.
-                  </span>
-                  <div style={{ display: "flex", gap: "10px" }}>
-                    {apiKeys.google?.isCustom && (
-                      <button
-                        type="button"
-                        onClick={handleResetGoogleKeys}
-                        disabled={keySaving.google}
-                        style={{
-                          padding: "7px 14px",
-                          background: "#fff1f2",
-                          color: "#be123c",
-                          border: "1px solid #fecdd3",
-                          borderRadius: "8px",
-                          fontSize: "0.8rem",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        Reset to Default
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveGoogleKeys}
-                      disabled={keySaving.google}
-                      style={{
-                        padding: "7px 16px",
-                        background: "#0f172a",
-                        color: "#ffffff",
-                        border: "none",
-                        borderRadius: "8px",
-                        fontSize: "0.8rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {keySaving.google ? "Saving to .env..." : "Save Credentials"}
-                    </button>
-                  </div>
-                </div>
-
-                {keyFeedback.google && (
-                  <div
-                    style={{
-                      marginTop: "10px",
-                      fontSize: "0.8rem",
-                      color: keyFeedback.google.isError ? "#b91c1c" : "#15803d",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {keyFeedback.google.message}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* ================= 2. Facebook Sign-In ================= */}
-          <div style={{ borderBottom: "1px solid #f1f5f9" }}>
-            <div
-              className="wz-integration-row"
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                padding: "16px 24px",
-                background: "#ffffff",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
-                <div
-                  style={{
-                    width: "42px",
-                    height: "42px",
-                    borderRadius: "10px",
-                    background: "#ffffff",
-                    border: "1px solid #edf2f7",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    padding: "4px",
-                    boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
-                    flexShrink: 0,
-                    overflow: "hidden",
-                  }}
-                >
-                  <img
-                    src="/images/FB LOGO.webp"
-                    alt="Facebook"
-                    style={{ width: "100%", height: "100%", objectFit: "contain" }}
-                  />
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                  <strong style={{ fontSize: "0.96rem", color: "#0f172a" }}>Facebook Sign-In</strong>
-                  <ApiSourceBadge isCustom={Boolean(apiKeys.facebook?.isCustom)} />
-                </div>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                {/* Edit customizable credentials icon button */}
-                <button
-                  type="button"
-                  onClick={() => handleRequestEdit("facebook", "Facebook Sign-In")}
-                  style={{
-                    background: "none",
-                    border: "none",
-                    padding: "4px",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    cursor: "pointer",
-                    color: expandedKeys.facebook
-                      ? "#166534"
-                      : apiKeys.facebook?.isCustom
-                      ? "#15803d"
-                      : "#64748b",
-                    position: "relative",
-                    transition: "color 0.15s ease",
-                  }}
-                  title={
-                    apiKeys.facebook?.isCustom
-                      ? "Custom Facebook credentials active (Click to edit)"
-                      : "Edit Facebook credentials"
-                  }
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                  </svg>
-                  {apiKeys.facebook?.isCustom && (
-                    <span
-                      style={{
-                        position: "absolute",
-                        top: "1px",
-                        right: "0px",
-                        width: "6px",
-                        height: "6px",
-                        borderRadius: "50%",
-                        background: "#16a34a",
-                        border: "1px solid #ffffff",
-                      }}
-                      title="Custom key active"
-                    />
-                  )}
-                </button>
-                <span
-                  style={{
-                    fontSize: "0.82rem",
-                    fontWeight: 700,
-                    color: settings.facebookLoginEnabled ? "#16a34a" : "#64748b",
-                    minWidth: "55px",
-                    textAlign: "right",
-                  }}
-                >
-                  {settings.facebookLoginEnabled ? "Enabled" : "Disabled"}
-                </span>
-                <label className="wz-switch-toggle">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(settings.facebookLoginEnabled)}
-                    onChange={handleToggleFacebook}
-                  />
-                  <span className="wz-switch-slider" />
-                </label>
-              </div>
-            </div>
-
-            {/* Custom Facebook Keys Expandable Drawer */}
-            {expandedKeys.facebook && (
-              <div
-                style={{
-                  background: "#f8fafc",
-                  padding: "18px 24px",
-                  borderTop: "1px solid #f1f5f9",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                  <div style={{ fontSize: "0.82rem", fontWeight: 700, color: "#334155" }}>
-                    Configure Custom Facebook App Credentials (.env)
-                  </div>
-                  <span
-                    style={{
-                      fontSize: "0.72rem",
-                      fontWeight: 700,
-                      padding: "2px 8px",
-                      borderRadius: "6px",
-                      background: apiKeys.facebook?.isCustom ? "#dcfce7" : "#e2e8f0",
-                      color: apiKeys.facebook?.isCustom ? "#15803d" : "#475569",
-                    }}
-                  >
-                    Active API: {apiKeys.facebook?.isCustom ? "Custom" : "Default"}
-                  </span>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      FACEBOOK_APP_ID
-                    </label>
-                    <input
-                      type="text"
-                      name="kimpc_custom_facebook_app_id"
-                      id="kimpc_custom_facebook_app_id"
-                      autoComplete="one-time-code"
-                      autoCorrect="off"
-                      spellCheck="false"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                      className="wz-form-input"
-                      style={{ fontSize: "0.82rem", background: "#ffffff" }}
-                      placeholder={apiKeys.facebook?.defaultAppIdMasked ? `Example (Default): ${apiKeys.facebook.defaultAppIdMasked}` : "e.g. 19582..."}
-                      value={keyInputs.facebook.appId}
-                      onChange={(e) => setKeyInputs((p) => ({ ...p, facebook: { ...p.facebook, appId: e.target.value } }))}
-                    />
-                    <CharCountBadge current={keyInputs.facebook.appId} expected={16} unit="digits" />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      FACEBOOK_APP_SECRET
-                    </label>
-                    <div style={{ display: "flex", gap: "6px" }}>
-                      <input
-                        type={revealSecrets.facebook ? "text" : "password"}
-                        name="kimpc_custom_facebook_app_secret"
-                        id="kimpc_custom_facebook_app_secret"
-                        autoComplete="new-password"
-                        autoCorrect="off"
-                        spellCheck="false"
-                        data-lpignore="true"
-                        data-1p-ignore="true"
-                        data-bwignore="true"
-                        data-form-type="other"
-                        className="wz-form-input"
-                        style={{ fontSize: "0.82rem", background: "#ffffff", flex: 1 }}
-                        placeholder={apiKeys.facebook?.defaultAppSecretMasked ? `Example (Default): ${apiKeys.facebook.defaultAppSecretMasked}` : "e.g. 38d9f..."}
-                        value={keyInputs.facebook.appSecret}
-                        onChange={(e) => setKeyInputs((p) => ({ ...p, facebook: { ...p.facebook, appSecret: e.target.value } }))}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setRevealSecrets((p) => ({ ...p, facebook: !p.facebook }))}
-                        title={revealSecrets.facebook ? "Hide secret" : "Reveal secret"}
-                        style={{
-                          width: "38px",
-                          height: "38px",
-                          background: "#ffffff",
-                          border: "1px solid #cbd5e1",
-                          borderRadius: "8px",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          cursor: "pointer",
-                          color: revealSecrets.facebook ? "#166534" : "#64748b",
-                          flexShrink: 0,
-                          transition: "all 0.15s ease",
-                        }}
-                      >
-                        {revealSecrets.facebook ? (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-                            <line x1="1" y1="1" x2="23" y2="23" />
-                          </svg>
-                        ) : (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                            <circle cx="12" cy="12" r="3" />
-                          </svg>
-                        )}
-                      </button>
-                    </div>
-                    <CharCountBadge current={keyInputs.facebook.appSecret} expected={32} unit="chars" />
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "14px", flexWrap: "wrap", gap: "10px" }}>
-                  <span style={{ fontSize: "0.76rem", color: "#64748b" }}>
-                    Leave blank or click Reset to Default to revert back to system code keys.
-                  </span>
-                  <div style={{ display: "flex", gap: "10px" }}>
-                    {apiKeys.facebook?.isCustom && (
-                      <button
-                        type="button"
-                        onClick={handleResetFacebookKeys}
-                        disabled={keySaving.facebook}
-                        style={{
-                          padding: "7px 14px",
-                          background: "#fff1f2",
-                          color: "#be123c",
-                          border: "1px solid #fecdd3",
-                          borderRadius: "8px",
-                          fontSize: "0.8rem",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        Reset to Default
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveFacebookKeys}
-                      disabled={keySaving.facebook}
-                      style={{
-                        padding: "7px 16px",
-                        background: "#0f172a",
-                        color: "#ffffff",
-                        border: "none",
-                        borderRadius: "8px",
-                        fontSize: "0.8rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {keySaving.facebook ? "Saving to .env..." : "Save Credentials"}
-                    </button>
-                  </div>
-                </div>
-
-                {keyFeedback.facebook && (
-                  <div
-                    style={{
-                      marginTop: "10px",
-                      fontSize: "0.8rem",
-                      color: keyFeedback.facebook.isError ? "#b91c1c" : "#15803d",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {keyFeedback.facebook.message}
-                  </div>
-                )}
-              </div>
+              <IntegrationTestPanel
+                state={apiKeys.google}
+                onStateChange={(next) => applyIntegrationState("google", next)}
+                onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
+              />
             )}
           </div>
 
@@ -2244,170 +1078,12 @@ export default function AdminIntegrations() {
 
             {/* Custom reCAPTCHA Keys Expandable Drawer */}
             {expandedKeys.recaptcha && (
-              <div
-                style={{
-                  background: "#f8fafc",
-                  padding: "18px 24px",
-                  borderTop: "1px solid #f1f5f9",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                  <div style={{ fontSize: "0.82rem", fontWeight: 700, color: "#334155" }}>
-                    Configure Custom Google reCAPTCHA v2 Keys (.env)
-                  </div>
-                  <span
-                    style={{
-                      fontSize: "0.72rem",
-                      fontWeight: 700,
-                      padding: "2px 8px",
-                      borderRadius: "6px",
-                      background: apiKeys.recaptcha?.isCustom ? "#dcfce7" : "#e2e8f0",
-                      color: apiKeys.recaptcha?.isCustom ? "#15803d" : "#475569",
-                    }}
-                  >
-                    Active API: {apiKeys.recaptcha?.isCustom ? "Custom" : "Default"}
-                  </span>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      RECAPTCHA_SITE_KEY (Frontend)
-                    </label>
-                    <input
-                      type="text"
-                      name="kimpc_custom_recaptcha_site_key"
-                      id="kimpc_custom_recaptcha_site_key"
-                      autoComplete="one-time-code"
-                      autoCorrect="off"
-                      spellCheck="false"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                      className="wz-form-input"
-                      style={{ fontSize: "0.82rem", background: "#ffffff" }}
-                      placeholder={apiKeys.recaptcha?.defaultSiteKeyMasked ? `Example (Default): ${apiKeys.recaptcha.defaultSiteKeyMasked}` : "e.g. 6Ldxq..."}
-                      value={keyInputs.recaptcha.siteKey}
-                      onChange={(e) => setKeyInputs((p) => ({ ...p, recaptcha: { ...p.recaptcha, siteKey: e.target.value } }))}
-                    />
-                    <CharCountBadge current={keyInputs.recaptcha.siteKey} expected={40} unit="chars" />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      RECAPTCHA_SECRET_KEY (Backend Verification)
-                    </label>
-                    <div style={{ display: "flex", gap: "6px" }}>
-                      <input
-                        type={revealSecrets.recaptcha ? "text" : "password"}
-                        name="kimpc_custom_recaptcha_secret_key"
-                        id="kimpc_custom_recaptcha_secret_key"
-                        autoComplete="new-password"
-                        autoCorrect="off"
-                        spellCheck="false"
-                        data-lpignore="true"
-                        data-1p-ignore="true"
-                        data-bwignore="true"
-                        data-form-type="other"
-                        className="wz-form-input"
-                        style={{ fontSize: "0.82rem", background: "#ffffff", flex: 1 }}
-                        placeholder={apiKeys.recaptcha?.defaultSecretKeyMasked ? `Example (Default): ${apiKeys.recaptcha.defaultSecretKeyMasked}` : "e.g. 6Ldxq..."}
-                        value={keyInputs.recaptcha.secretKey}
-                        onChange={(e) => setKeyInputs((p) => ({ ...p, recaptcha: { ...p.recaptcha, secretKey: e.target.value } }))}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setRevealSecrets((p) => ({ ...p, recaptcha: !p.recaptcha }))}
-                        title={revealSecrets.recaptcha ? "Hide secret" : "Reveal secret"}
-                        style={{
-                          width: "38px",
-                          height: "38px",
-                          background: "#ffffff",
-                          border: "1px solid #cbd5e1",
-                          borderRadius: "8px",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          cursor: "pointer",
-                          color: revealSecrets.recaptcha ? "#166534" : "#64748b",
-                          flexShrink: 0,
-                          transition: "all 0.15s ease",
-                        }}
-                      >
-                        {revealSecrets.recaptcha ? (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-                            <line x1="1" y1="1" x2="23" y2="23" />
-                          </svg>
-                        ) : (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                            <circle cx="12" cy="12" r="3" />
-                          </svg>
-                        )}
-                      </button>
-                    </div>
-                    <CharCountBadge current={keyInputs.recaptcha.secretKey} expected={40} unit="chars" />
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "14px", flexWrap: "wrap", gap: "10px" }}>
-                  <span style={{ fontSize: "0.76rem", color: "#64748b" }}>
-                    Leave blank or click Reset to Default to revert back to system code keys.
-                  </span>
-                  <div style={{ display: "flex", gap: "10px" }}>
-                    {apiKeys.recaptcha?.isCustom && (
-                      <button
-                        type="button"
-                        onClick={handleResetRecaptchaKeys}
-                        disabled={keySaving.recaptcha}
-                        style={{
-                          padding: "7px 14px",
-                          background: "#fff1f2",
-                          color: "#be123c",
-                          border: "1px solid #fecdd3",
-                          borderRadius: "8px",
-                          fontSize: "0.8rem",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        Reset to Default
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveRecaptchaKeys}
-                      disabled={keySaving.recaptcha}
-                      style={{
-                        padding: "7px 16px",
-                        background: "#0f172a",
-                        color: "#ffffff",
-                        border: "none",
-                        borderRadius: "8px",
-                        fontSize: "0.8rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {keySaving.recaptcha ? "Saving to .env..." : "Save Credentials"}
-                    </button>
-                  </div>
-                </div>
-
-                {keyFeedback.recaptcha && (
-                  <div
-                    style={{
-                      marginTop: "10px",
-                      fontSize: "0.8rem",
-                      color: keyFeedback.recaptcha.isError ? "#b91c1c" : "#15803d",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {keyFeedback.recaptcha.message}
-                  </div>
-                )}
-              </div>
+              <IntegrationTestPanel
+                state={apiKeys.recaptcha}
+                onStateChange={(next) => applyIntegrationState("recaptcha", next)}
+                onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
+              />
             )}
           </div>
 
@@ -2519,145 +1195,12 @@ export default function AdminIntegrations() {
 
             {/* Custom Weather Key Expandable Drawer */}
             {expandedKeys.weather && (
-              <div
-                style={{
-                  background: "#f8fafc",
-                  padding: "18px 24px",
-                  borderTop: "1px solid #f1f5f9",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                  <div style={{ fontSize: "0.82rem", fontWeight: 700, color: "#334155" }}>
-                    Configure Custom WeatherAPI Key (.env)
-                  </div>
-                  <span
-                    style={{
-                      fontSize: "0.72rem",
-                      fontWeight: 700,
-                      padding: "2px 8px",
-                      borderRadius: "6px",
-                      background: apiKeys.weather?.isCustom ? "#dcfce7" : "#e2e8f0",
-                      color: apiKeys.weather?.isCustom ? "#15803d" : "#475569",
-                    }}
-                  >
-                    Active API: {apiKeys.weather?.isCustom ? "Custom" : "Default"}
-                  </span>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                    WEATHER_API_KEY (WeatherAPI.com Token)
-                  </label>
-                  <div style={{ display: "flex", gap: "6px" }}>
-                    <input
-                      type={revealSecrets.weather ? "text" : "password"}
-                      name="kimpc_custom_weather_api_key"
-                      id="kimpc_custom_weather_api_key"
-                      autoComplete="new-password"
-                      autoCorrect="off"
-                      spellCheck="false"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                      className="wz-form-input"
-                      style={{ fontSize: "0.82rem", background: "#ffffff", flex: 1 }}
-                      placeholder={apiKeys.weather?.defaultKeyMasked ? `Example (Default): ${apiKeys.weather.defaultKeyMasked}` : "e.g. 7145472cabdc45fe8f414215260611"}
-                      value={keyInputs.weather.apiKey}
-                      onChange={(e) => setKeyInputs((p) => ({ ...p, weather: { ...p.weather, apiKey: e.target.value } }))}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setRevealSecrets((p) => ({ ...p, weather: !p.weather }))}
-                      title={revealSecrets.weather ? "Hide secret" : "Reveal secret"}
-                      style={{
-                        width: "38px",
-                        height: "38px",
-                        background: "#ffffff",
-                        border: "1px solid #cbd5e1",
-                        borderRadius: "8px",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        cursor: "pointer",
-                        color: revealSecrets.weather ? "#166534" : "#64748b",
-                        flexShrink: 0,
-                        transition: "all 0.15s ease",
-                      }}
-                    >
-                      {revealSecrets.weather ? (
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-                          <line x1="1" y1="1" x2="23" y2="23" />
-                        </svg>
-                      ) : (
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                          <circle cx="12" cy="12" r="3" />
-                        </svg>
-                      )}
-                    </button>
-                  </div>
-                  <CharCountBadge current={keyInputs.weather.apiKey} expected={[30, 31]} unit="chars" />
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "14px", flexWrap: "wrap", gap: "10px" }}>
-                  <span style={{ fontSize: "0.76rem", color: "#64748b" }}>
-                    Leave blank or click Reset to Default to revert back to system code keys.
-                  </span>
-                  <div style={{ display: "flex", gap: "10px" }}>
-                    {apiKeys.weather?.isCustom && (
-                      <button
-                        type="button"
-                        onClick={handleResetWeatherKey}
-                        disabled={keySaving.weather}
-                        style={{
-                          padding: "7px 14px",
-                          background: "#fff1f2",
-                          color: "#be123c",
-                          border: "1px solid #fecdd3",
-                          borderRadius: "8px",
-                          fontSize: "0.8rem",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        Reset to Default
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveWeatherKey}
-                      disabled={keySaving.weather}
-                      style={{
-                        padding: "7px 16px",
-                        background: "#0f172a",
-                        color: "#ffffff",
-                        border: "none",
-                        borderRadius: "8px",
-                        fontSize: "0.8rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {keySaving.weather ? "Saving to .env..." : "Save Credentials"}
-                    </button>
-                  </div>
-                </div>
-
-                {keyFeedback.weather && (
-                  <div
-                    style={{
-                      marginTop: "10px",
-                      fontSize: "0.8rem",
-                      color: keyFeedback.weather.isError ? "#b91c1c" : "#15803d",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {keyFeedback.weather.message}
-                  </div>
-                )}
-              </div>
+              <IntegrationTestPanel
+                state={apiKeys.weather}
+                onStateChange={(next) => applyIntegrationState("weather", next)}
+                onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
+              />
             )}
           </div>
 
@@ -2773,170 +1316,12 @@ export default function AdminIntegrations() {
 
             {/* Custom OneSignal Keys Expandable Drawer */}
             {expandedKeys.oneSignal && (
-              <div
-                style={{
-                  background: "#f8fafc",
-                  padding: "18px 24px",
-                  borderTop: "1px solid #f1f5f9",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                  <div style={{ fontSize: "0.82rem", fontWeight: 700, color: "#334155" }}>
-                    Configure Custom OneSignal Credentials (.env)
-                  </div>
-                  <span
-                    style={{
-                      fontSize: "0.72rem",
-                      fontWeight: 700,
-                      padding: "2px 8px",
-                      borderRadius: "6px",
-                      background: apiKeys.oneSignal?.isCustom ? "#dcfce7" : "#e2e8f0",
-                      color: apiKeys.oneSignal?.isCustom ? "#15803d" : "#475569",
-                    }}
-                  >
-                    Active API: {apiKeys.oneSignal?.isCustom ? "Custom" : "Default"}
-                  </span>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      ONESIGNAL_APP_ID
-                    </label>
-                    <input
-                      type="text"
-                      name="kimpc_custom_onesignal_app_id"
-                      id="kimpc_custom_onesignal_app_id"
-                      autoComplete="one-time-code"
-                      autoCorrect="off"
-                      spellCheck="false"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                      className="wz-form-input"
-                      style={{ fontSize: "0.82rem", background: "#ffffff" }}
-                      placeholder={apiKeys.oneSignal?.defaultAppIdMasked ? `Example (Default): ${apiKeys.oneSignal.defaultAppIdMasked}` : "e.g. fc811113-559c-40c3-ba59-e703db896839"}
-                      value={keyInputs.oneSignal.appId}
-                      onChange={(e) => setKeyInputs((p) => ({ ...p, oneSignal: { ...p.oneSignal, appId: e.target.value } }))}
-                    />
-                    <CharCountBadge current={keyInputs.oneSignal.appId} expected={36} unit="chars" />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      ONESIGNAL_REST_API_KEY
-                    </label>
-                    <div style={{ display: "flex", gap: "6px" }}>
-                      <input
-                        type={revealSecrets.oneSignal ? "text" : "password"}
-                        name="kimpc_custom_onesignal_rest_key"
-                        id="kimpc_custom_onesignal_rest_key"
-                        autoComplete="new-password"
-                        autoCorrect="off"
-                        spellCheck="false"
-                        data-lpignore="true"
-                        data-1p-ignore="true"
-                        data-bwignore="true"
-                        data-form-type="other"
-                        className="wz-form-input"
-                        style={{ fontSize: "0.82rem", background: "#ffffff", flex: 1 }}
-                        placeholder={apiKeys.oneSignal?.defaultRestKeyMasked ? `Example (Default): ${apiKeys.oneSignal.defaultRestKeyMasked}` : "e.g. os_v2_app_..."}
-                        value={keyInputs.oneSignal.restApiKey}
-                        onChange={(e) => setKeyInputs((p) => ({ ...p, oneSignal: { ...p.oneSignal, restApiKey: e.target.value } }))}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setRevealSecrets((p) => ({ ...p, oneSignal: !p.oneSignal }))}
-                        title={revealSecrets.oneSignal ? "Hide secret" : "Reveal secret"}
-                        style={{
-                          width: "38px",
-                          height: "38px",
-                          background: "#ffffff",
-                          border: "1px solid #cbd5e1",
-                          borderRadius: "8px",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          cursor: "pointer",
-                          color: revealSecrets.oneSignal ? "#166534" : "#64748b",
-                          flexShrink: 0,
-                          transition: "all 0.15s ease",
-                        }}
-                      >
-                        {revealSecrets.oneSignal ? (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-                            <line x1="1" y1="1" x2="23" y2="23" />
-                          </svg>
-                        ) : (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                            <circle cx="12" cy="12" r="3" />
-                          </svg>
-                        )}
-                      </button>
-                    </div>
-                    <CharCountBadge current={keyInputs.oneSignal.restApiKey} expected={[48, 113]} unit="chars" />
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "14px", flexWrap: "wrap", gap: "10px" }}>
-                  <span style={{ fontSize: "0.76rem", color: "#64748b" }}>
-                    Leave blank or click Reset to Default to revert back to system code keys.
-                  </span>
-                  <div style={{ display: "flex", gap: "10px" }}>
-                    {apiKeys.oneSignal?.isCustom && (
-                      <button
-                        type="button"
-                        onClick={handleResetOneSignalKeys}
-                        disabled={keySaving.oneSignal}
-                        style={{
-                          padding: "7px 14px",
-                          background: "#fff1f2",
-                          color: "#be123c",
-                          border: "1px solid #fecdd3",
-                          borderRadius: "8px",
-                          fontSize: "0.8rem",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        Reset to Default
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveOneSignalKeys}
-                      disabled={keySaving.oneSignal}
-                      style={{
-                        padding: "7px 16px",
-                        background: "#0f172a",
-                        color: "#ffffff",
-                        border: "none",
-                        borderRadius: "8px",
-                        fontSize: "0.8rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {keySaving.oneSignal ? "Saving to .env..." : "Save Credentials"}
-                    </button>
-                  </div>
-                </div>
-
-                {keyFeedback.oneSignal && (
-                  <div
-                    style={{
-                      marginTop: "10px",
-                      fontSize: "0.8rem",
-                      color: keyFeedback.oneSignal.isError ? "#b91c1c" : "#15803d",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {keyFeedback.oneSignal.message}
-                  </div>
-                )}
-              </div>
+              <IntegrationTestPanel
+                state={apiKeys.oneSignal}
+                onStateChange={(next) => applyIntegrationState("oneSignal", next)}
+                onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
+              />
             )}
           </div>
 
@@ -3052,192 +1437,12 @@ export default function AdminIntegrations() {
 
             {/* Custom Cloudinary Keys Expandable Drawer */}
             {expandedKeys.cloudinary && (
-              <div
-                style={{
-                  background: "#f8fafc",
-                  padding: "18px 24px",
-                  borderTop: "1px solid #f1f5f9",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                  <div style={{ fontSize: "0.82rem", fontWeight: 700, color: "#334155" }}>
-                    Configure Custom Cloudinary Credentials (.env)
-                  </div>
-                  <span
-                    style={{
-                      fontSize: "0.72rem",
-                      fontWeight: 700,
-                      padding: "2px 8px",
-                      borderRadius: "6px",
-                      background: apiKeys.cloudinary?.isCustom ? "#dcfce7" : "#e2e8f0",
-                      color: apiKeys.cloudinary?.isCustom ? "#15803d" : "#475569",
-                    }}
-                  >
-                    Active API: {apiKeys.cloudinary?.isCustom ? "Custom" : "Default"}
-                  </span>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "12px" }}>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      CLOUDINARY_CLOUD_NAME
-                    </label>
-                    <input
-                      type="text"
-                      name="kimpc_custom_cloudinary_cloud_name"
-                      id="kimpc_custom_cloudinary_cloud_name"
-                      autoComplete="one-time-code"
-                      autoCorrect="off"
-                      spellCheck="false"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                      className="wz-form-input"
-                      style={{ fontSize: "0.82rem", background: "#ffffff" }}
-                      placeholder={apiKeys.cloudinary?.defaultCloudName ? `Example (Default): ${apiKeys.cloudinary.defaultCloudName}` : "e.g. kimpc"}
-                      value={keyInputs.cloudinary.cloudName}
-                      onChange={(e) => setKeyInputs((p) => ({ ...p, cloudinary: { ...p.cloudinary, cloudName: e.target.value } }))}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      CLOUDINARY_API_KEY
-                    </label>
-                    <input
-                      type="text"
-                      name="kimpc_custom_cloudinary_api_key"
-                      id="kimpc_custom_cloudinary_api_key"
-                      autoComplete="one-time-code"
-                      autoCorrect="off"
-                      spellCheck="false"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                      className="wz-form-input"
-                      style={{ fontSize: "0.82rem", background: "#ffffff" }}
-                      placeholder={apiKeys.cloudinary?.defaultApiKeyMasked ? `Example (Default): ${apiKeys.cloudinary.defaultApiKeyMasked}` : "e.g. 691365116427346"}
-                      value={keyInputs.cloudinary.apiKey}
-                      onChange={(e) => setKeyInputs((p) => ({ ...p, cloudinary: { ...p.cloudinary, apiKey: e.target.value } }))}
-                    />
-                    <CharCountBadge current={keyInputs.cloudinary.apiKey} expected={15} unit="digits" />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      CLOUDINARY_API_SECRET
-                    </label>
-                    <div style={{ display: "flex", gap: "6px" }}>
-                      <input
-                        type={revealSecrets.cloudinary ? "text" : "password"}
-                        name="kimpc_custom_cloudinary_api_secret"
-                        id="kimpc_custom_cloudinary_api_secret"
-                        autoComplete="new-password"
-                        autoCorrect="off"
-                        spellCheck="false"
-                        data-lpignore="true"
-                        data-1p-ignore="true"
-                        data-bwignore="true"
-                        data-form-type="other"
-                        className="wz-form-input"
-                        style={{ fontSize: "0.82rem", background: "#ffffff", flex: 1 }}
-                        placeholder={apiKeys.cloudinary?.defaultApiSecretMasked ? `Example (Default): ${apiKeys.cloudinary.defaultApiSecretMasked}` : "e.g. ••••••••••••••••"}
-                        value={keyInputs.cloudinary.apiSecret}
-                        onChange={(e) => setKeyInputs((p) => ({ ...p, cloudinary: { ...p.cloudinary, apiSecret: e.target.value } }))}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setRevealSecrets((p) => ({ ...p, cloudinary: !p.cloudinary }))}
-                        title={revealSecrets.cloudinary ? "Hide secret" : "Reveal secret"}
-                        style={{
-                          width: "38px",
-                          height: "38px",
-                          background: "#ffffff",
-                          border: "1px solid #cbd5e1",
-                          borderRadius: "8px",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          cursor: "pointer",
-                          color: revealSecrets.cloudinary ? "#166534" : "#64748b",
-                          flexShrink: 0,
-                          transition: "all 0.15s ease",
-                        }}
-                      >
-                        {revealSecrets.cloudinary ? (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-                            <line x1="1" y1="1" x2="23" y2="23" />
-                          </svg>
-                        ) : (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                            <circle cx="12" cy="12" r="3" />
-                          </svg>
-                        )}
-                      </button>
-                    </div>
-                    <CharCountBadge current={keyInputs.cloudinary.apiSecret} expected={27} unit="chars" />
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "14px", flexWrap: "wrap", gap: "10px" }}>
-                  <span style={{ fontSize: "0.76rem", color: "#64748b" }}>
-                    Leave blank or click Reset to Default to revert back to system code keys.
-                  </span>
-                  <div style={{ display: "flex", gap: "10px" }}>
-                    {apiKeys.cloudinary?.isCustom && (
-                      <button
-                        type="button"
-                        onClick={handleResetCloudinaryKeys}
-                        disabled={keySaving.cloudinary}
-                        style={{
-                          padding: "7px 14px",
-                          background: "#fff1f2",
-                          color: "#be123c",
-                          border: "1px solid #fecdd3",
-                          borderRadius: "8px",
-                          fontSize: "0.8rem",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        Reset to Default
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveCloudinaryKeys}
-                      disabled={keySaving.cloudinary}
-                      style={{
-                        padding: "7px 16px",
-                        background: "#0f172a",
-                        color: "#ffffff",
-                        border: "none",
-                        borderRadius: "8px",
-                        fontSize: "0.8rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {keySaving.cloudinary ? "Saving to .env..." : "Save Credentials"}
-                    </button>
-                  </div>
-                </div>
-
-                {keyFeedback.cloudinary && (
-                  <div
-                    style={{
-                      marginTop: "10px",
-                      fontSize: "0.8rem",
-                      color: keyFeedback.cloudinary.isError ? "#b91c1c" : "#15803d",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {keyFeedback.cloudinary.message}
-                  </div>
-                )}
-              </div>
+              <IntegrationTestPanel
+                state={apiKeys.cloudinary}
+                onStateChange={(next) => applyIntegrationState("cloudinary", next)}
+                onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
+              />
             )}
           </div>
 
@@ -3353,191 +1558,12 @@ export default function AdminIntegrations() {
 
             {/* Custom Gmail SMTP Keys Expandable Drawer */}
             {expandedKeys.email && (
-              <div
-                style={{
-                  background: "#f8fafc",
-                  padding: "18px 24px",
-                  borderTop: "1px solid #f1f5f9",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                  <div style={{ fontSize: "0.82rem", fontWeight: 700, color: "#334155" }}>
-                    Configure Custom Gmail SMTP Credentials (.env)
-                  </div>
-                  <span
-                    style={{
-                      fontSize: "0.72rem",
-                      fontWeight: 700,
-                      padding: "2px 8px",
-                      borderRadius: "6px",
-                      background: apiKeys.email?.isCustom ? "#dcfce7" : "#e2e8f0",
-                      color: apiKeys.email?.isCustom ? "#15803d" : "#475569",
-                    }}
-                  >
-                    Active API: {apiKeys.email?.isCustom ? "Custom" : "Default"}
-                  </span>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "12px" }}>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      SMTP_USER (Gmail Address)
-                    </label>
-                    <input
-                      type="text"
-                      name="kimpc_custom_smtp_user"
-                      id="kimpc_custom_smtp_user"
-                      autoComplete="one-time-code"
-                      autoCorrect="off"
-                      spellCheck="false"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                      className="wz-form-input"
-                      style={{ fontSize: "0.82rem", background: "#ffffff" }}
-                      placeholder={apiKeys.email?.defaultUserMasked ? `Example (Default): ${apiKeys.email.defaultUserMasked}` : "e.g. kimpc.system@gmail.com"}
-                      value={keyInputs.email.user}
-                      onChange={(e) => setKeyInputs((p) => ({ ...p, email: { ...p.email, user: e.target.value } }))}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      SMTP_PASS (App Password)
-                    </label>
-                    <div style={{ display: "flex", gap: "6px" }}>
-                      <input
-                        type={revealSecrets.email ? "text" : "password"}
-                        name="kimpc_custom_smtp_pass"
-                        id="kimpc_custom_smtp_pass"
-                        autoComplete="new-password"
-                        autoCorrect="off"
-                        spellCheck="false"
-                        data-lpignore="true"
-                        data-1p-ignore="true"
-                        data-bwignore="true"
-                        data-form-type="other"
-                        className="wz-form-input"
-                        style={{ fontSize: "0.82rem", background: "#ffffff", flex: 1 }}
-                        placeholder={apiKeys.email?.defaultPassMasked ? `Example (Default): ${apiKeys.email.defaultPassMasked}` : "e.g. ••••••••••••••••"}
-                        value={keyInputs.email.pass}
-                        onChange={(e) => setKeyInputs((p) => ({ ...p, email: { ...p.email, pass: e.target.value } }))}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setRevealSecrets((p) => ({ ...p, email: !p.email }))}
-                        title={revealSecrets.email ? "Hide secret" : "Reveal secret"}
-                        style={{
-                          width: "38px",
-                          height: "38px",
-                          background: "#ffffff",
-                          border: "1px solid #cbd5e1",
-                          borderRadius: "8px",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          cursor: "pointer",
-                          color: revealSecrets.email ? "#166534" : "#64748b",
-                          flexShrink: 0,
-                          transition: "all 0.15s ease",
-                        }}
-                      >
-                        {revealSecrets.email ? (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-                            <line x1="1" y1="1" x2="23" y2="23" />
-                          </svg>
-                        ) : (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                            <circle cx="12" cy="12" r="3" />
-                          </svg>
-                        )}
-                      </button>
-                    </div>
-                    <CharCountBadge current={keyInputs.email.pass.replace(/\s+/g, "")} expected={16} unit="letters" />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      SMTP_FROM (Sender Header)
-                    </label>
-                    <input
-                      type="text"
-                      name="kimpc_custom_smtp_from"
-                      id="kimpc_custom_smtp_from"
-                      autoComplete="one-time-code"
-                      autoCorrect="off"
-                      spellCheck="false"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                      className="wz-form-input"
-                      style={{ fontSize: "0.82rem", background: "#ffffff" }}
-                      placeholder={apiKeys.email?.defaultFrom ? `Example (Default): ${apiKeys.email.defaultFrom}` : 'e.g. "KIMPC Security" <kimpc.system@gmail.com>'}
-                      value={keyInputs.email.from}
-                      onChange={(e) => setKeyInputs((p) => ({ ...p, email: { ...p.email, from: e.target.value } }))}
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "14px", flexWrap: "wrap", gap: "10px" }}>
-                  <span style={{ fontSize: "0.76rem", color: "#64748b" }}>
-                    Leave blank or click Reset to Default to revert back to system code keys.
-                  </span>
-                  <div style={{ display: "flex", gap: "10px" }}>
-                    {apiKeys.email?.isCustom && (
-                      <button
-                        type="button"
-                        onClick={handleResetEmailKeys}
-                        disabled={keySaving.email}
-                        style={{
-                          padding: "7px 14px",
-                          background: "#fff1f2",
-                          color: "#be123c",
-                          border: "1px solid #fecdd3",
-                          borderRadius: "8px",
-                          fontSize: "0.8rem",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        Reset to Default
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveEmailKeys}
-                      disabled={keySaving.email}
-                      style={{
-                        padding: "7px 16px",
-                        background: "#0f172a",
-                        color: "#ffffff",
-                        border: "none",
-                        borderRadius: "8px",
-                        fontSize: "0.8rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {keySaving.email ? "Saving to .env..." : "Save Credentials"}
-                    </button>
-                  </div>
-                </div>
-
-                {keyFeedback.email && (
-                  <div
-                    style={{
-                      marginTop: "10px",
-                      fontSize: "0.8rem",
-                      color: keyFeedback.email.isError ? "#b91c1c" : "#15803d",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {keyFeedback.email.message}
-                  </div>
-                )}
-              </div>
+              <IntegrationTestPanel
+                state={apiKeys.email}
+                onStateChange={(next) => applyIntegrationState("email", next)}
+                onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
+              />
             )}
           </div>
 
@@ -3653,193 +1679,12 @@ export default function AdminIntegrations() {
 
             {/* Custom Google Calendar Keys Expandable Drawer */}
             {expandedKeys.calendar && (
-              <div
-                style={{
-                  background: "#f8fafc",
-                  padding: "18px 24px",
-                  borderTop: "1px solid #f1f5f9",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                  <div style={{ fontSize: "0.82rem", fontWeight: 700, color: "#334155" }}>
-                    Configure Custom Google Calendar OAuth Credentials (.env)
-                  </div>
-                  <span
-                    style={{
-                      fontSize: "0.72rem",
-                      fontWeight: 700,
-                      padding: "2px 8px",
-                      borderRadius: "6px",
-                      background: apiKeys.calendar?.isCustom ? "#dcfce7" : "#e2e8f0",
-                      color: apiKeys.calendar?.isCustom ? "#15803d" : "#475569",
-                    }}
-                  >
-                    Active API: {apiKeys.calendar?.isCustom ? "Custom" : "Default"}
-                  </span>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginBottom: "12px" }}>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      GOOGLE_CALENDAR_CLIENT_ID
-                    </label>
-                    <input
-                      type="text"
-                      name="kimpc_custom_calendar_client_id"
-                      id="kimpc_custom_calendar_client_id"
-                      autoComplete="one-time-code"
-                      autoCorrect="off"
-                      spellCheck="false"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                      className="wz-form-input"
-                      style={{ fontSize: "0.82rem", background: "#ffffff" }}
-                      placeholder={apiKeys.calendar?.defaultClientIdMasked ? `Example (Default): ${apiKeys.calendar.defaultClientIdMasked}` : "e.g. 1047648325603-...apps.googleusercontent.com"}
-                      value={keyInputs.calendar.clientId}
-                      onChange={(e) => setKeyInputs((p) => ({ ...p, calendar: { ...p.calendar, clientId: e.target.value } }))}
-                    />
-                    <CharCountBadge current={keyInputs.calendar.clientId} expected={[70, 71, 72, 73, 74, 75]} unit="chars" />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                      GOOGLE_CALENDAR_CLIENT_SECRET
-                    </label>
-                    <div style={{ display: "flex", gap: "6px" }}>
-                      <input
-                        type={revealSecrets.calendar ? "text" : "password"}
-                        name="kimpc_custom_calendar_client_secret"
-                        id="kimpc_custom_calendar_client_secret"
-                        autoComplete="new-password"
-                        autoCorrect="off"
-                        spellCheck="false"
-                        data-lpignore="true"
-                        data-1p-ignore="true"
-                        data-bwignore="true"
-                        data-form-type="other"
-                        className="wz-form-input"
-                        style={{ fontSize: "0.82rem", background: "#ffffff", flex: 1 }}
-                        placeholder={apiKeys.calendar?.defaultClientSecretMasked ? `Example (Default): ${apiKeys.calendar.defaultClientSecretMasked}` : "e.g. GOCSPX-..."}
-                        value={keyInputs.calendar.clientSecret}
-                        onChange={(e) => setKeyInputs((p) => ({ ...p, calendar: { ...p.calendar, clientSecret: e.target.value } }))}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setRevealSecrets((p) => ({ ...p, calendar: !p.calendar }))}
-                        title={revealSecrets.calendar ? "Hide secret" : "Reveal secret"}
-                        style={{
-                          width: "38px",
-                          height: "38px",
-                          background: "#ffffff",
-                          border: "1px solid #cbd5e1",
-                          borderRadius: "8px",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          cursor: "pointer",
-                          color: revealSecrets.calendar ? "#166534" : "#64748b",
-                          flexShrink: 0,
-                          transition: "all 0.15s ease",
-                        }}
-                      >
-                        {revealSecrets.calendar ? (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-                            <line x1="1" y1="1" x2="23" y2="23" />
-                          </svg>
-                        ) : (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                            <circle cx="12" cy="12" r="3" />
-                          </svg>
-                        )}
-                      </button>
-                    </div>
-                    <CharCountBadge current={keyInputs.calendar.clientSecret} expected={35} unit="chars" />
-                  </div>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                    GOOGLE_CALENDAR_REDIRECT_URI
-                  </label>
-                  <input
-                    type="text"
-                    name="kimpc_custom_calendar_redirect_uri"
-                    id="kimpc_custom_calendar_redirect_uri"
-                    autoComplete="one-time-code"
-                    autoCorrect="off"
-                    spellCheck="false"
-                    data-lpignore="true"
-                    data-1p-ignore="true"
-                    data-bwignore="true"
-                    data-form-type="other"
-                    className="wz-form-input"
-                    style={{ fontSize: "0.82rem", background: "#ffffff" }}
-                    placeholder={apiKeys.calendar?.defaultRedirectUri ? `Example (Default): ${apiKeys.calendar.defaultRedirectUri}` : "e.g. http://localhost:3000/api/calendar/callback"}
-                    value={keyInputs.calendar.redirectUri}
-                    onChange={(e) => setKeyInputs((p) => ({ ...p, calendar: { ...p.calendar, redirectUri: e.target.value } }))}
-                  />
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "14px", flexWrap: "wrap", gap: "10px" }}>
-                  <span style={{ fontSize: "0.76rem", color: "#64748b" }}>
-                    Leave blank or click Reset to Default to revert back to system code keys.
-                  </span>
-                  <div style={{ display: "flex", gap: "10px" }}>
-                    {apiKeys.calendar?.isCustom && (
-                      <button
-                        type="button"
-                        onClick={handleResetCalendarKeys}
-                        disabled={keySaving.calendar}
-                        style={{
-                          padding: "7px 14px",
-                          background: "#fff1f2",
-                          color: "#be123c",
-                          border: "1px solid #fecdd3",
-                          borderRadius: "8px",
-                          fontSize: "0.8rem",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        Reset to Default
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveCalendarKeys}
-                      disabled={keySaving.calendar}
-                      style={{
-                        padding: "7px 16px",
-                        background: "#0f172a",
-                        color: "#ffffff",
-                        border: "none",
-                        borderRadius: "8px",
-                        fontSize: "0.8rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {keySaving.calendar ? "Saving to .env..." : "Save Credentials"}
-                    </button>
-                  </div>
-                </div>
-
-                {keyFeedback.calendar && (
-                  <div
-                    style={{
-                      marginTop: "10px",
-                      fontSize: "0.8rem",
-                      color: keyFeedback.calendar.isError ? "#b91c1c" : "#15803d",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {keyFeedback.calendar.message}
-                  </div>
-                )}
-              </div>
+              <IntegrationTestPanel
+                state={apiKeys.calendar}
+                onStateChange={(next) => applyIntegrationState("calendar", next)}
+                onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
+              />
             )}
           </div>
 
@@ -3952,146 +1797,14 @@ export default function AdminIntegrations() {
 
             {/* Custom ORS Key Expandable Drawer */}
             {expandedKeys.ors && (
-              <div
-                style={{
-                  background: "#f8fafc",
-                  padding: "18px 24px",
-                  borderTop: "1px solid #f1f5f9",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                  <div style={{ fontSize: "0.82rem", fontWeight: 700, color: "#334155" }}>
-                    Configure Custom OpenRouteService (HeiGIT) API Key (.env)
-                  </div>
-                  <span
-                    style={{
-                      fontSize: "0.72rem",
-                      fontWeight: 700,
-                      padding: "2px 8px",
-                      borderRadius: "6px",
-                      background: apiKeys.ors?.isCustom ? "#dcfce7" : "#e2e8f0",
-                      color: apiKeys.ors?.isCustom ? "#15803d" : "#475569",
-                    }}
-                  >
-                    Active API: {apiKeys.ors?.isCustom ? "Custom" : "Default"}
-                  </span>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                    ORS_API_KEY (HeiGIT OpenRouteService Token)
-                  </label>
-                  <div style={{ display: "flex", gap: "6px" }}>
-                    <input
-                      type={revealSecrets.ors ? "text" : "password"}
-                      name="kimpc_custom_ors_api_key"
-                      id="kimpc_custom_ors_api_key"
-                      autoComplete="new-password"
-                      autoCorrect="off"
-                      spellCheck="false"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                      className="wz-form-input"
-                      style={{ fontSize: "0.82rem", background: "#ffffff", flex: 1 }}
-                      placeholder={apiKeys.ors?.defaultKeyMasked ? `Example (Default): ${apiKeys.ors.defaultKeyMasked}` : "Paste OpenRouteService token..."}
-                      value={keyInputs.ors.apiKey}
-                      onChange={(e) => setKeyInputs((p) => ({ ...p, ors: { ...p.ors, apiKey: e.target.value } }))}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setRevealSecrets((p) => ({ ...p, ors: !p.ors }))}
-                      title={revealSecrets.ors ? "Hide secret" : "Reveal secret"}
-                      style={{
-                        width: "38px",
-                        height: "38px",
-                        background: "#ffffff",
-                        border: "1px solid #cbd5e1",
-                        borderRadius: "8px",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        cursor: "pointer",
-                        color: revealSecrets.ors ? "#166534" : "#64748b",
-                        flexShrink: 0,
-                        transition: "all 0.15s ease",
-                      }}
-                    >
-                      {revealSecrets.ors ? (
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-                          <line x1="1" y1="1" x2="23" y2="23" />
-                        </svg>
-                      ) : (
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                          <circle cx="12" cy="12" r="3" />
-                        </svg>
-                      )}
-                    </button>
-                  </div>
-                  <CharCountBadge current={keyInputs.ors.apiKey} expected={[58, 59, 60, 61, 62, 63, 64, 120]} unit="chars" />
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "14px", flexWrap: "wrap", gap: "10px" }}>
-                  <span style={{ fontSize: "0.76rem", color: "#64748b" }}>
-                    Leave blank or click Reset to Default to revert back to system code keys.
-                  </span>
-                  <div style={{ display: "flex", gap: "10px" }}>
-                    {apiKeys.ors?.isCustom && (
-                      <button
-                        type="button"
-                        onClick={handleResetOrsKey}
-                        disabled={keySaving.ors}
-                        style={{
-                          padding: "7px 14px",
-                          background: "#fff1f2",
-                          color: "#be123c",
-                          border: "1px solid #fecdd3",
-                          borderRadius: "8px",
-                          fontSize: "0.8rem",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        Reset to Default
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveOrsKey}
-                      disabled={keySaving.ors}
-                      style={{
-                        padding: "7px 16px",
-                        background: "#0f172a",
-                        color: "#ffffff",
-                        border: "none",
-                        borderRadius: "8px",
-                        fontSize: "0.8rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {keySaving.ors ? "Saving to .env..." : "Save Credentials"}
-                    </button>
-                  </div>
-                </div>
-
-                {keyFeedback.ors && (
-                  <div
-                    style={{
-                      marginTop: "10px",
-                      fontSize: "0.8rem",
-                      color: keyFeedback.ors.isError ? "#b91c1c" : "#15803d",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {keyFeedback.ors.message}
-                  </div>
-                )}
-              </div>
+              <IntegrationTestPanel
+                state={apiKeys.ors}
+                onStateChange={(next) => applyIntegrationState("ors", next)}
+                onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
+              />
             )}
+
           </div>
 
           {/* ================= 10. OCR.space GCash Receipt Scanner ================= */}
@@ -4202,145 +1915,12 @@ export default function AdminIntegrations() {
             </div>
 
             {expandedKeys.ocrSpace && (
-              <div
-                style={{
-                  background: "#f8fafc",
-                  padding: "18px 24px",
-                  borderTop: "1px solid #f1f5f9",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                  <div style={{ fontSize: "0.82rem", fontWeight: 700, color: "#334155" }}>
-                    Configure Custom OCR.space API Key (.env)
-                  </div>
-                  <span
-                    style={{
-                      fontSize: "0.72rem",
-                      fontWeight: 700,
-                      padding: "2px 8px",
-                      borderRadius: "6px",
-                      background: apiKeys.ocrSpace?.isCustom ? "#dcfce7" : "#e2e8f0",
-                      color: apiKeys.ocrSpace?.isCustom ? "#15803d" : "#475569",
-                    }}
-                  >
-                    Active API: {apiKeys.ocrSpace?.isCustom ? "Custom" : "Default"}
-                  </span>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#475569", display: "block", marginBottom: "4px" }}>
-                    OCR_SPACE_API_KEY (OCR.space Receipt Extraction Token)
-                  </label>
-                  <div style={{ display: "flex", gap: "6px" }}>
-                    <input
-                      type={revealSecrets.ocrSpace ? "text" : "password"}
-                      name="kimpc_custom_ocr_space_api_key"
-                      id="kimpc_custom_ocr_space_api_key"
-                      autoComplete="new-password"
-                      autoCorrect="off"
-                      spellCheck="false"
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                      className="wz-form-input"
-                      style={{ fontSize: "0.82rem", background: "#ffffff", flex: 1 }}
-                      placeholder={apiKeys.ocrSpace?.defaultKeyMasked ? `Example (Default): ${apiKeys.ocrSpace.defaultKeyMasked}` : "Paste OCR.space API key..."}
-                      value={keyInputs.ocrSpace.apiKey}
-                      onChange={(e) => setKeyInputs((p) => ({ ...p, ocrSpace: { ...p.ocrSpace, apiKey: e.target.value } }))}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setRevealSecrets((p) => ({ ...p, ocrSpace: !p.ocrSpace }))}
-                      title={revealSecrets.ocrSpace ? "Hide secret" : "Reveal secret"}
-                      style={{
-                        width: "38px",
-                        height: "38px",
-                        background: "#ffffff",
-                        border: "1px solid #cbd5e1",
-                        borderRadius: "8px",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        cursor: "pointer",
-                        color: revealSecrets.ocrSpace ? "#166534" : "#64748b",
-                        flexShrink: 0,
-                        transition: "all 0.15s ease",
-                      }}
-                    >
-                      {revealSecrets.ocrSpace ? (
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-                          <line x1="1" y1="1" x2="23" y2="23" />
-                        </svg>
-                      ) : (
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                          <circle cx="12" cy="12" r="3" />
-                        </svg>
-                      )}
-                    </button>
-                  </div>
-                  <CharCountBadge current={keyInputs.ocrSpace.apiKey} expected={20} unit="chars" />
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "14px", flexWrap: "wrap", gap: "10px" }}>
-                  <span style={{ fontSize: "0.76rem", color: "#64748b" }}>
-                    Leave blank or click Reset to Default to revert back to system code keys.
-                  </span>
-                  <div style={{ display: "flex", gap: "10px" }}>
-                    {apiKeys.ocrSpace?.isCustom && (
-                      <button
-                        type="button"
-                        onClick={handleResetOcrSpaceKey}
-                        disabled={keySaving.ocrSpace}
-                        style={{
-                          padding: "7px 14px",
-                          background: "#fff1f2",
-                          color: "#be123c",
-                          border: "1px solid #fecdd3",
-                          borderRadius: "8px",
-                          fontSize: "0.8rem",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
-                      >
-                        Reset to Default
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveOcrSpaceKey}
-                      disabled={keySaving.ocrSpace}
-                      style={{
-                        padding: "7px 16px",
-                        background: "#0f172a",
-                        color: "#ffffff",
-                        border: "none",
-                        borderRadius: "8px",
-                        fontSize: "0.8rem",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {keySaving.ocrSpace ? "Saving to .env..." : "Save Credentials"}
-                    </button>
-                  </div>
-                </div>
-
-                {keyFeedback.ocrSpace && (
-                  <div
-                    style={{
-                      marginTop: "10px",
-                      fontSize: "0.8rem",
-                      color: keyFeedback.ocrSpace.isError ? "#b91c1c" : "#15803d",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {keyFeedback.ocrSpace.message}
-                  </div>
-                )}
-              </div>
+              <IntegrationTestPanel
+                state={apiKeys.ocrSpace}
+                onStateChange={(next) => applyIntegrationState("ocrSpace", next)}
+                onReload={fetchSettingsAndKeys}
+                authorizeChange={authorizedIntegrationChange}
+              />
             )}
           </div>
         </div>
@@ -4538,7 +2118,7 @@ export default function AdminIntegrations() {
                         </p>
                         <button
                           type="button"
-                          onClick={() => startDeveloperAuthorization(pinModal.actionDescription, pinModal.onSuccess)}
+                          onClick={() => setDevAuthStep(false)}
                           style={{
                             padding: "8px 22px",
                             borderRadius: "6px",
@@ -4811,7 +2391,7 @@ export default function AdminIntegrations() {
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "16px", paddingTop: "14px", borderTop: "1px solid #f1f5f9" }}>
                           <button
                             type="button"
-                            onClick={() => startDeveloperAuthorization(pinModal.actionDescription, pinModal.onSuccess)}
+                            onClick={() => setDevAuthStep(false)}
                             disabled={resendCooldown > 0 || pinLoading}
                             style={{
                               background: "none",

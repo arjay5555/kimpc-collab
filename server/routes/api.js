@@ -11,6 +11,7 @@
 const express = require("express");
 const router = express.Router();
 
+const integrationRoutes = require("./integrationRoutes");
 const authRoutes = require("./authRoutes");
 const accountRoutes = require("./accountRoutes");
 const applicationRoutes = require("./applicationRoutes");
@@ -20,7 +21,10 @@ const memberRoutes = require("./memberRoutes");
 const adminManagementRoutes = require("./adminManagementRoutes");
 const geocodeRoutes = require("./geocodeRoutes");
 const driverRoutes = require("./driverRoutes");
+const adminReportRoutes = require("./adminReportRoutes");
+const managerReminderRoutes = require("./managerReminderRoutes");
 
+router.use(integrationRoutes);
 router.use(authRoutes);
 router.use(accountRoutes);
 router.use(adminManagementRoutes);
@@ -30,5 +34,7 @@ router.use(transactionRoutes);
 router.use(memberRoutes);
 router.use(geocodeRoutes);
 router.use(driverRoutes);
+router.use(adminReportRoutes);
+router.use(managerReminderRoutes);
 
 module.exports = router;

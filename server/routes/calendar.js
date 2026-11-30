@@ -1,5 +1,4 @@
 const express = require("express");
-const jwt = require("jsonwebtoken");
 const Account = require("../models/Account");
 const Application = require("../models/Application");
 const MachineryMaintenance = require("../models/MachineryMaintenance");
@@ -15,70 +14,71 @@ const {
 const weatherService = require("../services/weatherService");
 const { getSystemSetting } = require("../models/SystemSetting");
 const { logAudit } = require("../services/auditLogger");
+const { getActiveConfig } = require("../services/integrationConfig");
+const { handleOAuthTestCallback } = require("./integrationRoutes");
 
 const router = express.Router();
-const JWT_SECRET = process.env.JWT_SECRET || "minders-secret-jwt-key-cooperative-2026";
+const JWT_SECRET = require("../config/jwtSecret");
 
-/**
- * Middleware to resolve the Manager user from Authorization header, ?token query,
- * x-admin-email header, or active manager fallback.
- */
-async function resolveManager(req, res, next) {
-  let token = "";
-  const authHeader = req.headers.authorization || "";
-  if (authHeader.startsWith("Bearer ")) {
-    token = authHeader.slice("Bearer ".length).trim();
-  } else if (req.query.token) {
-    token = String(req.query.token).trim();
+const crypto = require("crypto");
+const authManager = require("../middleware/authManager");
+
+// Calendar endpoints act on the authenticated manager/admin only.
+const resolveManager = authManager;
+
+const STATE_TTL_MS = 15 * 60 * 1000;
+
+// Each connect attempt remembers the Google Calendar configuration it started with, so an admin
+// switching Default/Custom mid-flight cannot make the code exchange use a different client.
+const attemptConfigs = new Map(); // nonce -> { config, expiresAt }
+setInterval(() => {
+  const now = Date.now();
+  for (const [nonce, a] of attemptConfigs) if (a.expiresAt <= now) attemptConfigs.delete(nonce);
+}, 60 * 1000).unref();
+
+// OAuth state is HMAC-signed so the callback can trust managerId / returnBaseUrl.
+function signState(payload) {
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig = crypto.createHmac("sha256", JWT_SECRET).update(body).digest("base64url");
+  return `${body}.${sig}`;
+}
+
+function verifyState(state) {
+  const [body, sig] = String(state || "").split(".");
+  if (!body || !sig) return null;
+  const expected = crypto.createHmac("sha256", JWT_SECRET).update(body).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const decoded = JSON.parse(Buffer.from(body, "base64url").toString());
+    if (!decoded.ts || Date.now() - decoded.ts > STATE_TTL_MS) return null;
+    return decoded;
+  } catch {
+    return null;
   }
+}
 
-  // 1. Try resolving via JWT token
-  if (token) {
-    try {
-      const payload = jwt.verify(token, JWT_SECRET);
-      const accId = payload?.id || payload?._id || payload?.userId;
-      if (accId) {
-        const account = await Account.findById(accId);
-        if (account && !account.isSuspended && !account.isArchived && ["manager", "admin"].includes(account.role)) {
-          req.user = account;
-          return next();
-        }
-      }
-    } catch (_) {
-      // Ignore token failure and fall through
-    }
-  }
-
-  // 2. Try resolving via email header or query
-  const email = (req.headers["x-admin-email"] || req.query.email || "").toString().trim().toLowerCase();
-  if (email) {
-    const account = await Account.findOne({ email, isSuspended: { $ne: true }, isArchived: { $ne: true } });
-    if (account && ["manager", "admin"].includes(account.role)) {
-      req.user = account;
-      return next();
-    }
-  }
-
-  // 3. Fallback: Lookup primary active manager or admin in the cooperative
-  const managerAccount = await Account.findOne({
-    role: { $in: ["manager", "admin"] },
-    isSuspended: { $ne: true },
-    isArchived: { $ne: true }
-  }).sort({ role: 1, createdAt: 1 });
-
-  if (managerAccount) {
-    req.user = managerAccount;
-    return next();
-  }
-
-  return res.status(401).json({ error: "Manager account not found or unavailable." });
+// Only redirect back to known front-end origins (prevents open redirect).
+function safeReturnBase(candidate, req) {
+  const toOrigin = (u) => {
+    try { return new URL(u).origin; } catch { return null; }
+  };
+  const allowed = new Set(
+    [process.env.APP_BASE_URL, "http://localhost:5173", "http://127.0.0.1:5173", `${req.protocol}://${req.get("host")}`]
+      .map(toOrigin)
+      .filter(Boolean)
+  );
+  const origin = toOrigin(candidate);
+  if (origin && allowed.has(origin)) return origin;
+  return (process.env.APP_BASE_URL || "").replace(/\/+$/, "");
 }
 
 /**
  * GET /api/calendar/connect
  * Generates the Google OAuth consent URL with offline access and calendar.events scope.
  */
-router.get("/connect", async (req, res) => {
+router.get("/connect", authManager, async (req, res) => {
   try {
     const calendarEnabled = await getSystemSetting("googleCalendarEnabled", true);
     if (calendarEnabled === false) {
@@ -88,77 +88,28 @@ router.get("/connect", async (req, res) => {
       });
     }
 
-    let managerId = "";
-    let managerEmail = "";
-
-    // Try resolving manager from token in header or query parameter
-    let token = "";
-    const authHeader = req.headers.authorization || "";
-    if (authHeader.startsWith("Bearer ")) {
-      token = authHeader.slice("Bearer ".length).trim();
-    } else if (req.query.token) {
-      token = String(req.query.token).trim();
-    }
-
-    if (token) {
-      try {
-        const payload = jwt.verify(token, JWT_SECRET);
-        const accId = payload?.id || payload?._id || payload?.userId;
-        if (accId) {
-          managerId = String(accId);
-          const acct = await Account.findById(managerId);
-          if (acct?.email) managerEmail = acct.email;
-        }
-      } catch {
-        // Fall back to first available manager if token invalid
-      }
-    }
-
-    if (!managerId) {
-      const emailQuery = (req.query.email || req.headers["x-admin-email"] || "").trim().toLowerCase();
-      if (emailQuery) {
-        const acct = await Account.findOne({ email: emailQuery, role: { $in: ["manager", "admin"] } });
-        if (acct) {
-          managerId = String(acct._id);
-          managerEmail = acct.email;
-        }
-      }
-    }
-
-    if (!managerId) {
-      const defaultManager = await Account.findOne({ role: "manager" });
-      if (defaultManager) {
-        managerId = String(defaultManager._id);
-        managerEmail = defaultManager.email || "";
-      }
-    }
+    const managerId = String(req.user._id);
+    const managerEmail = req.user.email || "";
 
     // Determine return frontend URL so manager returns to their origin (e.g. http://localhost:5173)
-    const returnBaseUrl = (
-      req.query.returnUrl ||
-      req.get("referer") ||
-      req.get("origin") ||
-      process.env.APP_BASE_URL ||
-      ""
-    ).trim().replace(/\/+$/, "");
+    const returnBaseUrl = safeReturnBase(req.query.returnUrl || req.get("origin") || "", req);
 
-    // Embed manager ID, timestamp, and return origin into state parameter
-    const statePayload = Buffer.from(
-      JSON.stringify({ managerId, ts: Date.now(), returnBaseUrl })
-    ).toString("base64url");
+    // Signed state: manager ID, timestamp, nonce and validated return origin
+    const nonce = crypto.randomBytes(12).toString("hex");
+    const statePayload = signState({
+      managerId,
+      ts: Date.now(),
+      nonce,
+      returnBaseUrl,
+    });
 
-    // Dynamic redirect URI fallback (honors GOOGLE_CALENDAR_REDIRECT_URI from .env if defined)
-    const host = req.get("host") || "localhost:3000";
-    const protocol = req.protocol || "http";
-    const redirectUri =
-      process.env.CUSTOM_GOOGLE_CALENDAR_REDIRECT_URI ||
-      process.env.DEFAULT_GOOGLE_CALENDAR_REDIRECT_URI ||
-      process.env.GOOGLE_CALENDAR_REDIRECT_URI ||
-      process.env.GOOGLE_REDIRECT_URI ||
-      `${protocol}://${host}/api/calendar/callback`;
+    // Snapshot the active configuration (Default or tested Custom) for this attempt.
+    const { values: config } = await getActiveConfig("calendar");
+    attemptConfigs.set(nonce, { config, expiresAt: Date.now() + STATE_TTL_MS });
+    const redirectUri = config.redirectUri;
 
     // Passing loginHint tells Google to directly pick the manager's registered account
-    const authUrl = generateAuthUrl({ state: statePayload, redirectUri, loginHint: managerEmail });
+    const authUrl = generateAuthUrl({ state: statePayload, redirectUri, loginHint: managerEmail, config });
 
     if (req.query.json === "true" || req.headers.accept?.includes("application/json")) {
       return res.json({ url: authUrl });
@@ -177,18 +128,24 @@ router.get("/connect", async (req, res) => {
  * and redirects back to the Manager Dashboard.
  */
 router.get("/callback", async (req, res) => {
+  // Admin "Test & Save" runs for Google Calendar use this same registered callback URL.
+  try {
+    if (await handleOAuthTestCallback(req, res)) return;
+  } catch (err) {
+    console.error("[GoogleCalendar /callback] Integration test callback error:", err.message);
+    return res.status(500).send("The integration test could not be completed. Nothing was changed.");
+  }
+
   const { code, state, error: oauthError } = req.query;
 
   let returnBaseUrl = "";
   let managerId = "";
-  if (state) {
-    try {
-      const decoded = JSON.parse(Buffer.from(String(state), "base64url").toString());
-      managerId = decoded.managerId;
-      returnBaseUrl = decoded.returnBaseUrl;
-    } catch (e) {
-      console.warn("[GoogleCalendar /callback] Could not decode state:", e.message);
-    }
+  const decodedState = verifyState(state);
+  if (decodedState) {
+    managerId = String(decodedState.managerId || "");
+    returnBaseUrl = String(decodedState.returnBaseUrl || "");
+  } else if (state) {
+    console.warn("[GoogleCalendar /callback] Rejected invalid or expired OAuth state.");
   }
 
   const clientOrigin = (returnBaseUrl || process.env.APP_BASE_URL || "").replace(/\/+$/, "");
@@ -207,24 +164,20 @@ router.get("/callback", async (req, res) => {
 
   try {
     if (!managerId) {
-      const fallbackManager = await Account.findOne({ role: "manager" });
-      if (fallbackManager) managerId = String(fallbackManager._id);
+      return res.status(400).send("Invalid or expired authorization request. Please start the Google Calendar connection again.");
+    }
+    const linkingAccount = await Account.findById(managerId).select("role isSuspended isArchived");
+    if (!linkingAccount || !["manager", "admin"].includes(linkingAccount.role) || linkingAccount.isSuspended || linkingAccount.isArchived) {
+      return res.status(403).send("This account is not allowed to link Google Calendar.");
     }
 
-    if (!managerId) {
-      return res.status(400).send("No matching manager found to link Google Calendar.");
-    }
+    // Use the configuration this attempt started with (falls back to the active one after a restart).
+    const nonce = String(decodedState.nonce || "");
+    const attempt = attemptConfigs.get(nonce);
+    attemptConfigs.delete(nonce);
+    const config = attempt?.config || (await getActiveConfig("calendar")).values;
 
-    const host = req.get("host") || "localhost:3000";
-    const protocol = req.protocol || "http";
-    const redirectUri =
-      process.env.CUSTOM_GOOGLE_CALENDAR_REDIRECT_URI ||
-      process.env.DEFAULT_GOOGLE_CALENDAR_REDIRECT_URI ||
-      process.env.GOOGLE_CALENDAR_REDIRECT_URI ||
-      process.env.GOOGLE_REDIRECT_URI ||
-      `${protocol}://${host}/api/calendar/callback`;
-
-    const updatedManager = await exchangeCodeAndSave(String(code), managerId, redirectUri);
+    const updatedManager = await exchangeCodeAndSave(String(code), managerId, config.redirectUri, config);
 
     // Initial sync of all currently approved bookings & maintenance records
     Promise.resolve().then(async () => {
@@ -361,7 +314,7 @@ router.post("/sync-now", resolveManager, async (req, res) => {
 
 /**
  * GET /api/calendar/weather
- * Manager-only endpoint: returns 3-day Kalilangan, Bukidnon weather forecast (briefly cached)
+ * Manager-only endpoint: returns up to 7 days of Kalilangan, Bukidnon weather forecast (briefly cached)
  */
 router.get("/weather", resolveManager, async (req, res) => {
   try {
@@ -374,7 +327,7 @@ router.get("/weather", resolveManager, async (req, res) => {
       });
     }
     const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
-    const data = await weatherService.getKalilanganForecast(forceRefresh);
+    const data = await weatherService.getKalilanganForecast(forceRefresh, 7);
     if (!data.ok) {
       return res.status(503).json(data);
     }

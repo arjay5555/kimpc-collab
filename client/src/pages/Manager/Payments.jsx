@@ -1,5 +1,9 @@
-import React, { useState, useMemo, useEffect } from "react";
-import { api, getCachedApiData } from "../../services/api";
+import ManagerHistoryButton from "../../components/ManagerHistoryButton";
+import React, { useState, useMemo, useEffect, useRef } from "react";
+import AdminTablePagination from "../../components/AdminTablePagination";
+import { ADMIN_PAGE_SIZE } from "../../utils/adminTablePagination";
+import { api, getCachedApiData, onReloadLatest } from "../../services/api";
+import PaymentDocuments from "../../components/PaymentDocuments";
 import { useAuth } from "../../context/AuthContext";
 import { computePaymentSummary } from "../../utils/paymentSummary";
 import ManagerSidebar from "../../components/ManagerSidebar";
@@ -7,6 +11,24 @@ import ManagerSearchBar from "../../components/ManagerSearchBar";
 import ManagerTopbar from "../../components/ManagerTopbar";
 import GcashOcrBadge from "../../components/GcashOcrBadge";
 import "../../styles/admin-kimpc.css";
+
+const PAYMENT_STATUS_FILTER_OPTIONS = [
+  { value: "All", label: "All Payment Statuses" },
+  { value: "Unpaid", label: "Unpaid" },
+  { value: "Partially Paid", label: "Partially Paid" },
+  { value: "Paid", label: "Paid" },
+  { value: "Refund Pending", label: "Refund Pending" },
+  { value: "Partially Refunded", label: "Partially Refunded" },
+  { value: "Fully Refunded", label: "Fully Refunded" },
+  { value: "No Balance", label: "No Balance (Closed)" },
+  { value: "Needs Review", label: "Flagged Payments" },
+];
+
+const PERIOD_FILTER_OPTIONS = [
+  { value: "All Time", label: "All Time" },
+  { value: "This Month", label: "This Month" },
+  { value: "Last Month", label: "Last Month" },
+];
 
 function getDaysCount(startDate, endDate) {
   if (!startDate || !endDate) return 1;
@@ -108,11 +130,13 @@ export default function Payments() {
   const [statusFilter, setStatusFilter] = useState("All");
   const [dateRangeFilter, setDateRangeFilter] = useState("All Time");
   const [sortBy, setSortBy] = useState("date_desc");
-  const [pageSize, setPageSize] = useState(() => {
+  const adminPagination = user?.role === "admin";
+  const [preferredPageSize, setPageSize] = useState(() => {
     const saved = localStorage.getItem("kimpc_manager_pageSize");
     return saved ? Number(saved) : 8;
   });
-  const [currentPage, setCurrentPage] = useState(1);
+  const pageSize = adminPagination ? ADMIN_PAGE_SIZE : preferredPageSize;
+  const [requestedPage, setCurrentPage] = useState(1);
 
   // Active modals by booking ID
   const [viewingBookingId, setViewingBookingId] = useState(null);
@@ -123,6 +147,8 @@ export default function Payments() {
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [paymentFormError, setPaymentFormError] = useState("");
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
+  // Synchronous lock: state updates are async, so rapid double-clicks could pass the state guard.
+  const paymentSubmitLockRef = useRef(false);
   const [paymentRequestKey, setPaymentRequestKey] = useState("");
   const [paymentForm, setPaymentForm] = useState({
     bookingId: "",
@@ -136,6 +162,35 @@ export default function Payments() {
     receiptNo: "",
     notes: "",
   });
+
+  const [paymentOptions, setPaymentOptions] = useState(null);
+  const [optionsError, setOptionsError] = useState(false);
+  const [screenshot, setScreenshot] = useState(null);
+  const refundMode = paymentForm.paymentType === "Refund Payment";
+  const methods = paymentOptions?.methods ?? [];
+  const configuredMethod = methods.find(({ name }) => name === paymentForm.paymentMethod) ?? methods[0];
+  const method = refundMode ? paymentForm.paymentMethod : configuredMethod?.name || "";
+  const paymentTypes = [
+    "Full Rental Payment",
+    !paymentOptions?.fullPayment && "Down Payment",
+    !paymentOptions?.fullPayment && paymentOptions?.partialPayments && "Partial Rental Payment",
+    "Final Payment", "Cancellation Fee Payment",
+    paymentOptions?.refundsEnabled && (!paymentOptions.adminRefundApproval || user?.role === "admin") && "Refund Payment",
+  ].filter(Boolean);
+  const canSavePayment = Boolean(paymentOptions && paymentTypes.includes(paymentForm.paymentType) &&
+    (refundMode || (method && (paymentOptions.managerRecording || user?.role === "admin"))));
+  const supportsScreenshot = !refundMode && ["GCash", "Bank Transfer"].includes(method);
+
+  useEffect(() => {
+    if (!isPaymentModalOpen) return;
+    let active = true;
+    api("/manager/financials/payment-options", { skipCache: true }).then(({ ok, data, isOffline }) => {
+      if (!active) return;
+      if (ok && !isOffline && Array.isArray(data?.methods)) setPaymentOptions(data);
+      else setOptionsError(true);
+    }).catch(() => { if (active) setOptionsError(true); });
+    return () => { active = false; };
+  }, [isPaymentModalOpen]);
 
   // Void Payment confirmation modal state
   const [voidModalTarget, setVoidModalTarget] = useState(null); // { bookingId, rawId, entry, index, linkedRefunds }
@@ -184,6 +239,12 @@ export default function Payments() {
       return next;
     });
   };
+
+  // Version of the booking as last loaded; sent with every financial write for optimistic concurrency.
+  const versionOf = (rawId) => liveApplications.find((a) => String(a._id || a.id || "") === String(rawId))?.version;
+
+  // "Reload latest" after a 409: replace the booking with the server copy; open modals keep their input.
+  useEffect(() => onReloadLatest(({ current }) => replaceApplicationInState(current)), []);
 
   // Canonical summary row per booking (single source of truth)
   const allBookings = useMemo(() => {
@@ -332,6 +393,7 @@ export default function Payments() {
 
   // Filtered and sorted rows
   const [mountNow] = useState(() => new Date());
+  const [historyOpen, setHistoryOpen] = useState(false);
   const filteredBookings = useMemo(() => {
     const thisMonthKey = `${mountNow.getFullYear()}-${String(mountNow.getMonth() + 1).padStart(2, "0")}`;
     const lastMonthDate = new Date(mountNow.getFullYear(), mountNow.getMonth() - 1, 1);
@@ -340,6 +402,8 @@ export default function Payments() {
     const q = searchQuery.trim().toLowerCase();
 
     const list = allBookings.filter((b) => {
+      if (historyOpen) return (b.paymentHistory.length > 0 || b.refunds.length > 0) &&
+        (!q || [b.id, b.clientName, ...b.paymentHistory.flatMap((entry) => [entry.receiptNo, entry.referenceNumber])].some((value) => String(value || "").toLowerCase().includes(q)));
       if (q) {
         const matchesHistory = b.paymentHistory.some(
           (h) =>
@@ -389,8 +453,9 @@ export default function Payments() {
     });
 
     return list;
-  }, [allBookings, searchQuery, statusFilter, dateRangeFilter, sortBy, mountNow]);
+  }, [allBookings, searchQuery, statusFilter, dateRangeFilter, sortBy, mountNow, historyOpen]);
 
+  const currentPage = adminPagination ? Math.min(requestedPage, Math.max(1, Math.ceil(filteredBookings.length / pageSize))) : requestedPage;
   const totalPages = Math.ceil(filteredBookings.length / pageSize) || 1;
   const paginatedBookings = useMemo(
     () => filteredBookings.slice((currentPage - 1) * pageSize, currentPage * pageSize),
@@ -400,14 +465,6 @@ export default function Payments() {
   useEffect(() => {
     setCurrentPage(1);
   }, [searchQuery, statusFilter, dateRangeFilter, sortBy]);
-
-  // Helper to get default OR number for a booking payment entry
-  const generateNextOrNo = (booking) => {
-    const yr = new Date().getFullYear();
-    const seq = String((booking?.paymentHistory?.length || 0) + 1).padStart(2, "0");
-    const suffix = booking ? String(booking.id).replace(/\D/g, "") || booking.rawId.slice(-4).toUpperCase() : "0001";
-    return `OR-${yr}-${suffix}-${seq}`;
-  };
 
   // Build eligible original payments for Refund Payment mode
   const getRefundableEntryOptions = (booking) => {
@@ -429,10 +486,12 @@ export default function Payments() {
 
   // Open Record Payment / Refund modal
   const openRecordPaymentModal = (targetBooking = null, initialType = null) => {
+    // Only preselect when the manager launched the modal from a specific booking row;
+    // otherwise the booking must be chosen explicitly (BUG-003).
     const picked =
       targetBooking && (targetBooking.canRecordPayment || targetBooking.canRecordRefund)
         ? targetBooking
-        : activePayableBookings[0] || closedPayableBookings[0] || refundableBookings[0] || null;
+        : null;
 
     let defaultType = initialType;
     if (!defaultType) {
@@ -454,26 +513,23 @@ export default function Payments() {
       : picked?.refundableRemaining || 0;
 
     setPaymentFormError("");
+    setPaymentOptions(null);
+    setOptionsError(false);
+    setScreenshot(null);
     setPaymentRequestKey(makeRequestKey(isRefundMode ? "ref" : "pay"));
     setPaymentForm({
       bookingId: picked ? picked.id : "",
       rawId: picked?.rawId || "",
-      amount: isRefundMode
-        ? refundMax > 0
-          ? String(refundMax)
-          : ""
-        : picked && picked.balanceDue > 0
-        ? String(picked.balanceDue)
-        : "",
+      // Amount & reference must be entered/verified by the manager; balance is shown as a hint.
+      amount: isRefundMode && refundMax > 0 ? String(refundMax) : "",
       paymentType: defaultType,
       linkedPaymentId: firstRefundable?.entryId || "",
       paymentMethod: isRefundMode
         ? firstRefundable?.entry?.paymentMethod || picked?.paymentMethod || "Cash"
         : picked?.paymentMethod || "Cash",
-      referenceNumber:
-        !isRefundMode && picked?.gcashOcr?.referenceNumber ? picked.gcashOcr.referenceNumber : "",
+      referenceNumber: "",
       dateReceived: toLocalDateTimeInputValue(),
-      receiptNo: generateNextOrNo(picked),
+      receiptNo: "",
       notes:
         isRefundMode && picked?.cancellationReason
           ? `Refund due to ${picked.bookingStatus.toLowerCase()} booking (${picked.cancellationReason})`
@@ -511,21 +567,15 @@ export default function Payments() {
         ...prev,
         bookingId: selected ? selected.id : "",
         rawId: selected?.rawId || "",
-        amount: isRefundMode
-          ? refundMax > 0
-            ? String(refundMax)
-            : ""
-          : selected && selected.balanceDue > 0
-          ? String(selected.balanceDue)
-          : "",
+        // Do not silently prefill the amount/reference as final values (BUG-003).
+        amount: isRefundMode && refundMax > 0 ? String(refundMax) : "",
         paymentType: nextPaymentType,
         linkedPaymentId: firstRefundable?.entryId || "",
         paymentMethod: isRefundMode
           ? firstRefundable?.entry?.paymentMethod || selected?.paymentMethod || "Cash"
           : selected?.paymentMethod || "Cash",
-        referenceNumber:
-          !isRefundMode && selected?.gcashOcr?.referenceNumber ? selected.gcashOcr.referenceNumber : "",
-        receiptNo: generateNextOrNo(selected),
+        referenceNumber: "",
+        receiptNo: "",
         notes:
           isRefundMode && selected?.cancellationReason
             ? `Refund due to ${selected.bookingStatus.toLowerCase()} booking (${selected.cancellationReason})`
@@ -535,6 +585,7 @@ export default function Payments() {
   };
 
   const handlePaymentTypeChange = (nextType) => {
+    setScreenshot(null);
     const isRefund = nextType === "Refund Payment";
     const isCancelFee = nextType === "Cancellation Fee Payment";
     const candidateList = isRefund
@@ -546,7 +597,7 @@ export default function Payments() {
     const currentValid =
       selectedBookingForPayment &&
       candidateList.some((b) => b.id === selectedBookingForPayment.id);
-    const target = currentValid ? selectedBookingForPayment : candidateList[0] || null;
+    const target = currentValid ? selectedBookingForPayment : null;
 
     const entryOptions = isRefund ? getRefundableEntryOptions(target) : [];
     const firstRefundable = entryOptions.find((o) => o.remainingOnEntry > 0) || entryOptions[0];
@@ -562,17 +613,12 @@ export default function Payments() {
       rawId: target?.rawId || "",
       paymentType: nextType,
       linkedPaymentId: isRefund ? firstRefundable?.entryId || "" : "",
-      amount: isRefund
-        ? refundMax > 0
-          ? String(refundMax)
-          : ""
-        : target && target.balanceDue > 0
-        ? String(target.balanceDue)
-        : "",
+      amount: isRefund && refundMax > 0 ? String(refundMax) : "",
+      referenceNumber: "",
       paymentMethod: isRefund
         ? firstRefundable?.entry?.paymentMethod || target?.paymentMethod || "Cash"
         : target?.paymentMethod || prev.paymentMethod,
-      receiptNo: generateNextOrNo(target),
+      receiptNo: "",
       notes:
         isRefund && target?.cancellationReason
           ? `Refund due to ${target.bookingStatus.toLowerCase()} booking (${target.cancellationReason})`
@@ -597,7 +643,31 @@ export default function Payments() {
   // Submit new payment or refund transaction from Record Payment modal (idempotent + validated)
   const handleSavePayment = async (e) => {
     e.preventDefault();
-    if (isSubmittingPayment) return;
+    if (isSubmittingPayment || paymentSubmitLockRef.current) return;
+    paymentSubmitLockRef.current = true;
+    try {
+      await submitPaymentForm();
+    } finally {
+      paymentSubmitLockRef.current = false;
+    }
+  };
+
+  // Returns the booking id that already holds an active payment/refund with this reference number.
+  const findDuplicateReferenceOwner = (reference, kind) => {
+    const needle = String(reference || "").trim().toLowerCase();
+    if (!needle) return null;
+    for (const b of allBookings) {
+      const list = kind === "refund" ? b.refunds : b.paymentHistory.filter((p) => !p.isVoided);
+      if (list.some((p) => String(p.referenceNumber || "").trim().toLowerCase() === needle)) return b.id;
+    }
+    return null;
+  };
+
+  const submitPaymentForm = async () => {
+    if (!canSavePayment) {
+      setPaymentFormError("Select a payment type and method allowed by Payment Settings.");
+      return;
+    }
     setPaymentFormError("");
 
     const target = selectedBookingForPayment;
@@ -648,6 +718,7 @@ export default function Payments() {
             referenceNumber: paymentForm.referenceNumber.trim(),
             reason: paymentForm.notes.trim(),
             idempotencyKey: paymentRequestKey,
+            version: versionOf(target.rawId),
           },
         });
 
@@ -676,29 +747,66 @@ export default function Payments() {
       setPaymentFormError(`Amount exceeds remaining payable limit (₱${target.maxPayableAmount.toLocaleString()}).`);
       return;
     }
-    if (paymentForm.paymentMethod !== "Cash" && !paymentForm.referenceNumber.trim()) {
-      setPaymentFormError(`Please enter a ${paymentForm.paymentMethod} reference number.`);
+    if (method !== "Cash" && !paymentForm.referenceNumber.trim()) {
+      setPaymentFormError(`Please enter a ${method} reference number.`);
+      return;
+    }
+    const dupRefOwner = findDuplicateReferenceOwner(paymentForm.referenceNumber, "payment");
+    if (dupRefOwner) {
+      setPaymentFormError(
+        `Reference number "${paymentForm.referenceNumber.trim()}" is already recorded on booking ${dupRefOwner}. Verify the reference before saving.`
+      );
+      return;
+    }
+    const orNo = paymentForm.receiptNo.trim().toLowerCase();
+    if (
+      orNo &&
+      target.paymentHistory.some((p) => !p.isVoided && String(p.receiptNo || "").trim().toLowerCase() === orNo)
+    ) {
+      setPaymentFormError(`OR number "${paymentForm.receiptNo.trim()}" is already used on this booking.`);
       return;
     }
 
     setIsSubmittingPayment(true);
     try {
+      const paymentScreenshot = supportsScreenshot && screenshot?.method === method ? await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(screenshot.file);
+      }) : undefined;
       const res = await api(`/applications/${encodeURIComponent(target.rawId)}/payments`, {
         method: "POST",
         body: {
           amount: enteredAmt,
           paymentType: paymentForm.paymentType,
-          paymentMethod: paymentForm.paymentMethod,
+          paymentMethod: method,
+          paymentScreenshot,
           referenceNumber: paymentForm.referenceNumber.trim(),
           receiptNo: paymentForm.receiptNo.trim(),
           dateTime: paymentForm.dateReceived,
           notes: paymentForm.notes.trim(),
           idempotencyKey: paymentRequestKey,
+          version: versionOf(target.rawId),
         },
       });
 
       if (!res.ok) {
         setPaymentFormError(res.data?.error || "Could not record payment transaction.");
+        // Balance/history may have changed server-side; refresh so the form reflects reality.
+        if (res.status === 409 || res.status === 400) {
+          api("/applications", { skipCache: true })
+            .then((fresh) => {
+              if (fresh.ok && Array.isArray(fresh.data)) setLiveApplications(fresh.data);
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      if (res.data?.deduplicated) {
+        if (res.data?.application) replaceApplicationInState(res.data.application);
+        setIsPaymentModalOpen(false);
+        showBanner("This payment was already recorded — duplicate submission ignored.");
         return;
       }
 
@@ -773,6 +881,7 @@ export default function Payments() {
           refundReviewed: hasLinkedRefunds ? voidRefundReviewed : false,
           refundReviewNote: hasLinkedRefunds ? voidRefundReviewNote.trim() : "",
           idempotencyKey: voidRequestKey,
+          version: versionOf(voidModalTarget.rawId),
         },
       });
 
@@ -813,6 +922,7 @@ export default function Payments() {
           outcome: "confirmed_received",
           note: "Confirmed funds actually received by KIMPC management.",
           idempotencyKey: makeRequestKey("rev"),
+          version: versionOf(booking.rawId),
         },
       });
       if (!res.ok) {
@@ -1023,38 +1133,6 @@ export default function Payments() {
                 searchQuery={searchQuery}
                 onSearchChange={setSearchQuery}
                 placeholder="Search booking ID, member, machinery, OR / ref no"
-                filters={[
-                  {
-                    id: "status",
-                    label: "Payment Status",
-                    value: statusFilter,
-                    defaultValue: "All",
-                    onChange: setStatusFilter,
-                    options: [
-                      { value: "All", label: "All Payment Statuses" },
-                      { value: "Unpaid", label: "Unpaid" },
-                      { value: "Partially Paid", label: "Partially Paid" },
-                      { value: "Paid", label: "Paid" },
-                      { value: "Refund Pending", label: "Refund Pending" },
-                      { value: "Partially Refunded", label: "Partially Refunded" },
-                      { value: "Fully Refunded", label: "Fully Refunded" },
-                      { value: "No Balance", label: "No Balance (Closed)" },
-                      { value: "Needs Review", label: "Flagged Payments" },
-                    ],
-                  },
-                  {
-                    id: "dateRange",
-                    label: "Period",
-                    value: dateRangeFilter,
-                    defaultValue: "All Time",
-                    onChange: setDateRangeFilter,
-                    options: [
-                      { value: "All Time", label: "All Time" },
-                      { value: "This Month", label: "This Month" },
-                      { value: "Last Month", label: "Last Month" },
-                    ],
-                  },
-                ]}
                 sort={{
                   value: sortBy,
                   defaultValue: "date_desc",
@@ -1069,9 +1147,52 @@ export default function Payments() {
                   ],
                 }}
               />
+
+              {/* BUG-025: inline filter selects beside the search bar (wraps on small screens) */}
+              <div className="wz-pay-inline-filters">
+                <label className="wz-pay-inline-filter">
+                  <span className="wz-pay-inline-filter-label">Payment Status</span>
+                  <select
+                    className="wz-pay-inline-filter-select"
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    aria-label="Filter by payment status"
+                  >
+                    {PAYMENT_STATUS_FILTER_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="wz-pay-inline-filter">
+                  <span className="wz-pay-inline-filter-label">Period</span>
+                  <select
+                    className="wz-pay-inline-filter-select"
+                    value={dateRangeFilter}
+                    onChange={(e) => setDateRangeFilter(e.target.value)}
+                    aria-label="Filter by period"
+                  >
+                    {PERIOD_FILTER_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+                {(statusFilter !== "All" || dateRangeFilter !== "All Time") && (
+                  <button
+                    type="button"
+                    className="wz-pay-inline-filter-reset"
+                    onClick={() => {
+                      setStatusFilter("All");
+                      setDateRangeFilter("All Time");
+                    }}
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              <ManagerHistoryButton subject="Payments" active={historyOpen} onClick={() => { setHistoryOpen(!historyOpen); setCurrentPage(1);  }} />
               <button
                 type="button"
                 onClick={() => openRecordPaymentModal(null)}
@@ -1080,7 +1201,7 @@ export default function Payments() {
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "8px",
-                  background: modalSelectableBookings.length === 0 ? "#cbd5e1" : "#ff3b5c",
+                  background: modalSelectableBookings.length === 0 ? "#cbd5e1" : "var(--wz-primary-red)",
                   color: "#ffffff",
                   border: "none",
                   borderRadius: "10px",
@@ -1120,13 +1241,13 @@ export default function Payments() {
                 <tbody>
                   {loading && allBookings.length === 0 ? (
                     <tr>
-                      <td colSpan="9" style={{ textAlign: "center", padding: "40px", color: "#94a3b8" }}>
+                      <td colSpan="9" style={{ textAlign: "center", padding: "40px", color: "var(--wz-text-muted, #94a3b8)" }}>
                         Loading bookings and payment summaries...
                       </td>
                     </tr>
                   ) : filteredBookings.length === 0 ? (
                     <tr>
-                      <td colSpan="9" style={{ textAlign: "center", padding: "40px", color: "#94a3b8" }}>
+                      <td colSpan="9" style={{ textAlign: "center", padding: "40px", color: "var(--wz-text-muted, #94a3b8)" }}>
                         No booking payment records found matching your criteria.
                       </td>
                     </tr>
@@ -1147,7 +1268,7 @@ export default function Payments() {
                               border: "none",
                               padding: 0,
                               fontWeight: 800,
-                              color: "#0f172a",
+                              color: "var(--wz-text-main, #0f172a)",
                               cursor: "pointer",
                               textDecoration: "underline",
                               textDecorationColor: "#cbd5e1",
@@ -1158,23 +1279,23 @@ export default function Payments() {
                           </button>
                         </td>
                         <td>
-                          <div style={{ fontWeight: 600, color: "#0f172a", lineHeight: 1.25 }}>{b.clientName}</div>
+                          <div style={{ fontWeight: 600, color: "var(--wz-text-main, #0f172a)", lineHeight: 1.25 }}>{b.clientName}</div>
                           {b.clientPhone && (
-                            <div style={{ fontSize: "0.7rem", color: "#64748b" }}>{b.clientPhone}</div>
+                            <div style={{ fontSize: "0.7rem", color: "var(--wz-text-muted, #64748b)" }}>{b.clientPhone}</div>
                           )}
                         </td>
                         <td>
-                          <div style={{ color: "#334155", fontWeight: 600, fontSize: "0.78rem" }}>{b.machineryModel}</div>
-                          <div style={{ fontSize: "0.7rem", color: "#64748b" }}>
+                          <div style={{ color: "var(--wz-text-main, #334155)", fontWeight: 600, fontSize: "0.78rem" }}>{b.machineryModel}</div>
+                          <div style={{ fontSize: "0.7rem", color: "var(--wz-text-muted, #64748b)" }}>
                             {formatBookingDateRange(b.startDate, b.endDate)} · {b.rentalPeriod}
                           </div>
                         </td>
                         <td style={{ whiteSpace: "nowrap" }}>
-                          <span style={{ fontWeight: 600, color: "#334155" }}>
+                          <span style={{ fontWeight: 600, color: "var(--wz-text-main, #334155)" }}>
                             {b.bookingStatus}
                           </span>
                         </td>
-                        <td style={{ fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
+                        <td style={{ fontWeight: 700, color: "var(--wz-text-main, #0f172a)", whiteSpace: "nowrap" }}>
                           ₱{b.rentalCharge.toLocaleString()}
                           {b.cancellationFee > 0 && (
                             <span className="wz-fin-amt-sub">
@@ -1227,61 +1348,65 @@ export default function Payments() {
             </div>
 
             {/* Pagination Footer */}
-            <div className="wz-table-footer" style={{ padding: "14px 20px", borderTop: "1px solid var(--wz-border)", background: "#ffffff" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "#64748b" }}>
-                <span>Results per page:</span>
-                <select
-                  className="wz-dropdown-select"
-                  value={pageSize}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    setPageSize(val);
-                    setCurrentPage(1);
-                    localStorage.setItem("kimpc_manager_pageSize", String(val));
-                  }}
-                >
-                  <option value="8">8</option>
-                  <option value="16">16</option>
-                  <option value="24">24</option>
-                  <option value="50">50</option>
-                </select>
-                <span style={{ marginLeft: "12px" }}>
-                  Showing {filteredBookings.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
-                  {Math.min(currentPage * pageSize, filteredBookings.length)} of {filteredBookings.length} bookings
-                </span>
-              </div>
-
-              <div className="wz-pagination-btns">
-                <button
-                  type="button"
-                  className="wz-page-btn"
-                  disabled={currentPage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  title="Previous Page"
-                >
-                  &lt;
-                </button>
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
-                    onClick={() => setCurrentPage(p)}
+            {adminPagination ? (
+              <AdminTablePagination label="Payments" page={currentPage} total={filteredBookings.length} onPageChange={setCurrentPage} />
+            ) : (
+              <div className="wz-table-footer" style={{ padding: "14px 20px", borderTop: "1px solid var(--wz-border)", background: "#ffffff" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "var(--wz-text-muted, #64748b)" }}>
+                  <span>Results per page:</span>
+                  <select
+                    className="wz-dropdown-select"
+                    value={pageSize}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setPageSize(val);
+                      setCurrentPage(1);
+                      localStorage.setItem("kimpc_manager_pageSize", String(val));
+                    }}
                   >
-                    {p}
+                    <option value="8">8</option>
+                    <option value="16">16</option>
+                    <option value="24">24</option>
+                    <option value="50">50</option>
+                  </select>
+                  <span style={{ marginLeft: "12px" }}>
+                    Showing {filteredBookings.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
+                    {Math.min(currentPage * pageSize, filteredBookings.length)} of {filteredBookings.length} bookings
+                  </span>
+                </div>
+
+                <div className="wz-pagination-btns">
+                  <button
+                    type="button"
+                    className="wz-page-btn"
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    title="Previous Page"
+                  >
+                    &lt;
                   </button>
-                ))}
-                <button
-                  type="button"
-                  className="wz-page-btn"
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  title="Next Page"
-                >
-                  &gt;
-                </button>
+                  {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
+                      onClick={() => setCurrentPage(p)}
+                    >
+                      {p}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="wz-page-btn"
+                    disabled={currentPage >= totalPages}
+onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    title="Next Page"
+                  >
+                    &gt;
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </section>
         </div>
       </main>
@@ -1362,12 +1487,9 @@ export default function Payments() {
                       value={paymentForm.paymentType}
                       onChange={(e) => handlePaymentTypeChange(e.target.value)}
                     >
-                      <option value="Full Rental Payment">Full Rental Payment</option>
-                      <option value="Down Payment">Down Payment</option>
-                      <option value="Partial Rental Payment">Partial Rental Payment</option>
-                      <option value="Final Payment">Final Payment</option>
-                      <option value="Cancellation Fee Payment">Cancellation Fee Payment</option>
-                      <option value="Refund Payment">Refund Payment</option>
+                      {!paymentTypes.includes(paymentForm.paymentType) &&
+                        <option value={paymentForm.paymentType} disabled>Choose a payment type</option>}
+                      {paymentTypes.map((type) => <option key={type}>{type}</option>)}
                     </select>
                   </div>
 
@@ -1412,8 +1534,7 @@ export default function Payments() {
                         id="rec-or-number"
                         className="wz-payrec-control mono"
                         type="text"
-                        required
-                        placeholder="OR-2026-0001"
+                        placeholder="Optional manual receipt number"
                         value={paymentForm.receiptNo}
                         onChange={(e) => setPaymentForm((prev) => ({ ...prev, receiptNo: e.target.value }))}
                       />
@@ -1515,22 +1636,60 @@ export default function Payments() {
                     <select
                       id="rec-method"
                       className="wz-payrec-control"
-                      value={paymentForm.paymentMethod}
-                      onChange={(e) =>
-                        setPaymentForm((prev) => ({
-                          ...prev,
-                          paymentMethod: e.target.value,
-                        }))
-                      }
+                      value={method}
+                      onChange={(e) => {
+                        setScreenshot(null);
+                        setPaymentForm((prev) => ({ ...prev, paymentMethod: e.target.value }));
+                      }}
                     >
-                      <option value="Cash">Cash</option>
-                      <option value="GCash">GCash</option>
-                      <option value="Bank Transfer">Bank Transfer</option>
-                      <option value="Check">Check</option>
+                      {!method && <option value="">No enabled methods</option>}
+                      {(refundMode ? [...new Set(["Cash", "GCash", "Bank Transfer", "Check", method])] : methods.map(({ name }) => name))
+                        .map((name) => <option key={name}>{name}</option>)}
                     </select>
                   </div>
                 </div>
 
+                {optionsError && <p role="alert">Could not load Payment Settings. Reopen Record Payment to retry.</p>}
+                {!paymentOptions && !optionsError && <p role="status">Loading Payment Settings…</p>}
+                {paymentOptions && !refundMode && !paymentOptions.managerRecording && user?.role !== "admin" &&
+                  <p role="status">Manual payment recording is disabled.</p>}
+                {supportsScreenshot && (
+                  <div className="wz-payrec-field">
+                    <strong>{method} account details</strong>
+                    <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{configuredMethod.instructions}</p>
+                    <label htmlFor="rec-proof">Payment screenshot (optional)</label>
+                    <div className="wz-expense-upload-copy">
+                    <small id="rec-proof-guide">JPG, PNG, or WebP · Up to 5 MB</small>
+                    <div className="wz-expense-upload-actions">
+                    <label className="wz-expense-upload-trigger">
+                    <input id="rec-proof" key={method} type="file" accept="image/jpeg,image/png,image/webp"
+                      aria-describedby="rec-proof-guide"
+                      disabled={isSubmittingPayment}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        if (!file) return;
+                        if (file && (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024)) {
+                          event.target.value = "";
+                          setScreenshot(null);
+                          setPaymentFormError("Choose a JPG, PNG, or WebP screenshot up to 5 MB.");
+                          return;
+                        }
+                        setPaymentFormError("");
+                        setScreenshot(file ? { file, method } : null);
+                      }}
+                    />
+                    <span>{screenshot?.method === method ? "Replace screenshot" : "Choose screenshot"}</span>
+                    </label>
+                    {screenshot?.method === method && (
+                      <button type="button" disabled={isSubmittingPayment}
+                        onClick={() => { setScreenshot(null); setPaymentFormError(""); }}>Remove</button>
+                    )}
+                    </div>
+                    {screenshot?.method === method && <strong>{screenshot.file.name}</strong>}
+                    </div>
+                  </div>
+                )}
                 <div className="wz-payrec-row">
                   <div className="wz-payrec-field">
                     <label className="wz-payrec-label" htmlFor="rec-datetime">
@@ -1555,7 +1714,7 @@ export default function Payments() {
                     <label className="wz-payrec-label" htmlFor="rec-ref">
                       <span>
                         {paymentForm.paymentType === "Refund Payment" ? "Refund Reference Number" : "Reference Number"}{" "}
-                        {(paymentForm.paymentType === "Refund Payment" || paymentForm.paymentMethod !== "Cash") && (
+                        {(paymentForm.paymentType === "Refund Payment" || method !== "Cash") && (
                           <span className="wz-payrec-req">*</span>
                         )}
                       </span>
@@ -1564,11 +1723,11 @@ export default function Payments() {
                       id="rec-ref"
                       className="wz-payrec-control mono"
                       type="text"
-                      required={paymentForm.paymentType === "Refund Payment" || paymentForm.paymentMethod !== "Cash"}
+                      required={paymentForm.paymentType === "Refund Payment" || method !== "Cash"}
                       placeholder={
                         paymentForm.paymentType === "Refund Payment"
                           ? "Voucher / GCash / Transfer ref"
-                          : paymentForm.paymentMethod === "Cash"
+                          : method === "Cash"
                           ? "Optional voucher/slip ref"
                           : "Enter reference number"
                       }
@@ -1769,7 +1928,12 @@ export default function Payments() {
                 >
                   Cancel
                 </button>
-                <button type="submit" className="wz-payrec-btn-save" disabled={isSubmittingPayment}>
+                <button
+                  type="submit"
+                  className="wz-payrec-btn-save"
+                  disabled={isSubmittingPayment || !canSavePayment || !paymentForm.bookingId || !String(paymentForm.amount).trim()}
+                  aria-busy={isSubmittingPayment}
+                >
                   {isSubmittingPayment
                     ? "Saving..."
                     : paymentForm.paymentType === "Refund Payment"
@@ -1800,7 +1964,7 @@ export default function Payments() {
                   <span className={getPaymentBadgeClass(viewingBooking.paymentStatus)}>
                     {viewingBooking.paymentStatus}
                   </span>
-                  <span style={{ fontSize: "0.78rem", fontWeight: 600, color: "#64748b" }}>
+                  <span style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--wz-text-muted, #64748b)" }}>
                     Booking Status: {viewingBooking.bookingStatus}
                   </span>
                 </div>
@@ -1970,7 +2134,7 @@ export default function Payments() {
                                   {formatDateTimeDisplay(ref.refundDate)} · {ref.paymentMethod || "Cash"} · Ref: {ref.referenceNumber} · Recorded by {ref.recordedBy || "Manager"}
                                 </div>
                                 {ref.reason && (
-                                  <div className="wz-payview-history-sub" style={{ color: "#334155", marginTop: "2px" }}>
+                                  <div className="wz-payview-history-sub" style={{ color: "var(--wz-text-main, #334155)", marginTop: "2px" }}>
                                     Reason: {ref.reason}
                                   </div>
                                 )}
@@ -2013,6 +2177,9 @@ export default function Payments() {
                                   {entry.referenceNumber ? ` · Ref: ${entry.referenceNumber}` : ""}
                                   {entry.receivedBy ? ` · By ${entry.receivedBy}` : ""}
                                 </div>
+                                {/^data:image\/(jpeg|png|webp);base64,/i.test(entry.proofOfPayment || "") && (
+                                  <button type="button" className="wz-payview-proof-thumb" onClick={() => setPreviewGcashImage(entry.proofOfPayment)}>View payment screenshot</button>
+                                )}
                               </div>
 
                               <div className="wz-payview-history-right">
@@ -2205,7 +2372,7 @@ export default function Payments() {
                   />
                 </div>
 
-                <p style={{ margin: 0, fontSize: "0.75rem", color: "#64748b", lineHeight: 1.45 }}>
+                <p style={{ margin: 0, fontSize: "0.75rem", color: "var(--wz-text-muted, #64748b)", lineHeight: 1.45 }}>
                   The voided entry will remain visible in Payment History with a <strong>Voided</strong> badge, excluded from payment totals, and you can immediately record a new payment with the corrected details.
                 </p>
               </div>
@@ -2277,14 +2444,14 @@ export default function Payments() {
                 height: "32px",
                 cursor: "pointer",
                 fontSize: "1rem",
-                color: "#64748b",
+                color: "var(--wz-text-muted, #64748b)",
               }}
             >
               ✕
             </button>
 
             <div style={{ textAlign: "center", borderBottom: "2px solid #0f172a", paddingBottom: "16px", marginBottom: "18px" }}>
-              <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 900, color: "#0f172a" }}>
+              <h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 900, color: "var(--wz-text-main, #0f172a)" }}>
                 KALILANGAN IRRIGATORS MULTI-PURPOSE COOPERATIVE (KIMPC)
               </h3>
               <p style={{ margin: "4px 0 0", fontSize: "0.82rem", fontWeight: 700, color: "#059669", textTransform: "uppercase" }}>
@@ -2294,16 +2461,16 @@ export default function Payments() {
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", background: "#f8fafc", padding: "14px 16px", borderRadius: "10px", marginBottom: "18px", border: "1px solid #e2e8f0" }}>
               <div>
-                <span style={{ fontSize: "0.72rem", color: "#64748b", textTransform: "uppercase", fontWeight: 700 }}>Billed To Member</span>
-                <div style={{ fontWeight: 800, color: "#0f172a", fontSize: "0.95rem" }}>{receiptBooking.clientName}</div>
-                {receiptBooking.clientPhone && <div style={{ fontSize: "0.78rem", color: "#475569" }}>{receiptBooking.clientPhone}</div>}
-                {receiptBooking.clientEmail && <div style={{ fontSize: "0.76rem", color: "#64748b" }}>{receiptBooking.clientEmail}</div>}
+                <span style={{ fontSize: "0.72rem", color: "var(--wz-text-muted, #64748b)", textTransform: "uppercase", fontWeight: 700 }}>Billed To Member</span>
+                <div style={{ fontWeight: 800, color: "var(--wz-text-main, #0f172a)", fontSize: "0.95rem" }}>{receiptBooking.clientName}</div>
+                {receiptBooking.clientPhone && <div style={{ fontSize: "0.78rem", color: "var(--wz-text-muted, #475569)" }}>{receiptBooking.clientPhone}</div>}
+                {receiptBooking.clientEmail && <div style={{ fontSize: "0.76rem", color: "var(--wz-text-muted, #64748b)" }}>{receiptBooking.clientEmail}</div>}
               </div>
               <div style={{ textAlign: "right" }}>
-                <span style={{ fontSize: "0.72rem", color: "#64748b", textTransform: "uppercase", fontWeight: 700 }}>Booking Reference</span>
-                <div style={{ fontFamily: "monospace", fontWeight: 900, color: "#0f172a", fontSize: "1.05rem" }}>{receiptBooking.id}</div>
-                <div style={{ fontSize: "0.76rem", color: "#475569" }}>Booking Status: <strong>{receiptBooking.bookingStatus}</strong></div>
-                <div style={{ fontSize: "0.76rem", color: "#475569" }}>Payment Status: <strong>{receiptBooking.paymentStatus}</strong></div>
+                <span style={{ fontSize: "0.72rem", color: "var(--wz-text-muted, #64748b)", textTransform: "uppercase", fontWeight: 700 }}>Booking Reference</span>
+                <div style={{ fontFamily: "monospace", fontWeight: 900, color: "var(--wz-text-main, #0f172a)", fontSize: "1.05rem" }}>{receiptBooking.id}</div>
+                <div style={{ fontSize: "0.76rem", color: "var(--wz-text-muted, #475569)" }}>Booking Status: <strong>{receiptBooking.bookingStatus}</strong></div>
+                <div style={{ fontSize: "0.76rem", color: "var(--wz-text-muted, #475569)" }}>Payment Status: <strong>{receiptBooking.paymentStatus}</strong></div>
               </div>
             </div>
 
@@ -2364,6 +2531,7 @@ export default function Payments() {
                 Print Statement
               </button>
             </div>
+            <PaymentDocuments key={receiptBooking.rawId} bookingId={receiptBooking.rawId} history={receiptBooking.paymentHistory} />
           </div>
         </div>
       )}
@@ -2397,7 +2565,7 @@ export default function Payments() {
             onClick={(e) => e.stopPropagation()}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-              <strong style={{ fontSize: "1rem", color: "#0f172a" }}>Uploaded Payment Proof</strong>
+              <strong style={{ fontSize: "1rem", color: "var(--wz-text-main, #0f172a)" }}>Uploaded Payment Proof</strong>
               <button
                 type="button"
                 onClick={() => setPreviewGcashImage(null)}

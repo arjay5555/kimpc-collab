@@ -3,14 +3,32 @@ const path = require("path");
 const nodemailer = require("nodemailer");
 const { Resend } = require("resend");
 const SystemSetting = require("../models/SystemSetting");
+const { getActiveConfigSync } = require("./integrationConfig");
+
+const { readUploadedLogo } = require("./publicPortalSettings");
+
+async function getBrandAttachments() {
+  const logo = await readUploadedLogo().catch(() => null);
+  if (logo) return [{
+    filename: logo.mime === "image/jpeg" ? "kimpc-logo.jpg" : "kimpc-logo.png",
+    content: logo.buffer,
+    contentType: logo.mime,
+    cid: "kimpc-logo",
+  }];
+  const logoPath = path.join(__dirname, "../public/images/kimpc-logo-print.png");
+  return fs.existsSync(logoPath) ? [{ filename: "kimpc-logo.png", path: logoPath, cid: "kimpc-logo" }] : [];
+}
+
+// Active SMTP settings (Default or tested Custom) from Admin > Integrations.
+const smtpConfig = () => getActiveConfigSync("email").values;
 
 /**
  * Configure SMTP email transporter.
  * Supports standard SMTP (e.g., Gmail, Outlook, Brevo, SendGrid, Mailtrap).
  */
 function createSmtpTransporter() {
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
+  const { user } = smtpConfig();
+  const { pass } = smtpConfig();
 
   if (!user || !pass) {
     return null; // SMTP not configured; fallback
@@ -39,7 +57,7 @@ async function dispatchEmail({ to, subject, html, text, replyTo, attachments, he
   const resendApiKey = (process.env.RESEND_API_KEY || "").trim();
   const defaultFrom =
     process.env.EMAIL_FROM ||
-    process.env.SMTP_FROM ||
+    smtpConfig().from ||
     `"KIMPC Security" <onboarding@resend.dev>`;
   const preferredProvider = (process.env.EMAIL_PROVIDER || "").toLowerCase().trim();
 
@@ -48,7 +66,7 @@ async function dispatchEmail({ to, subject, html, text, replyTo, attachments, he
     const smtpTransporter = createSmtpTransporter();
     if (!smtpTransporter) return null;
     try {
-      const fromAddress = process.env.SMTP_FROM || `"KIMPC Security" <${process.env.SMTP_USER}>`;
+      const fromAddress = smtpConfig().from || `"KIMPC Security" <${smtpConfig().user}>`;
       const mailOptions = {
         from: fromAddress,
         to,
@@ -155,6 +173,8 @@ async function sendPasswordResetEmail({ toEmail, resetLink, fullName, expiryMinu
 
   const name = fullName ? fullName.trim() : "KIMPC Member";
   const subject = "[KIMPC Security] Reset Your Password";
+  const contactEmail = (process.env.SUPPORT_EMAIL || smtpConfig().user || "kimpc.system@gmail.com").trim();
+  const contactPhone = (process.env.SUPPORT_PHONE || "").trim();
 
   const htmlContent = `
     <!DOCTYPE html>
@@ -165,37 +185,34 @@ async function sendPasswordResetEmail({ toEmail, resetLink, fullName, expiryMinu
       <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px; color: #1e293b; }
         .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 14px; border: 1px solid #e2e8f0; padding: 36px 32px; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.05); }
-        .header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; border-bottom: 1px solid #f1f5f9; padding-bottom: 18px; }
-        .logo { background: #166534; color: #ffffff; font-weight: 800; font-size: 1.2rem; width: 40px; height: 40px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; }
-        .title { font-size: 1.1rem; font-weight: 700; color: #166534; margin: 0; }
+        .header { margin-bottom: 24px; border-bottom: 1px solid #f1f5f9; padding-bottom: 18px; }
+        .title { font-size: 1.15rem; font-weight: 700; color: #166534; margin: 0; }
         .subtitle { font-size: 0.78rem; color: #64748b; margin: 2px 0 0; }
         .btn-wrap { text-align: center; margin: 28px 0; }
         .btn { display: inline-block; background-color: #166534; color: #ffffff !important; font-size: 0.95rem; font-weight: 700; text-decoration: none; padding: 14px 28px; border-radius: 10px; box-shadow: 0 4px 12px rgba(22, 101, 52, 0.25); }
         .link-alt { word-break: break-all; font-family: monospace; font-size: 0.8rem; background: #f1f5f9; padding: 10px 12px; border-radius: 6px; color: #0f172a; border: 1px solid #e2e8f0; margin-top: 10px; }
         .notice-box { background: #fefce8; border-left: 4px solid #ca8a04; padding: 12px 14px; border-radius: 6px; margin: 20px 0; font-size: 0.84rem; color: #854d0e; }
+        .contact-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; margin-top: 16px; font-size: 0.82rem; color: #334155; line-height: 1.55; }
         .footer { font-size: 0.75rem; color: #94a3b8; margin-top: 28px; border-top: 1px solid #f1f5f9; padding-top: 18px; line-height: 1.5; }
       </style>
     </head>
     <body>
       <div class="card">
         <div class="header">
-          <div class="logo">K</div>
-          <div>
-            <p class="title">KIMPC Security Portal</p>
-            <p class="subtitle">Kalilangan Irrigators Multi-Purpose Cooperative</p>
-          </div>
+          <p class="title">KIMPC Security Portal</p>
+          <p class="subtitle">Kalilangan Irrigators Multi-Purpose Cooperative</p>
         </div>
 
         <h2 style="font-size: 1.3rem; margin: 0 0 12px; color: #0f172a;">Password Reset Request</h2>
         <p style="font-size: 0.92rem; line-height: 1.5; color: #334155;">
-          Hello <strong>${name}</strong>,
+          Hello <strong>${escapeHtml(name)}</strong>,
         </p>
         <p style="font-size: 0.92rem; line-height: 1.5; color: #334155;">
-          We received a request to reset the password for your KIMPC account associated with <strong>${toEmail}</strong>.
+          We received a request to reset the password for your KIMPC account associated with <strong>${escapeHtml(toEmail)}</strong>.
         </p>
 
         <div class="btn-wrap">
-          <a href="${resetLink}" class="btn" target="_blank" rel="noopener noreferrer">Reset My Password</a>
+          <a href="${escapeHtml(resetLink)}" class="btn" target="_blank" rel="noopener noreferrer">Reset My Password</a>
         </div>
 
         <div class="notice-box">
@@ -205,11 +222,17 @@ async function sendPasswordResetEmail({ toEmail, resetLink, fullName, expiryMinu
         <p style="font-size: 0.84rem; color: #475569; margin-bottom: 6px;">
           If the button above does not work, copy and paste this link into your browser:
         </p>
-        <div class="link-alt">${resetLink}</div>
+        <div class="link-alt">${escapeHtml(resetLink)}</div>
 
         <p style="font-size: 0.84rem; color: #64748b; margin-top: 20px; line-height: 1.45;">
           If you did not request this password reset, please ignore this email or contact the cooperative office. Your password will remain completely secure and unchanged.
         </p>
+
+        <div class="contact-box">
+          <strong>KIMPC Office Contact</strong><br>
+          Office: Poblacion, Kalilangan, Bukidnon<br>
+          Email: <a href="mailto:${escapeHtml(contactEmail)}" style="color: #166534; text-decoration: none;">${escapeHtml(contactEmail)}</a>${contactPhone ? `<br>Phone: ${escapeHtml(contactPhone)}` : ""}
+        </div>
 
         <div class="footer">
           This is an automated security transmission sent by KIMPC (Kalilangan Irrigators Multi-Purpose Cooperative). Please do not reply directly to this email.
@@ -230,6 +253,10 @@ ${resetLink}
 This link is valid for ${expiryMinutes} minutes and can only be used once.
 
 If you did not request a password reset, you can safely ignore this email. Your password will remain unchanged.
+
+KIMPC Office Contact:
+Office: Poblacion, Kalilangan, Bukidnon
+Email: ${contactEmail}${contactPhone ? `\nPhone: ${contactPhone}` : ""}
 
 --
 KIMPC Security Team
@@ -260,9 +287,8 @@ async function sendPasswordChangedNotificationEmail({ toEmail, fullName }) {
       <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px; color: #1e293b; }
         .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 14px; border: 1px solid #e2e8f0; padding: 36px 32px; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.05); }
-        .header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; border-bottom: 1px solid #f1f5f9; padding-bottom: 18px; }
-        .logo { background: #166534; color: #ffffff; font-weight: 800; font-size: 1.2rem; width: 40px; height: 40px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; }
-        .title { font-size: 1.1rem; font-weight: 700; color: #166534; margin: 0; }
+        .header { margin-bottom: 24px; border-bottom: 1px solid #f1f5f9; padding-bottom: 18px; }
+        .title { font-size: 1.15rem; font-weight: 700; color: #166534; margin: 0; }
         .subtitle { font-size: 0.78rem; color: #64748b; margin: 2px 0 0; }
         .success-box { background: #f0fdf4; border: 1px solid #bbf7d0; border-left: 4px solid #166534; padding: 14px 16px; border-radius: 6px; margin: 20px 0; font-size: 0.88rem; color: #166534; }
         .alert-box { background: #fef2f2; border: 1px solid #fecaca; border-left: 4px solid #dc2626; padding: 14px 16px; border-radius: 6px; margin: 20px 0; font-size: 0.84rem; color: #991b1b; }
@@ -272,11 +298,8 @@ async function sendPasswordChangedNotificationEmail({ toEmail, fullName }) {
     <body>
       <div class="card">
         <div class="header">
-          <div class="logo">K</div>
-          <div>
-            <p class="title">KIMPC Security Portal</p>
-            <p class="subtitle">Kalilangan Irrigators Multi-Purpose Cooperative</p>
-          </div>
+          <p class="title">KIMPC Security Portal</p>
+          <p class="subtitle">Kalilangan Irrigators Multi-Purpose Cooperative</p>
         </div>
 
         <h2 style="font-size: 1.3rem; margin: 0 0 12px; color: #0f172a;">Password Reset Confirmation</h2>
@@ -332,15 +355,7 @@ Kalilangan Irrigators Multi-Purpose Cooperative
 async function sendDeleteOtpEmail({ toEmail, otpCode, targetName, targetRole, targetEmail }) {
   const subject = `Verification Code: ${otpCode} - Confirm Account Deletion`;
 
-  const logoPath = path.join(__dirname, "../public/images/kimpc-logo-print.png");
-  const attachments = [];
-  if (fs.existsSync(logoPath)) {
-    attachments.push({
-      filename: "kimpc-logo.png",
-      path: logoPath,
-      cid: "kimpc-logo",
-    });
-  }
+  const attachments = await getBrandAttachments();
 
   const htmlContent = `
     <!DOCTYPE html>
@@ -432,7 +447,7 @@ async function sendDeleteOtpEmail({ toEmail, otpCode, targetName, targetRole, ta
  * Send member support inquiry email.
  */
 async function sendMemberSupportEmail({ toEmail, fromEmail, fullName, subject, message }) {
-  const supportEmail = process.env.SUPPORT_EMAIL || process.env.SMTP_USER;
+  const supportEmail = process.env.SUPPORT_EMAIL || smtpConfig().user;
   return dispatchEmail({
     to: toEmail || supportEmail,
     subject: `[KIMPC Member Support] ${subject}`,
@@ -457,15 +472,7 @@ async function sendDeveloperIntegrationAuthEmail({
 }) {
   const subject = `Authorization Request: System Integration Change (${adminName || adminEmail})`;
 
-  const logoPath = path.join(__dirname, "../public/images/kimpc-logo-print.png");
-  const attachments = [];
-  if (fs.existsSync(logoPath)) {
-    attachments.push({
-      filename: "kimpc-logo.png",
-      path: logoPath,
-      cid: "kimpc-logo",
-    });
-  }
+  const attachments = await getBrandAttachments();
 
   const htmlContent = `
     <!DOCTYPE html>
@@ -607,15 +614,7 @@ async function sendAccountLockoutSecurityEmail({
   const subject = `Security Alert: Account Temporarily Locked (${fullName || toEmail})`;
   const timeFormatted = new Date().toLocaleString("en-US", { timeZone: "Asia/Manila", dateStyle: "medium", timeStyle: "short" });
 
-  const logoPath = path.join(__dirname, "../public/images/kimpc-logo-print.png");
-  const attachments = [];
-  if (fs.existsSync(logoPath)) {
-    attachments.push({
-      filename: "kimpc-logo.png",
-      path: logoPath,
-      cid: "kimpc-logo",
-    });
-  }
+  const attachments = await getBrandAttachments();
 
   const htmlContent = `
     <!DOCTYPE html>

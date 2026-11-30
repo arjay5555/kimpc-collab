@@ -1,83 +1,94 @@
+import ManagerCashFlowChart from "../../components/ManagerCashFlowChart";
+import ManagerHistoryButton from "../../components/ManagerHistoryButton";
 import React, { useState, useMemo, useEffect } from "react";
+import { CHART_PERIODS, chartPeriod } from "../../utils/chartPeriods";
+import { useAuth } from "../../context/AuthContext";
+import AdminTablePagination from "../../components/AdminTablePagination";
+import { ADMIN_PAGE_SIZE } from "../../utils/adminTablePagination";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../../services/api";
+import { computePaymentSummary, listCashMovements, toValidDate } from "../../utils/paymentSummary";
+import { EXPENSE_STORAGE_KEY, readStoredExpenses } from "../../utils/expenseStorage";
 import ManagerSidebar from "../../components/ManagerSidebar";
 import ManagerSearchBar from "../../components/ManagerSearchBar";
 import ManagerTopbar from "../../components/ManagerTopbar";
 import "../../styles/admin-kimpc.css";
 
-const INITIAL_TRANSACTIONS = [];
 
-const MONTHS_DATA = [
-  { month: "Jan", income: 14000, expense: 9500 },
-  { month: "Feb", income: 15500, expense: 11000 },
-  { month: "Mar", income: 17200, expense: 10200 },
-  { month: "Apr", income: 19800, expense: 12800 },
-  { month: "May", income: 18450, expense: 14200 }, // Highlighted in reference
-  { month: "Jun", income: 20500, expense: 11500 },
-  { month: "Jul", income: 21800, expense: 12100 },
-  { month: "Aug", income: 23400, expense: 13900 },
-  { month: "Sep", income: 19500, expense: 10800 },
-  { month: "Oct", income: 20800, expense: 12400 },
-  { month: "Nov", income: 18200, expense: 11100 },
-  { month: "Dec", income: 22100, expense: 13500 },
-];
+// Stable palette for expense categories (unknown categories fall back to neutral shades)
+const CATEGORY_COLORS = {
+  "Machinery Maintenance": "#ff3b5c",
+  "Vehicle Maintenance": "#f97316",
+  "Staff Salaries": "#182538",
+  "Fuel": "#38bdf8",
+  "Insurance": "#93c5fd",
+  "Office Supplies": "#94a3b8",
+  "Marketing": "#cbd5e1",
+};
+const FALLBACK_CATEGORY_COLORS = ["#64748b", "#a855f7", "#14b8a6", "#eab308", "#475569"];
+
+const DONUT_RADIUS = 38;
+const DONUT_CIRCUMFERENCE = 2 * Math.PI * DONUT_RADIUS;
+
+function expenseReference({ id }) {
+  const uuid = /^EXP-([a-f0-9]{8})-([a-f0-9]{4})-[a-f0-9-]{23}$/i.exec(id);
+  return uuid ? `EXP-${(uuid[1] + uuid[2]).toUpperCase()}` : id;
+}
 
 export default function Expenses() {
+  const { user } = useAuth();
   const navigate = useNavigate();
 
   // Navigation sub-menu toggle
   const [financialsOpen, setFinancialsOpen] = useState(true);
 
   // Transactions state with localStorage persistence
-  const [transactions, setTransactions] = useState(() => {
-    try {
-      const saved = localStorage.getItem("kimpc_manager_expenses");
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      return [];
-    }
-  });
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [voidError, setVoidError] = useState("");
+  const [transactions, setTransactions] = useState(() => readStoredExpenses({ includeVoided: true }) ?? []);
+  const [expenseCategories, setExpenseCategories] = useState([]);
+  const [categoryError, setCategoryError] = useState("");
+  const [expenseError, setExpenseError] = useState("");
+  const [expenseSaving, setExpenseSaving] = useState(false);
+  const [expenseImage, setExpenseImage] = useState(null);
+  const [expenseImagePreview, setExpenseImagePreview] = useState("");
 
   useEffect(() => {
-    try {
-      localStorage.setItem("kimpc_manager_expenses", JSON.stringify(transactions));
-    } catch (e) {}
-  }, [transactions]);
+    if (!expenseImage) return;
+    const preview = URL.createObjectURL(expenseImage);
+    setExpenseImagePreview(preview);
+    return () => URL.revokeObjectURL(preview);
+  }, [expenseImage]);
+  const [expenseDrivers, setExpenseDrivers] = useState([]);
+  const [driverLoadMessage, setDriverLoadMessage] = useState("");
+  const [reportUnits, setReportUnits] = useState([]);
+  useEffect(() => {
+    let active = true;
+    api("/machinery-units").then(({ ok, data }) => {
+      if (active && ok && Array.isArray(data?.data)) setReportUnits(data.data);
+    });
+    return () => { active = false; };
+  }, []);
 
-  // Live financial metrics from database bookings & transactions
-  const [liveIncome, setLiveIncome] = useState(0);
+  // Live booking payment data (same canonical definitions as Financials > Payments)
+  const [liveApplications, setLiveApplications] = useState([]);
+  const [loadingIncome, setLoadingIncome] = useState(true);
 
   useEffect(() => {
     let isMounted = true;
     const fetchFinancials = async () => {
       try {
-        const [appsRes, txRes] = await Promise.all([
-          api("/applications").catch(() => ({ ok: false })),
-          api("/transactions").catch(() => ({ ok: false })),
-        ]);
-
-        let incomeTotal = 0;
-        if (appsRes.ok && Array.isArray(appsRes.data)) {
-          const appPaid = appsRes.data
-            .filter((a) => a.paymentStatus === "Paid" || a.financials?.isSettled)
-            .reduce((sum, a) => sum + (Number(a.totalAmount) || Number(a.financials?.totalPaid) || 0), 0);
-          incomeTotal += appPaid;
-        }
-
-        if (txRes.ok) {
-          const txList = Array.isArray(txRes.data)
-            ? txRes.data
-            : (Array.isArray(txRes.data?.transactions) ? txRes.data.transactions : []);
-          const txTotal = txList.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-          incomeTotal += txTotal;
-        }
-
-        if (isMounted) {
-          setLiveIncome(incomeTotal);
-        }
+        const appsRes = await api("/applications").catch(() => ({ ok: false }));
+        const apps = Array.isArray(appsRes?.data)
+          ? appsRes.data
+          : Array.isArray(appsRes?.data?.data)
+          ? appsRes.data.data
+          : [];
+        if (isMounted && appsRes?.ok) setLiveApplications(apps);
       } catch (err) {
         console.error("Error loading income metrics:", err);
+      } finally {
+        if (isMounted) setLoadingIncome(false);
       }
     };
 
@@ -87,38 +98,45 @@ export default function Expenses() {
     };
   }, []);
 
+  const liveIncome = useMemo(
+    () =>
+      Math.round(
+        liveApplications.reduce((sum, app) => sum + computePaymentSummary(app).netCollected, 0) * 100
+      ) / 100,
+    [liveApplications]
+  );
+
   const totalExpenseSum = useMemo(() => {
-    return transactions.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+    return transactions.reduce((sum, t) => sum + (t.voidedAt ? 0 : Number(t.amount) || 0), 0);
   }, [transactions]);
 
-  const displayIncome = liveIncome > 0 ? liveIncome : 25700;
-  const displayExpense = totalExpenseSum > 0 ? totalExpenseSum : 14575;
-  const displayBalance = displayIncome - displayExpense > 0 ? displayIncome - displayExpense : 155820;
+  // Real values only - no demo fallbacks. Balance may legitimately be negative.
+  const displayIncome = liveIncome;
+  const displayExpense = totalExpenseSum;
+  const displayBalance = Math.round((displayIncome - displayExpense) * 100) / 100;
 
   const [selectedIds, setSelectedIds] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState("All");
-  const [dateRangeFilter, setDateRangeFilter] = useState("All Time");
+  const [dateRangeFilter, setDateRangeFilter] = useState("year");
   const [sortBy, setSortBy] = useState("date_desc");
-  const [pageSize, setPageSize] = useState(() => {
+  const adminPagination = user?.role === "admin";
+  const [preferredPageSize, setPageSize] = useState(() => {
     const saved = localStorage.getItem("kimpc_manager_pageSize");
     return saved ? Number(saved) : 8;
   });
-  const [currentPage, setCurrentPage] = useState(1);
+  const pageSize = adminPagination ? ADMIN_PAGE_SIZE : preferredPageSize;
+  const [requestedPage, setCurrentPage] = useState(1);
 
-  // Chart hover month
-  const [hoveredMonthIndex, setHoveredMonthIndex] = useState(4); // Default May (index 4)
+  // Cashflow chart: selected year & hovered month (defaults to current month)
 
   // Add / Edit Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState(null);
   const [formData, setFormData] = useState({
     title: "",
-    category: "Machinery Maintenance",
-    quantity: 1,
+    category: "",
     amount: 100,
     date: new Date().toISOString().slice(0, 10),
-    status: "Completed",
   });
 
   const handleLogout = () => {
@@ -129,18 +147,20 @@ export default function Expenses() {
 
   // Filtered transactions
   const filteredTransactions = useMemo(() => {
+    const period = chartPeriod(dateRangeFilter);
     let result = transactions.filter((t) => {
+      if (Boolean(t.voidedAt) !== historyOpen) return false;
       const q = searchQuery.toLowerCase().trim();
       const matchesSearch =
         !q ||
         t.title.toLowerCase().includes(q) ||
         t.category.toLowerCase().includes(q) ||
-        t.id.toLowerCase().includes(q);
+        t.id.toLowerCase().includes(q) || expenseReference(t).toLowerCase().includes(q);
 
-      const matchesStatus =
-        statusFilter === "All" || t.status.toLowerCase() === statusFilter.toLowerCase();
 
-      return matchesSearch && matchesStatus;
+      const matchesPeriod = period.indexOf(toValidDate(t.date)) >= 0;
+
+      return matchesSearch && (historyOpen || matchesPeriod);
     });
 
     result.sort((a, b) => {
@@ -153,8 +173,9 @@ export default function Expenses() {
     });
 
     return result;
-  }, [transactions, searchQuery, statusFilter, sortBy]);
+  }, [transactions, searchQuery, dateRangeFilter, sortBy, historyOpen]);
 
+  const currentPage = adminPagination ? Math.min(requestedPage, Math.max(1, Math.ceil(filteredTransactions.length / pageSize))) : requestedPage;
   const totalPages = Math.ceil(filteredTransactions.length / pageSize) || 1;
   const paginatedTransactions = useMemo(() => {
     return filteredTransactions.slice((currentPage - 1) * pageSize, currentPage * pageSize);
@@ -162,7 +183,7 @@ export default function Expenses() {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, statusFilter, sortBy]);
+  }, [searchQuery, dateRangeFilter, sortBy]);
 
   // Select all checkbox
   const handleSelectAll = (e) => {
@@ -179,129 +200,190 @@ export default function Expenses() {
     );
   };
 
+  const loadExpenseCategories = async () => {
+    setExpenseCategories([]);
+    setCategoryError("");
+    try {
+      const { ok, data, isOffline } = await api("/manager/financials/expense-categories", { skipCache: true });
+      if (ok && !isOffline && Array.isArray(data)) {
+        setExpenseCategories(data);
+        if (data.length === 0) setCategoryError("No expense categories are enabled in Payment Settings.");
+        return;
+      }
+    } catch {
+      // Keep existing records editable when the settings request fails.
+    }
+    setCategoryError("Could not load expense categories. Reopen the form to retry.");
+  };
+
   // Modal actions
   const openCreateModal = () => {
+    setExpenseDrivers([]);
+    setDriverLoadMessage("");
+    setExpenseImage(null);
+    setExpenseError("");
+    loadExpenseCategories();
     setEditingExpense(null);
     setFormData({
       title: "",
-      category: "Machinery Maintenance",
-      quantity: 1,
+      category: "",
       amount: 150,
       date: new Date().toISOString().slice(0, 10),
-      status: "Completed",
     });
     setIsModalOpen(true);
   };
 
   const openEditModal = (item) => {
+    setExpenseDrivers([]);
+    setDriverLoadMessage("");
+    setExpenseImage(null);
+    setExpenseError("");
+    loadExpenseCategories();
     setEditingExpense(item);
     setFormData({
       title: item.title,
       category: item.category,
-      quantity: item.quantity,
       amount: item.amount,
       date: item.date,
-      status: item.status,
+      unitId: item.unitId || "",
+      driver: item.driver || "",
+      driverId: item.driverId || "",
     });
     setIsModalOpen(true);
   };
 
-  const handleDelete = (id) => {
-    if (window.confirm("Are you sure you want to delete this expense record?")) {
-      setTransactions((prev) => prev.filter((t) => t.id !== id));
-      setSelectedIds((prev) => prev.filter((item) => item !== id));
+  const handleVoid = (item) => {
+    const reason = window.prompt("Why are you voiding this expense?")?.trim();
+    if (!reason) return;
+    setVoidError("");
+    try {
+      const current = readStoredExpenses({ includeVoided: true }) ?? transactions;
+      if (!current.some((entry) => entry.id === item.id && !entry.voidedAt)) {
+        setTransactions(current);
+        return;
+      }
+      const next = current.map((entry) => entry.id === item.id
+        ? { ...entry, voidedAt: new Date().toISOString(), voidReason: reason.slice(0, 300), voidedBy: user?.email || "" }
+        : entry);
+      localStorage.setItem(EXPENSE_STORAGE_KEY, JSON.stringify(next));
+      setTransactions(next);
+      setSelectedIds((previous) => previous.filter((id) => id !== item.id));
+    } catch {
+      setVoidError("Could not save the void. The expense is still active.");
     }
   };
 
-  const handleSaveModal = (e) => {
-    e.preventDefault();
-    const colorMap = {
-      "Machinery Maintenance": "#ff3b5c",
-      "Vehicle Maintenance": "#ff3b5c",
-      "Staff Salaries": "#182538",
-      "Fuel": "#38bdf8",
-      "Insurance": "#93c5fd",
-      "Office Supplies": "#94a3b8",
-      "Marketing": "#cbd5e1",
-    };
+  const isDriverPay = formData.category.toLowerCase() === "driver pay";
+  useEffect(() => {
+    if (!isModalOpen || !isDriverPay) return;
+    let active = true;
+    api("/drivers", { skipCache: true }).then(({ ok, data, isOffline }) => {
+      if (!active) return;
+      const list = Array.isArray(data) ? data : data?.data;
+      if (ok && !isOffline && Array.isArray(list)) {
+        setExpenseDrivers(list.filter((driver) => (driver._id || driver.id) && driver.name));
+        setDriverLoadMessage(list.length ? "" : "No drivers are available.");
+      } else {
+        setExpenseDrivers([]);
+        setDriverLoadMessage("Could not load drivers.");
+      }
+    }).catch(() => {
+      if (active) {
+        setExpenseDrivers([]);
+        setDriverLoadMessage("Could not load drivers.");
+      }
+    });
+    return () => { active = false; };
+  }, [isModalOpen, isDriverPay]);
 
-    if (editingExpense) {
-      setTransactions((prev) =>
-        prev.map((t) =>
-          t.id === editingExpense.id
-            ? {
-                ...t,
-                title: formData.title,
-                category: formData.category,
-                categoryColor: colorMap[formData.category] || "#64748b",
-                quantity: Number(formData.quantity) || 1,
-                amount: Number(formData.amount) || 0,
-                date: formData.date,
-                status: formData.status,
-              }
-            : t
-        )
-      );
-    } else {
-      const newExp = {
-        id: `EXP-${100 + transactions.length + 1}`,
+  const handleSaveModal = async (event) => {
+    event.preventDefault();
+    if (expenseSaving) return;
+    if (!formData.category || (!expenseCategories.includes(formData.category) && formData.category !== editingExpense?.category)) {
+      setExpenseError("Select an enabled category.");
+      return;
+    }
+    const driver = expenseDrivers.find((item) => (item._id || item.id) === formData.driverId);
+    const keepExistingDriver = editingExpense?.category?.toLowerCase() === "driver pay" &&
+      editingExpense.driver && (editingExpense.driverId || "") === (formData.driverId || "");
+    if (isDriverPay && !driver && !keepExistingDriver) {
+      setExpenseError("Select a driver from the directory.");
+      return;
+    }
+    setExpenseError("");
+    setExpenseSaving(true);
+    try {
+      let image = editingExpense?.image || "";
+      if (expenseImage) {
+        image = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(expenseImage);
+        });
+      }
+      const expense = {
+        ...editingExpense,
+        id: editingExpense?.id || "EXP-" + crypto.randomUUID(),
         title: formData.title,
         category: formData.category,
-        categoryColor: colorMap[formData.category] || "#64748b",
-        quantity: Number(formData.quantity) || 1,
+        categoryColor: CATEGORY_COLORS[formData.category] || "#64748b",
         amount: Number(formData.amount) || 0,
         date: formData.date,
-        status: formData.status,
+        unitId: formData.unitId || "",
+        driver: isDriverPay ? (driver?.name || editingExpense?.driver || "") : "",
+        driverId: isDriverPay ? (driver?._id || driver?.id || editingExpense?.driverId || "") : "",
+        image,
       };
-      setTransactions((prev) => [newExp, ...prev]);
+      const current = readStoredExpenses({ includeVoided: true }) ?? transactions;
+      if (editingExpense && !current.some((item) => item.id === editingExpense.id && !item.voidedAt)) {
+        setTransactions(current);
+        setExpenseError("This expense is no longer active.");
+        return;
+      }
+      const next = editingExpense ? current.map((item) => item.id === editingExpense.id ? expense : item) : [expense, ...current];
+      localStorage.setItem(EXPENSE_STORAGE_KEY, JSON.stringify(next));
+      setTransactions(next);
+      setIsModalOpen(false);
+    } catch {
+      setExpenseError("Could not save the expense. Check browser storage or choose a smaller image.");
+    } finally {
+      setExpenseSaving(false);
     }
-    setIsModalOpen(false);
   };
 
-  // Tooltip details for hover point
-  const currentHovered = MONTHS_DATA[hoveredMonthIndex] || MONTHS_DATA[4];
-
-  // SVG dimensions for cashflow chart
-  const svgWidth = 650;
-  const svgHeight = 155;
-  const maxVal = 24000;
-
-  const pointsIncome = MONTHS_DATA.map((d, i) => {
-    const x = 50 + i * ((svgWidth - 70) / (MONTHS_DATA.length - 1));
-    const y = svgHeight - 26 - (d.income / maxVal) * (svgHeight - 48);
-    return { x, y, ...d };
-  });
-
-  const pointsExpense = MONTHS_DATA.map((d, i) => {
-    const x = 50 + i * ((svgWidth - 70) / (MONTHS_DATA.length - 1));
-    const y = svgHeight - 26 - (d.expense / maxVal) * (svgHeight - 48);
-    return { x, y, ...d };
-  });
-
-  // Build SVG path
-  const buildSmoothPath = (pts) => {
-    if (pts.length === 0) return "";
-    let path = `M ${pts[0].x} ${pts[0].y}`;
-    for (let i = 0; i < pts.length - 1; i++) {
-      const p0 = pts[i === 0 ? 0 : i - 1];
-      const p1 = pts[i];
-      const p2 = pts[i + 1];
-      const p3 = pts[i + 2] || p2;
-      const cp1x = p1.x + (p2.x - p0.x) / 6;
-      const cp1y = p1.y + (p2.y - p0.y) / 6;
-      const cp2x = p2.x - (p3.x - p1.x) / 6;
-      const cp2y = p2.y - (p3.y - p1.y) / 6;
-      path += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
-    }
-    return path;
-  };
-
-  const incomePath = buildSmoothPath(pointsIncome);
-  const expensePath = buildSmoothPath(pointsExpense);
-  const expenseAreaPath = `${expensePath} L ${pointsExpense[pointsExpense.length - 1].x} ${svgHeight - 26} L ${pointsExpense[0].x} ${svgHeight - 26} Z`;
-
-  const activeIncomePt = pointsIncome[hoveredMonthIndex];
-  const activeExpensePt = pointsExpense[hoveredMonthIndex];
+  // Expense breakdown donut: computed from the records matching the active filters/period
+  const expenseBreakdown = useMemo(() => {
+    const totals = new Map();
+    filteredTransactions.forEach((t) => {
+      if (t.voidedAt) return;
+      const category = String(t.category || "Uncategorized").trim() || "Uncategorized";
+      totals.set(category, (totals.get(category) || 0) + (Number(t.amount) || 0));
+    });
+    const total = Math.round([...totals.values()].reduce((sum, v) => sum + v, 0) * 100) / 100;
+    let fallbackIdx = 0;
+    let offset = 0;
+    const segments = [...totals.entries()]
+      .filter(([, amount]) => amount > 0)
+      .sort((a, b) => b[1] - a[1])
+      .map(([category, amount]) => {
+        const color =
+          CATEGORY_COLORS[category] || FALLBACK_CATEGORY_COLORS[fallbackIdx++ % FALLBACK_CATEGORY_COLORS.length];
+        const fraction = total > 0 ? amount / total : 0;
+        const length = fraction * DONUT_CIRCUMFERENCE;
+        const seg = {
+          category,
+          amount: Math.round(amount * 100) / 100,
+          color,
+          pct: Math.round(fraction * 1000) / 10,
+          dashArray: `${length} ${DONUT_CIRCUMFERENCE - length}`,
+          dashOffset: -offset,
+        };
+        offset += length;
+        return seg;
+      });
+    return { total, segments };
+  }, [filteredTransactions]);
 
   return (
     <div className="wz-dashboard-container">
@@ -332,14 +414,13 @@ export default function Expenses() {
                     </div>
                     <div className="wz-kpi-meta">
                       <span className="wz-kpi-label">Balance</span>
-                      <span className="wz-kpi-value">₱{displayBalance.toLocaleString()}</span>
+                      <span className="wz-kpi-value">
+                        {displayBalance < 0 ? "-" : ""}₱{Math.abs(displayBalance).toLocaleString()}
+                      </span>
                     </div>
                   </div>
                   <div className="wz-kpi-right">
-                    <span className="wz-kpi-trend-plain" style={{ color: "#16a34a" }}>
-                      ↑ +4.82%
-                    </span>
-                    <span className="wz-kpi-subtext">from last week</span>
+                    <span className="wz-kpi-subtext">Income − expenses</span>
                   </div>
                 </div>
 
@@ -358,10 +439,7 @@ export default function Expenses() {
                     </div>
                   </div>
                   <div className="wz-kpi-right">
-                    <span className="wz-kpi-trend-plain" style={{ color: "#16a34a" }}>
-                      ↑ +2.73%
-                    </span>
-                    <span className="wz-kpi-subtext">from last week</span>
+                    <span className="wz-kpi-subtext">Net collected payments</span>
                   </div>
                 </div>
 
@@ -380,196 +458,16 @@ export default function Expenses() {
                     </div>
                   </div>
                   <div className="wz-kpi-right">
-                    <span className="wz-kpi-trend-plain" style={{ color: "#dc2626" }}>
-                      ↓ -5.70%
+                    <span className="wz-kpi-subtext">
+                      {transactions.length} record{transactions.length === 1 ? "" : "s"}
                     </span>
-                    <span className="wz-kpi-subtext">from last week</span>
                   </div>
                 </div>
               </div>
 
               {/* Cashflow Chart Card */}
-              <div className="wz-cashflow-card">
-                <div className="wz-cashflow-header">
-                  <div style={{ display: "flex", alignItems: "center", gap: "24px" }}>
-                    <span className="wz-cashflow-title">Cashflow</span>
-                    <div className="wz-cashflow-legend">
-                      <span className="wz-legend-income">Income</span>
-                      <span className="wz-legend-expense">Expense</span>
-                    </div>
-                  </div>
-
-                  <select
-                    style={{
-                      background: "#f8fafc",
-                      border: "1px solid #e2e8f0",
-                      borderRadius: "8px",
-                      padding: "6px 12px",
-                      fontSize: "0.8rem",
-                      fontWeight: "600",
-                      color: "#475569",
-                      outline: "none",
-                      cursor: "pointer",
-                    }}
-                  >
-                    <option value="This Year">This Year</option>
-                    <option value="Last Year">Last Year</option>
-                  </select>
-                </div>
-
-                {/* SVG Spline Cashflow Chart */}
-                <div style={{ width: "100%", overflowX: "auto" }}>
-                  <svg
-                    viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-                    style={{ width: "100%", height: "auto", display: "block" }}
-                  >
-                    <defs>
-                      <linearGradient id="expenseGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#ff3b5c" stopOpacity="0.22" />
-                        <stop offset="100%" stopColor="#ff3b5c" stopOpacity="0.0" />
-                      </linearGradient>
-                    </defs>
-
-                    {/* Y-axis grid lines & labels */}
-                    {[24000, 18000, 12000, 6000, 0].map((val) => {
-                      const y = svgHeight - 26 - (val / maxVal) * (svgHeight - 48);
-                      return (
-                        <g key={val}>
-                          <line
-                            x1="45"
-                            y1={y}
-                            x2={svgWidth - 10}
-                            y2={y}
-                            stroke="#f1f5f9"
-                            strokeWidth="1"
-                            strokeDasharray={val === 0 ? "none" : "3,3"}
-                          />
-                          <text
-                            x="40"
-                            y={y + 4}
-                            textAnchor="end"
-                            fill="#94a3b8"
-                            fontSize="9"
-                            fontWeight="500"
-                          >
-                            ₱{val === 0 ? "0" : `${val / 1000}K`}
-                          </text>
-                        </g>
-                      );
-                    })}
-
-                    {/* X-axis Month Labels */}
-                    {MONTHS_DATA.map((d, i) => {
-                      const x = 50 + i * ((svgWidth - 70) / (MONTHS_DATA.length - 1));
-                      return (
-                        <text
-                          key={d.month}
-                          x={x}
-                          y={svgHeight - 8}
-                          textAnchor="middle"
-                          fill="#94a3b8"
-                          fontSize="9"
-                          fontWeight="500"
-                        >
-                          {d.month}
-                        </text>
-                      );
-                    })}
-
-                    {/* Expense Area Gradient Fill */}
-                    <path d={expenseAreaPath} fill="url(#expenseGradient)" />
-
-                    {/* Spline Lines */}
-                    <path
-                      d={expensePath}
-                      fill="none"
-                      stroke="#ff3b5c"
-                      strokeWidth="2.5"
-                      strokeLinecap="round"
-                    />
-                    <path
-                      d={incomePath}
-                      fill="none"
-                      stroke="#182538"
-                      strokeWidth="2.5"
-                      strokeLinecap="round"
-                    />
-
-                    {/* Vertical dashed line for hovered month */}
-                    {activeIncomePt && (
-                      <line
-                        x1={activeIncomePt.x}
-                        y1={activeIncomePt.y}
-                        x2={activeIncomePt.x}
-                        y2={svgHeight - 26}
-                        stroke="#cbd5e1"
-                        strokeWidth="1.5"
-                        strokeDasharray="4,4"
-                      />
-                    )}
-
-                    {/* Interactive Points & Hit Areas */}
-                    {pointsIncome.map((pt, i) => (
-                      <g key={i}>
-                        {/* Invisible larger hover target */}
-                        <circle
-                          cx={pt.x}
-                          cy={(pt.y + pointsExpense[i].y) / 2}
-                          r="18"
-                          fill="transparent"
-                          style={{ cursor: "pointer" }}
-                          onMouseEnter={() => setHoveredMonthIndex(i)}
-                        />
-                        {/* Visible circles if hovered */}
-                        {hoveredMonthIndex === i && (
-                          <>
-                            <circle cx={pt.x} cy={pt.y} r="5" fill="#182538" stroke="#ffffff" strokeWidth="2" />
-                            <circle cx={pointsExpense[i].x} cy={pointsExpense[i].y} r="5" fill="#ff3b5c" stroke="#ffffff" strokeWidth="2" />
-                          </>
-                        )}
-                      </g>
-                    ))}
-
-                    {/* May 2028 Callout Tooltip */}
-                    {activeIncomePt && (
-                      <g
-                        transform={`translate(${Math.min(
-                          Math.max(activeIncomePt.x - 65, 45),
-                          svgWidth - 145
-                        )}, ${Math.max(activeIncomePt.y - 58, 4)})`}
-                      >
-                        <rect
-                          width="130"
-                          height="56"
-                          rx="8"
-                          fill="#ffffff"
-                          stroke="#e2e8f0"
-                          strokeWidth="1"
-                          filter="drop-shadow(0 4px 6px rgba(0,0,0,0.06))"
-                        />
-                        <text x="12" y="18" fill="#64748b" fontSize="10" fontWeight="700">
-                          {currentHovered.month} 2028
-                        </text>
-                        {/* Income row */}
-                        <circle cx="16" cy="30" r="3" fill="#182538" />
-                        <text x="25" y="33" fill="#64748b" fontSize="9.5" fontWeight="500">
-                          Income:
-                        </text>
-                        <text x="118" y="33" textAnchor="end" fill="#0f172a" fontSize="9.5" fontWeight="800">
-                          ₱{currentHovered.income.toLocaleString()}
-                        </text>
-                        {/* Expense row */}
-                        <circle cx="16" cy="44" r="3" fill="#ff3b5c" />
-                        <text x="25" y="47" fill="#64748b" fontSize="9.5" fontWeight="500">
-                          Expense:
-                        </text>
-                        <text x="118" y="47" textAnchor="end" fill="#ff3b5c" fontSize="9.5" fontWeight="800">
-                          ₱{currentHovered.expense.toLocaleString()}
-                        </text>
-                      </g>
-                    )}
-                  </svg>
-                </div>
+              <div className="wz-manager-expenses-chart wz-manager-board">
+                <ManagerCashFlowChart liveApps={liveApplications} expenses={transactions} loadingStats={loadingIncome} />
               </div>
             </div>
 
@@ -585,7 +483,11 @@ export default function Expenses() {
               </div>
 
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                {/* Period shares the table's Date Range filter so donut & list always agree */}
                 <select
+                  value={dateRangeFilter}
+                  onChange={(e) => setDateRangeFilter(e.target.value)}
+                  aria-label="Expense breakdown period"
                   style={{
                     background: "#f8fafc",
                     border: "1px solid #e2e8f0",
@@ -598,146 +500,68 @@ export default function Expenses() {
                     cursor: "pointer",
                   }}
                 >
-                  <option value="This Week">This Week</option>
-                  <option value="This Month">This Month</option>
-                  <option value="This Year">This Year</option>
+                  {CHART_PERIODS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
                 </select>
               </div>
 
-              {/* SVG Donut Chart */}
+              {/* SVG Donut Chart (computed from real expense records) */}
               <div className="wz-donut-container">
                 <svg viewBox="0 0 100 100" style={{ width: "100%", height: "100%", transform: "rotate(-90deg)" }}>
-                  {/* Total circle circum = 2 * PI * 38 ≈ 238.76 */}
-                  {/* Segments: 
-                      Machinery Maint: 30% -> 71.6
-                      Staff Salaries: 25% -> 59.7
-                      Fuel: 20% -> 47.8
-                      Insurance: 15% -> 35.8
-                      Office Supplies: 5% -> 11.9
-                      Marketing: 5% -> 11.9
-                  */}
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="38"
-                    fill="none"
-                    stroke="#ff3b5c"
-                    strokeWidth="15"
-                    strokeDasharray="71.6 167.2"
-                    strokeDashoffset="0"
-                  />
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="38"
-                    fill="none"
-                    stroke="#182538"
-                    strokeWidth="15"
-                    strokeDasharray="59.7 179.1"
-                    strokeDashoffset="-71.6"
-                  />
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="38"
-                    fill="none"
-                    stroke="#38bdf8"
-                    strokeWidth="15"
-                    strokeDasharray="47.8 191.0"
-                    strokeDashoffset="-131.3"
-                  />
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="38"
-                    fill="none"
-                    stroke="#93c5fd"
-                    strokeWidth="15"
-                    strokeDasharray="35.8 203.0"
-                    strokeDashoffset="-179.1"
-                  />
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="38"
-                    fill="none"
-                    stroke="#94a3b8"
-                    strokeWidth="15"
-                    strokeDasharray="11.9 226.9"
-                    strokeDashoffset="-214.9"
-                  />
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="38"
-                    fill="none"
-                    stroke="#cbd5e1"
-                    strokeWidth="15"
-                    strokeDasharray="11.9 226.9"
-                    strokeDashoffset="-226.8"
-                  />
+                  <circle cx="50" cy="50" r={DONUT_RADIUS} fill="none" stroke="#e2e8f0" strokeWidth="15" />
+                  {expenseBreakdown.segments.map((seg) => (
+                    <circle
+                      key={seg.category}
+                      cx="50"
+                      cy="50"
+                      r={DONUT_RADIUS}
+                      fill="none"
+                      stroke={seg.color}
+                      strokeWidth="15"
+                      strokeDasharray={seg.dashArray}
+                      strokeDashoffset={seg.dashOffset}
+                    >
+                      <title>{`${seg.category}: ₱${seg.amount.toLocaleString()} (${seg.pct}%)`}</title>
+                    </circle>
+                  ))}
                 </svg>
 
                 <div className="wz-donut-center-text">
                   <div className="wz-donut-center-sub">Total Expenses</div>
-                  <div className="wz-donut-center-amount">₱10,000</div>
+                  <div className="wz-donut-center-amount">₱{expenseBreakdown.total.toLocaleString()}</div>
                 </div>
               </div>
 
               {/* Category Breakdown List */}
               <div className="wz-breakdown-list">
-                <div className="wz-breakdown-row">
-                  <div className="wz-breakdown-row-left">
-                    <span className="wz-breakdown-pct-pill" style={{ background: "#ff3b5c" }}>30%</span>
-                    <span>Machinery Maintenance</span>
+                {expenseBreakdown.segments.length === 0 ? (
+                  <div style={{ textAlign: "center", color: "#94a3b8", fontSize: "0.82rem", padding: "12px 0" }}>
+                    No expense records for the selected filters.
                   </div>
-                  <span className="wz-breakdown-amount">₱3,000</span>
-                </div>
-
-                <div className="wz-breakdown-row">
-                  <div className="wz-breakdown-row-left">
-                    <span className="wz-breakdown-pct-pill" style={{ background: "#182538" }}>25%</span>
-                    <span>Staff Salaries</span>
-                  </div>
-                  <span className="wz-breakdown-amount">₱2,500</span>
-                </div>
-
-                <div className="wz-breakdown-row">
-                  <div className="wz-breakdown-row-left">
-                    <span className="wz-breakdown-pct-pill" style={{ background: "#38bdf8" }}>20%</span>
-                    <span>Fuel</span>
-                  </div>
-                  <span className="wz-breakdown-amount">₱2,000</span>
-                </div>
-
-                <div className="wz-breakdown-row">
-                  <div className="wz-breakdown-row-left">
-                    <span className="wz-breakdown-pct-pill" style={{ background: "#93c5fd" }}>15%</span>
-                    <span>Insurance</span>
-                  </div>
-                  <span className="wz-breakdown-amount">₱1,500</span>
-                </div>
-
-                <div className="wz-breakdown-row">
-                  <div className="wz-breakdown-row-left">
-                    <span className="wz-breakdown-pct-pill" style={{ background: "#94a3b8" }}>5%</span>
-                    <span>Office Supplies</span>
-                  </div>
-                  <span className="wz-breakdown-amount">₱500</span>
-                </div>
-
-                <div className="wz-breakdown-row">
-                  <div className="wz-breakdown-row-left">
-                    <span className="wz-breakdown-pct-pill" style={{ background: "#cbd5e1", color: "#334155" }}>5%</span>
-                    <span>Marketing</span>
-                  </div>
-                  <span className="wz-breakdown-amount">₱500</span>
-                </div>
+                ) : (
+                  expenseBreakdown.segments.map((seg) => (
+                    <div className="wz-breakdown-row" key={seg.category}>
+                      <div className="wz-breakdown-row-left">
+                        <span
+                          className="wz-breakdown-pct-pill"
+                          style={{
+                            background: seg.color,
+                            color: ["#cbd5e1", "#93c5fd"].includes(seg.color) ? "#334155" : undefined,
+                          }}
+                        >
+                          {seg.pct}%
+                        </span>
+                        <span>{seg.category}</span>
+                      </div>
+                      <span className="wz-breakdown-amount">₱{seg.amount.toLocaleString()}</span>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           </section>
 
           {/* Bottom Full-Width Section: Recent Transactions Card */}
+          {voidError && <p role="alert">{voidError}</p>}
           <section className="wz-recent-transactions-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
               <span style={{ fontSize: "1.05rem", fontWeight: "800", color: "#0f172a" }}>
@@ -754,28 +578,12 @@ export default function Expenses() {
                   placeholder="Search invoice, title, ID..."
                   filters={[
                     {
-                      id: "status",
-                      label: "Status",
-                      value: statusFilter,
-                      defaultValue: "All",
-                      onChange: setStatusFilter,
-                      options: [
-                        { value: "All", label: "All Statuses" },
-                        { value: "Completed", label: "Completed" },
-                        { value: "Pending", label: "Pending" },
-                      ],
-                    },
-                    {
                       id: "dateRange",
                       label: "Date Range",
                       value: dateRangeFilter,
-                      defaultValue: "All Time",
+                      defaultValue: "year",
                       onChange: setDateRangeFilter,
-                      options: [
-                        { value: "All Time", label: "All Time" },
-                        { value: "This Month", label: "This Month" },
-                        { value: "Last Month", label: "Last Month" },
-                      ],
+                      options: CHART_PERIODS,
                     },
                   ]}
                   sort={{
@@ -794,13 +602,14 @@ export default function Expenses() {
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <ManagerHistoryButton subject="Expenses" active={historyOpen} onClick={() => { setHistoryOpen(!historyOpen); setCurrentPage(1); setSelectedIds([]); setVoidError(""); }} />
                 <button
                   onClick={openCreateModal}
+                  className="wz-expense-create-button"
                   style={{
                     display: "inline-flex",
                     alignItems: "center",
                     gap: "6px",
-                    background: "#182538",
                     color: "#ffffff",
                     border: "none",
                     borderRadius: "8px",
@@ -831,12 +640,12 @@ export default function Expenses() {
                         style={{ cursor: "pointer" }}
                       />
                     </th>
+                    <th>Expense ID</th>
                     <th>Expenses ↕</th>
                     <th>Category ↕</th>
-                    <th style={{ textAlign: "center" }}>Quantity ↕</th>
                     <th>Amount ↕</th>
                     <th>Date ↕</th>
-                    <th>Status ↕</th>
+                    <th>Status</th>
                     <th style={{ textAlign: "center" }}>Action ↕</th>
                   </tr>
                 </thead>
@@ -865,6 +674,7 @@ export default function Expenses() {
                               style={{ cursor: "pointer" }}
                             />
                           </td>
+                          <td><code title={item.id}>{expenseReference(item)}</code></td>
                           <td style={{ fontWeight: "700", color: "#0f172a" }}>
                             {item.title}
                           </td>
@@ -877,35 +687,27 @@ export default function Expenses() {
                               <span style={{ color: "#334155" }}>{item.category}</span>
                             </span>
                           </td>
-                          <td style={{ textAlign: "center", fontWeight: "600", color: "#475569" }}>
-                            {item.quantity}
-                          </td>
                           <td style={{ fontWeight: "800", color: "#0f172a" }}>
                             ₱{item.amount.toLocaleString()}
                           </td>
                           <td style={{ color: "#64748b" }}>{item.date}</td>
                           <td>
-                            {item.status === "Completed" ? (
-                              <span className="wz-badge-trans-completed">Completed</span>
-                            ) : (
-                              <span className="wz-badge-trans-pending">Pending</span>
-                            )}
+                            <span className={item.voidedAt ? "wz-badge-trans-pending" : "wz-badge-trans-completed"}>
+                              {item.voidedAt ? "Voided" : "Recorded"}
+                            </span>
                           </td>
                           <td style={{ textAlign: "center", whiteSpace: "nowrap" }}>
-                            <button
-                              className="wz-fin-action-btn"
-                              onClick={() => openEditModal(item)}
-                              title="Edit item"
-                            >
-                              Edit
-                            </button>
-                            <button
-                              className="wz-fin-action-btn delete"
-                              onClick={() => handleDelete(item.id)}
-                              title="Delete item"
-                            >
-                              Delete
-                            </button>
+                            {item.voidedAt ? (
+                              <div style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>
+                                <div>{item.voidReason}</div>
+                                <small>{new Date(item.voidedAt).toLocaleString()}</small>
+                              </div>
+                            ) : (
+                              <>
+                                <button type="button" className="wz-fin-action-btn" onClick={() => openEditModal(item)}>Edit</button>
+                                <button type="button" className="wz-fin-action-btn delete" onClick={() => handleVoid(item)}>Void</button>
+                              </>
+                            )}
                           </td>
                         </tr>
                       );
@@ -916,60 +718,64 @@ export default function Expenses() {
             </div>
 
             {/* Pagination Controls */}
-            <div className="wz-table-footer" style={{ padding: "14px 20px", borderTop: "1px solid var(--wz-border)", background: "#ffffff" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "#64748b" }}>
-                <span>Results per page:</span>
-                <select
-                  className="wz-dropdown-select"
-                  value={pageSize}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    setPageSize(val);
-                    setCurrentPage(1);
-                    localStorage.setItem("kimpc_manager_pageSize", String(val));
-                  }}
-                >
-                  <option value="8">8</option>
-                  <option value="16">16</option>
-                  <option value="24">24</option>
-                  <option value="50">50</option>
-                </select>
-                <span style={{ marginLeft: "12px" }}>
-                  Showing {filteredTransactions.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
-                  {Math.min(currentPage * pageSize, filteredTransactions.length)} of {filteredTransactions.length} expenses
-                </span>
-              </div>
-
-              <div className="wz-pagination-btns">
-                <button
-                  className="wz-page-btn"
-                  disabled={currentPage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  title="Previous Page"
-                >
-                  &lt;
-                </button>
-
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-                  <button
-                    key={p}
-                    className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
-                    onClick={() => setCurrentPage(p)}
+            {adminPagination ? (
+              <AdminTablePagination label="Expenses" page={currentPage} total={filteredTransactions.length} onPageChange={setCurrentPage} />
+            ) : (
+              <div className="wz-table-footer" style={{ padding: "14px 20px", borderTop: "1px solid var(--wz-border)", background: "#ffffff" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "#64748b" }}>
+                  <span>Results per page:</span>
+                  <select
+                    className="wz-dropdown-select"
+                    value={pageSize}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setPageSize(val);
+                      setCurrentPage(1);
+                      localStorage.setItem("kimpc_manager_pageSize", String(val));
+                    }}
                   >
-                    {p}
-                  </button>
-                ))}
+                    <option value="8">8</option>
+                    <option value="16">16</option>
+                    <option value="24">24</option>
+                    <option value="50">50</option>
+                  </select>
+                  <span style={{ marginLeft: "12px" }}>
+                    Showing {filteredTransactions.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
+                    {Math.min(currentPage * pageSize, filteredTransactions.length)} of {filteredTransactions.length} expenses
+                  </span>
+                </div>
 
-                <button
-                  className="wz-page-btn"
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  title="Next Page"
-                >
-                  &gt;
-                </button>
+                <div className="wz-pagination-btns">
+                  <button
+                    className="wz-page-btn"
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    title="Previous Page"
+                  >
+                    &lt;
+                  </button>
+
+                  {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+                    <button
+                      key={p}
+                      className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
+                      onClick={() => setCurrentPage(p)}
+                    >
+                      {p}
+                    </button>
+                  ))}
+
+                  <button
+                    className="wz-page-btn"
+                    disabled={currentPage >= totalPages}
+onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    title="Next Page"
+                  >
+                    &gt;
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </section>
         </div>
       </main>
@@ -1051,6 +857,7 @@ export default function Expenses() {
                   Category *
                 </label>
                 <select
+                  required
                   value={formData.category}
                   onChange={(e) => setFormData({ ...formData, category: e.target.value })}
                   style={{
@@ -1062,40 +869,89 @@ export default function Expenses() {
                     outline: "none",
                   }}
                 >
-                  <option value="Machinery Maintenance">Machinery Maintenance</option>
-                  <option value="Staff Salaries">Staff Salaries</option>
-                  <option value="Fuel">Fuel</option>
-                  <option value="Insurance">Insurance</option>
-                  <option value="Office Supplies">Office Supplies</option>
-                  <option value="Marketing">Marketing</option>
+                  <option value="">Select category</option>
+                  {editingExpense && !expenseCategories.includes(editingExpense.category) && (
+                    <option value={editingExpense.category}>{editingExpense.category} (existing)</option>
+                  )}
+                  {expenseCategories.map((name) => <option key={name}>{name}</option>)}
                 </select>
               </div>
+
+              {categoryError && <p role="alert">{categoryError}</p>}
+              {expenseError && <p role="alert">{expenseError}</p>}
+              <div className="wz-form-group wz-expense-attachment">
+                <label className="wz-form-label" htmlFor="expense-image">Receipt or expense photo <small>(optional)</small></label>
+                <div className="wz-expense-upload">
+                  {expenseImage || /^data:image\/(jpeg|png|webp);base64,/i.test(editingExpense?.image || "") ? (
+                    <img className="wz-expense-upload-preview" src={expenseImage ? expenseImagePreview || undefined : editingExpense.image}
+                      alt="Expense attachment preview" />
+                  ) : (
+                    <span className="wz-expense-upload-icon" aria-hidden="true">
+                      <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M12 16V4m-4 4 4-4 4 4M4 16v4h16v-4" />
+                      </svg>
+                    </span>
+                  )}
+                  <div className="wz-expense-upload-copy">
+                    {expenseImage && <strong>{expenseImage.name}</strong>}
+                    <small id="expense-image-guide">JPG, PNG, or WebP · Up to 1 MB</small>
+                    <div className="wz-expense-upload-actions">
+                      <label className="wz-expense-upload-trigger">
+                        <input id="expense-image" type="file" accept="image/jpeg,image/png,image/webp"
+                          aria-describedby="expense-image-guide" disabled={expenseSaving}
+                          onChange={(event) => {
+                            const file = event.target.files?.[0];
+                            event.target.value = "";
+                            if (!file) return;
+                            setExpenseError("");
+                            if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 1024 * 1024) {
+                              setExpenseError("Choose a JPG, PNG, or WebP image up to 1 MB.");
+                              return;
+                            }
+                            setExpenseImage(file);
+                          }}
+                        />
+                        <span>{expenseImage || editingExpense?.image ? "Replace image" : "Choose image"}</span>
+                      </label>
+                      {expenseImage && <button type="button" disabled={expenseSaving}
+                        onClick={() => { setExpenseImage(null); setExpenseError(""); }}>
+                        {editingExpense?.image ? "Undo replacement" : "Remove"}
+                      </button>}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="wz-form-group">
+                <label className="wz-form-label" htmlFor="expense-unit">Machinery (optional)</label>
+                <select id="expense-unit" className="wz-form-input" value={formData.unitId || ""} onChange={(e) => setFormData({ ...formData, unitId: e.target.value })}>
+                  <option value="">Unassigned</option>
+                  {formData.unitId && !reportUnits.some(({ unitId }) => unitId === formData.unitId) && <option value={formData.unitId}>{formData.unitId}</option>}
+                  {reportUnits.map(({ unitId, name }) => <option key={unitId} value={unitId}>{unitId} · {name}</option>)}
+                </select>
+              </div>
+              {isDriverPay && <div className="wz-form-group">
+                <label className="wz-form-label" htmlFor="expense-driver">Driver</label>
+                <select id="expense-driver" className="wz-form-input" required
+                  value={formData.driverId || (formData.driver ? "existing" : "")}
+                  onChange={(event) => setFormData({ ...formData, driverId: event.target.value === "existing" ? "" : event.target.value,
+                    driver: event.target.value === "existing" ? editingExpense?.driver || "" : "" })}>
+                  <option value="" disabled>Select driver</option>
+                  {formData.driver && !expenseDrivers.some((driver) => (driver._id || driver.id) === formData.driverId) &&
+                    <option value={formData.driverId || "existing"}>{formData.driver} (existing)</option>}
+                  {expenseDrivers.map((driver) => (
+                    <option key={driver._id || driver.id} value={driver._id || driver.id}>
+                      {driver.name}
+                    </option>
+                  ))}
+                </select>
+                {driverLoadMessage && <p role="status">{driverLoadMessage}</p>}
+              </div>}
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px" }}>
                 <div>
                   <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "#475569", marginBottom: "6px" }}>
-                    Quantity *
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={formData.quantity}
-                    onChange={(e) => setFormData({ ...formData, quantity: e.target.value })}
-                    style={{
-                      width: "100%",
-                      padding: "9px 12px",
-                      borderRadius: "8px",
-                      border: "1px solid #cbd5e1",
-                      fontSize: "0.85rem",
-                      outline: "none",
-                    }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "#475569", marginBottom: "6px" }}>
-                    Amount (₱) *
+                    Total amount (₱) *
                   </label>
                   <input
                     type="number"
@@ -1136,26 +992,6 @@ export default function Expenses() {
                   />
                 </div>
 
-                <div>
-                  <label style={{ display: "block", fontSize: "0.8rem", fontWeight: "700", color: "#475569", marginBottom: "6px" }}>
-                    Status *
-                  </label>
-                  <select
-                    value={formData.status}
-                    onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-                    style={{
-                      width: "100%",
-                      padding: "9px 12px",
-                      borderRadius: "8px",
-                      border: "1px solid #cbd5e1",
-                      fontSize: "0.85rem",
-                      outline: "none",
-                    }}
-                  >
-                    <option value="Completed">Completed</option>
-                    <option value="Pending">Pending</option>
-                  </select>
-                </div>
               </div>
 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "10px" }}>
@@ -1177,18 +1013,19 @@ export default function Expenses() {
                 </button>
                 <button
                   type="submit"
+                  disabled={expenseSaving}
                   style={{
                     padding: "9px 18px",
                     borderRadius: "8px",
                     border: "none",
-                    background: "#ff3b5c",
+                    background: "var(--wz-primary-red)",
                     color: "#ffffff",
                     fontWeight: "700",
                     fontSize: "0.85rem",
                     cursor: "pointer",
                   }}
                 >
-                  {editingExpense ? "Save Changes" : "Add Expense"}
+                  {expenseSaving ? "Saving…" : editingExpense ? "Save Changes" : "Add Expense"}
                 </button>
               </div>
             </form>

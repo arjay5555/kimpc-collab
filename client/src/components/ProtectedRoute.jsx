@@ -1,10 +1,13 @@
 import React from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { getDashboardForRole } from "../services/api";
+import { getCoverPermissions, featureForPath, accessFor, firstAllowedPath } from "../services/coverAccess";
+import PageErrorBoundary from "./PageErrorBoundary";
 
 export default function ProtectedRoute({ children, allowedRoles }) {
   const { user, loading, isAuthenticated } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return (
@@ -22,5 +25,13 @@ export default function ProtectedRoute({ children, allowedRoles }) {
     return <Navigate to={getDashboardForRole(user.role)} replace />;
   }
 
-  return children;
+  // Covering staff only reach the manager pages the admin granted them.
+  const perms = user.role === "manager" ? getCoverPermissions() : null;
+  const feature = perms ? featureForPath(location.pathname) : null;
+  if (feature && !accessFor(feature, perms)) {
+    const fallback = firstAllowedPath(perms);
+    if (fallback !== location.pathname) return <Navigate to={fallback} replace />;
+  }
+
+  return <PageErrorBoundary key={location.pathname}>{children}</PageErrorBoundary>;
 }

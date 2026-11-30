@@ -5,14 +5,6 @@ import { api } from "../../services/api";
 import { formatRentalPeriod, getApplicationProgress, getApplicationsUrl, unwrapListResponse } from "../../services/memberPortal";
 import MemberTopbar from "../../components/MemberTopbar";
 
-const temporaryCompletedBookings = [
-  { id: "sample-1", equipment: "Ag Leader Precision Boom Sprayer", startDate: "2026-10-25", endDate: "2026-10-26", status: "Returned" },
-  { id: "sample-2", equipment: "John Deere 5075E Tractor", startDate: "2026-10-18", endDate: "2026-10-19", status: "Returned" },
-  { id: "sample-3", equipment: "Kubota DC-70 Combine Harvester", startDate: "2026-10-11", endDate: "2026-10-12", status: "Returned" },
-  { id: "sample-4", equipment: "Rice Transplanter", startDate: "2026-10-04", endDate: "2026-10-05", status: "Returned" },
-  { id: "sample-5", equipment: "Four-Wheel Drive Farm Tractor", startDate: "2026-09-27", endDate: "2026-09-28", status: "Returned" },
-];
-
 function isHistoryBooking(application) {
   return ["Completed", "Rejected", "Cancelled"].includes(getApplicationProgress(application).label);
 }
@@ -105,24 +97,6 @@ export default function BookingHistory() {
             )}
           </section>
 
-          <section className="member-section">
-            <div className="member-section-heading">
-              <div><p className="member-eyebrow">PREVIEW ONLY</p><h2>Temporary completed bookings</h2></div>
-            </div>
-            <p className="member-muted">These sample entries are for preview only and are not saved to your account.</p>
-            <div className="member-app-table">
-              <div className="member-app-table-head"><span>Equipment</span><span>Rental period</span><span>Submitted</span><span>Status</span><span>Record</span></div>
-              {temporaryCompletedBookings.map((booking) => (
-                <article className="member-app-row" key={booking.id}>
-                  <div className="member-app-equipment"><span className="member-activity-icon" aria-hidden="true">▰</span><strong>{booking.equipment}</strong></div>
-                  <span>{formatRentalPeriod(booking)}</span>
-                  <span className="member-muted">Sample</span>
-                  <span className={`member-status member-status-${getApplicationProgress(booking).tone}`}>Completed</span>
-                  <span>Temporary</span>
-                </article>
-              ))}
-            </div>
-          </section>
         </>
       )}
     </div>

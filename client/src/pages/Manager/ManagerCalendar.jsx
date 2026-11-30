@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
-import { api, getAuthToken, getSignedInEmail, getCachedApiData } from "../../services/api";
+import { api, getCachedApiData } from "../../services/api";
 import ManagerSidebar from "../../components/ManagerSidebar";
 import ManagerTopbar from "../../components/ManagerTopbar";
 import "../../styles/admin-kimpc.css";
@@ -152,7 +152,7 @@ export default function ManagerCalendar() {
   const [syncingCalendar, setSyncingCalendar] = useState(false);
   const [calendarNotice, setCalendarNotice] = useState("");
 
-  // 3-Day Weather Forecast State for Kalilangan, Bukidnon (WeatherAPI.com)
+  // 7-Day Weather Forecast State for Kalilangan, Bukidnon (WeatherAPI.com)
   const [weatherData, setWeatherData] = useState(null);
   const [weatherLoading, setWeatherLoading] = useState(true);
   const [weatherError, setWeatherError] = useState("");
@@ -181,26 +181,35 @@ export default function ManagerCalendar() {
 
     // Check URL parameters for return from Google OAuth
     const params = new URLSearchParams(window.location.search);
-    if (params.get("google") === "connected") {
+    const googleParam = params.get("google");
+    if (googleParam === "connected") {
       setCalendarNotice("Google Calendar connected successfully! Approved rentals will sync automatically.");
-    } else if (params.get("google") === "denied") {
+    } else if (googleParam === "denied") {
       setCalendarNotice("Google Calendar authorization was cancelled or denied.");
-    } else if (params.get("google") === "error") {
+    } else if (googleParam === "error") {
       setCalendarNotice(`Google Calendar connection error: ${params.get("msg") || "Unknown error"}`);
     }
+    if (googleParam) {
+      // Drop the one-shot OAuth result params so a refresh doesn't replay the banner
+      ["google", "msg", "error"].forEach((k) => params.delete(k));
+      const qs = params.toString();
+      window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`);
+    }
 
-    // Fetch live Google sync status
-    api("/calendar/status").then((res) => {
-      if (res.ok && res.data) {
-        setGoogleCalendarStatus(res.data);
+    // Fetch live Google sync status straight from the server (never the SWR cache, which
+    // would still hold the pre-OAuth "not connected" response).
+    fetchGoogleCalendarStatus().then((status) => {
+      // Token exchange + initial save can land a moment after the redirect; retry once.
+      if (googleParam === "connected" && status && !status.connected && !status.disabled) {
+        setTimeout(() => fetchGoogleCalendarStatus(), 1500);
       }
     });
 
-    // Fetch 3-day weather forecast for Kalilangan, Bukidnon
+    // Fetch weather forecast for Kalilangan, Bukidnon
     fetchWeather();
   }, []);
 
-  // Fetch 3-Day Forecast for Kalilangan from Manager-only Express endpoint
+  // Fetch 7-Day Forecast for Kalilangan from Manager-only Express endpoint
   const fetchWeather = async (force = false) => {
     setWeatherLoading(true);
     setWeatherError("");
@@ -237,16 +246,28 @@ export default function ManagerCalendar() {
     return map;
   }, [weatherData]);
 
-  const handleConnectCalendar = () => {
-    const token = getAuthToken();
-    const email = getSignedInEmail();
-    const params = new URLSearchParams();
-    if (token) params.set("token", token);
-    if (email) params.set("email", email);
-    params.set("returnUrl", window.location.origin);
-    const qs = params.toString();
-    window.location.href = qs ? `/api/calendar/connect?${qs}` : "/api/calendar/connect";
+  const handleConnectCalendar = async () => {
+    const params = new URLSearchParams({ json: "true", returnUrl: window.location.origin });
+    const res = await api(`/calendar/connect?${params.toString()}`, { skipCache: true });
+    if (res.ok && res.data?.url) {
+      window.location.href = res.data.url;
+    } else {
+      window.alert(res.data?.error || "Could not start Google Calendar connection. Please sign in again.");
+    }
   };
+
+  async function fetchGoogleCalendarStatus() {
+    try {
+      const res = await api("/calendar/status", { skipCache: true });
+      if (res.ok && res.data) {
+        setGoogleCalendarStatus(res.data);
+        return res.data;
+      }
+    } catch {
+      // keep previous status
+    }
+    return null;
+  }
 
   const handleDisconnectCalendar = async () => {
     if (!window.confirm("Disconnect your Google Calendar from KIMPC? Automatic sync will stop.")) return;
@@ -254,6 +275,7 @@ export default function ManagerCalendar() {
       const res = await api("/calendar/disconnect", { method: "POST" });
       if (res.ok) {
         setGoogleCalendarStatus({ connected: false });
+        fetchGoogleCalendarStatus();
         setCalendarNotice("Google Calendar disconnected successfully.");
       } else {
         setCalendarNotice(res.data?.error || "Could not disconnect Google Calendar.");
@@ -733,7 +755,7 @@ export default function ManagerCalendar() {
                   padding: "6px 10px",
                   borderRadius: "6px",
                   background: "#f1f5f9",
-                  color: "#64748b",
+                  color: "var(--wz-text-muted, #64748b)",
                   fontSize: "0.76rem",
                   fontWeight: 600,
                   border: "1px solid #e2e8f0",
@@ -758,10 +780,15 @@ export default function ManagerCalendar() {
                     fontWeight: 700,
                     border: "1px solid #bbf7d0",
                   }}
-                  title={`Google Calendar synced (${googleCalendarStatus.email || "Active"})`}
+                  title={`Google Calendar connected${googleCalendarStatus.googleEmail || googleCalendarStatus.email ? ` (${googleCalendarStatus.googleEmail || googleCalendarStatus.email})` : ""}`}
                 >
                   <span style={{ width: "7px", height: "7px", borderRadius: "50%", background: "#16a34a", display: "inline-block" }} />
-                  Google Synced
+                  <span>Google Calendar Connected</span>
+                  {(googleCalendarStatus.googleEmail || googleCalendarStatus.email) && (
+                    <span style={{ fontWeight: 500, color: "#166534", maxWidth: "180px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      · {googleCalendarStatus.googleEmail || googleCalendarStatus.email}
+                    </span>
+                  )}
                 </span>
                 <button
                   type="button"
@@ -772,7 +799,7 @@ export default function ManagerCalendar() {
                     borderRadius: "6px",
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
-                    color: "#334155",
+                    color: "var(--wz-text-main, #334155)",
                     fontSize: "0.74rem",
                     fontWeight: 600,
                     cursor: syncingCalendar ? "not-allowed" : "pointer",
@@ -811,7 +838,7 @@ export default function ManagerCalendar() {
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
-                  color: "#1e293b",
+                  color: "var(--wz-text-main, #1e293b)",
                   fontSize: "0.76rem",
                   fontWeight: 700,
                   cursor: "pointer",
@@ -859,13 +886,13 @@ export default function ManagerCalendar() {
               title={
                 weatherDisabled
                   ? "Kalilangan Weather Forecast is disabled by administrator. Click to view details."
-                  : "Click to view 3-day Kalilangan, Bukidnon weather forecast"
+                  : "Click to view Kalilangan, Bukidnon weather forecast"
               }
             >
               {weatherLoading ? (
                 <>
                   <span style={{ fontSize: "0.85rem" }}>⏳</span>
-                  <span style={{ color: "#64748b", fontWeight: 500 }}>Weather...</span>
+                  <span style={{ color: "var(--wz-text-muted, #64748b)", fontWeight: 500 }}>Weather...</span>
                 </>
               ) : weatherDisabled ? (
                 <>
@@ -887,7 +914,7 @@ export default function ManagerCalendar() {
                     <span>⛅</span>
                   )}
                   <span>{Math.round(weatherData.current.temp_c)}°C</span>
-                  <span style={{ color: "#64748b", fontWeight: 600, fontSize: "0.72rem" }}>
+                  <span style={{ color: "var(--wz-text-muted, #64748b)", fontWeight: 600, fontSize: "0.72rem" }}>
                     Kalilangan
                   </span>
                   {weatherData.forecast?.[0]?.chance_of_rain > 0 && (
@@ -908,7 +935,7 @@ export default function ManagerCalendar() {
               ) : (
                 <>
                   <span>☁️</span>
-                  <span style={{ color: "#64748b", fontWeight: 500 }}>Weather</span>
+                  <span style={{ color: "var(--wz-text-muted, #64748b)", fontWeight: 500 }}>Weather</span>
                   {weatherError && <span style={{ color: "#ef4444", fontSize: "0.65rem" }} title={weatherError}>●</span>}
                 </>
               )}
@@ -949,7 +976,7 @@ export default function ManagerCalendar() {
           </div>
         </div>
 
-        {/* 3-Day Weather Forecast Details Panel for Kalilangan, Bukidnon */}
+        {/* 7-Day Weather Forecast Details Panel for Kalilangan, Bukidnon */}
         {showWeatherCard && (
           <div
             className="wz-cal-weather-card"
@@ -968,7 +995,7 @@ export default function ManagerCalendar() {
                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                   <span style={{ fontSize: "1.2rem" }}>🌤️</span>
                   <span style={{ fontSize: "0.92rem", fontWeight: 800, color: "#0369a1" }}>
-                    Kalilangan, Bukidnon • 3-Day Weather Forecast
+                    Kalilangan, Bukidnon • {weatherData?.forecast?.length ? `${weatherData.forecast.length}-Day Weather Forecast` : "Weather Forecast"}
                   </span>
                   {weatherData?.location && (
                     <span style={{ fontSize: "0.72rem", background: "#e0f2fe", color: "#0284c7", padding: "2px 8px", borderRadius: "12px", fontWeight: 600 }}>
@@ -976,7 +1003,7 @@ export default function ManagerCalendar() {
                     </span>
                   )}
                 </div>
-                <div style={{ fontSize: "0.76rem", color: "#475569", marginTop: "3px" }}>
+                <div style={{ fontSize: "0.76rem", color: "var(--wz-text-muted, #475569)", marginTop: "3px" }}>
                   Real-time agricultural conditions from WeatherAPI.com to assist heavy machinery scheduling and rainfall planning.
                 </div>
               </div>
@@ -996,7 +1023,7 @@ export default function ManagerCalendar() {
                     padding: "4px 9px",
                     fontSize: "0.72rem",
                     fontWeight: 600,
-                    color: "#334155",
+                    color: "var(--wz-text-main, #334155)",
                     cursor: weatherLoading ? "wait" : "pointer",
                   }}
                   title="Refresh weather from WeatherAPI.com"
@@ -1010,7 +1037,7 @@ export default function ManagerCalendar() {
                   style={{
                     background: "transparent",
                     border: "none",
-                    color: "#64748b",
+                    color: "var(--wz-text-muted, #64748b)",
                     fontSize: "1.2rem",
                     fontWeight: 700,
                     cursor: "pointer",
@@ -1040,8 +1067,8 @@ export default function ManagerCalendar() {
                     }}
                   >
                     <div style={{ fontSize: "1.5rem", marginBottom: "8px" }}>⏳</div>
-                    <div style={{ fontSize: "0.8rem", fontWeight: 700, color: "#64748b" }}>Loading Day {idx}...</div>
-                    <div style={{ fontSize: "0.72rem", color: "#94a3b8", marginTop: "4px" }}>Fetching Kalilangan data</div>
+                    <div style={{ fontSize: "0.8rem", fontWeight: 700, color: "var(--wz-text-muted, #64748b)" }}>Loading Day {idx}...</div>
+                    <div style={{ fontSize: "0.72rem", color: "var(--wz-text-muted, #94a3b8)", marginTop: "4px" }}>Fetching Kalilangan data</div>
                   </div>
                 ))}
               </div>
@@ -1087,7 +1114,7 @@ export default function ManagerCalendar() {
                       </span>
                     </div>
                     <div style={{ fontSize: "0.76rem", color: "#78350f", marginTop: "3px", lineHeight: 1.45 }}>
-                      The Kalilangan 3-day weather forecast integration has been turned OFF by an administrator in <strong>Authentication &amp; Security Settings</strong>. All calendar bookings, equipment schedules, and dispatch operations remain fully functional.
+                      The Kalilangan weather forecast integration has been turned OFF by an administrator in <strong>Authentication &amp; Security Settings</strong>. All calendar bookings, equipment schedules, and dispatch operations remain fully functional.
                     </div>
                   </div>
                 </div>
@@ -1131,7 +1158,7 @@ export default function ManagerCalendar() {
                     <div style={{ fontSize: "0.84rem", fontWeight: 700, color: "#991b1b" }}>
                       Weather Service Currently Unavailable
                     </div>
-                    <div style={{ fontSize: "0.74rem", color: "#64748b", marginTop: "2px" }}>
+                    <div style={{ fontSize: "0.74rem", color: "var(--wz-text-muted, #64748b)", marginTop: "2px" }}>
                       {weatherError} • Calendar bookings, schedules, and machinery dispatch remain fully functional.
                     </div>
                   </div>
@@ -1155,7 +1182,11 @@ export default function ManagerCalendar() {
               </div>
             )}
 
-            {/* Weather 3-Day Forecast Cards */}
+            {/* Weather 7-Day Forecast Cards */}
+            {weatherData?.forecast?.length > 0 && weatherData.forecast.length < 7 && (
+              <p role="status">The weather provider returned {weatherData.forecast.length} of 7 forecast days.</p>
+            )}
+
             {weatherData?.forecast && weatherData.forecast.length > 0 && (
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
                 {weatherData.forecast.map((day, idx) => {
@@ -1181,10 +1212,10 @@ export default function ManagerCalendar() {
                       {/* Day Label & Badge */}
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
                         <div>
-                          <div style={{ fontSize: "0.86rem", fontWeight: 800, color: "#0f172a" }}>
+                          <div style={{ fontSize: "0.86rem", fontWeight: 800, color: "var(--wz-text-main, #0f172a)" }}>
                             {isToday ? "Today" : idx === 1 ? "Tomorrow" : day.dayName}
                           </div>
-                          <div style={{ fontSize: "0.72rem", color: "#64748b", fontWeight: 500 }}>
+                          <div style={{ fontSize: "0.72rem", color: "var(--wz-text-muted, #64748b)", fontWeight: 500 }}>
                             {day.date}
                           </div>
                         </div>
@@ -1207,17 +1238,17 @@ export default function ManagerCalendar() {
                           <span style={{ fontSize: "1.8rem" }}>⛅</span>
                         )}
                         <div>
-                          <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.1 }}>
+                          <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--wz-text-main, #0f172a)", lineHeight: 1.1 }}>
                             {Math.round(day.temp_c)}°C
                           </div>
-                          <div style={{ fontSize: "0.76rem", color: "#334155", fontWeight: 600 }}>
+                          <div style={{ fontSize: "0.76rem", color: "var(--wz-text-main, #334155)", fontWeight: 600 }}>
                             {day.condition}
                           </div>
                         </div>
                       </div>
 
                       {/* Temperature Range */}
-                      <div style={{ fontSize: "0.72rem", color: "#64748b", margin: "4px 0", display: "flex", justifyContent: "space-between" }}>
+                      <div style={{ fontSize: "0.72rem", color: "var(--wz-text-muted, #64748b)", margin: "4px 0", display: "flex", justifyContent: "space-between" }}>
                         <span>Range: <strong>{Math.round(day.min_temp_c)}°C</strong> – <strong>{Math.round(day.max_temp_c)}°C</strong></span>
                         <span>Humidity: <strong>{day.humidity}%</strong></span>
                       </div>
@@ -1273,7 +1304,7 @@ export default function ManagerCalendar() {
                   transform: "translateY(-50%)",
                   border: "none",
                   background: "transparent",
-                  color: "#94a3b8",
+                  color: "var(--wz-text-muted, #94a3b8)",
                   cursor: "pointer",
                   fontWeight: 700,
                 }}
@@ -1284,7 +1315,7 @@ export default function ManagerCalendar() {
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "#64748b" }}>Status:</span>
+            <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--wz-text-muted, #64748b)" }}>Status:</span>
             <select
               className="wz-cal-select"
               value={statusFilter}
@@ -1298,7 +1329,7 @@ export default function ManagerCalendar() {
 
             {equipmentOptions.length > 0 && (
               <>
-                <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "#64748b", marginLeft: "6px" }}>Unit:</span>
+                <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--wz-text-muted, #64748b)", marginLeft: "6px" }}>Unit:</span>
                 <select
                   className="wz-cal-select"
                   value={equipmentFilter}
@@ -1493,13 +1524,13 @@ export default function ManagerCalendar() {
                         year: "numeric",
                       })}
                     </h3>
-                    <p style={{ margin: "4px 0 0", fontSize: "0.82rem", color: "#64748b" }}>
+                    <p style={{ margin: "4px 0 0", fontSize: "0.82rem", color: "var(--wz-text-muted, #64748b)" }}>
                       Showing all scheduled dispatches, returns, and field operations for this date.
                     </p>
                   </div>
 
                   <div className="wz-cal-day-banner-stats">
-                    <span className="wz-cal-day-stat-pill" style={{ background: "#f1f5f9", color: "#334155" }}>
+                    <span className="wz-cal-day-stat-pill" style={{ background: "#f1f5f9", color: "var(--wz-text-main, #334155)" }}>
                       <strong>{dayViewEvents.length}</strong> Total Events
                     </span>
                     <span className="wz-cal-day-stat-pill" style={{ background: "#fef3c7", color: "#92400e" }}>
@@ -1591,17 +1622,17 @@ export default function ManagerCalendar() {
                                         >
                                           {evt.timeExact} ({isPickup ? "Pickup - Yellow" : "Return - Red"})
                                         </span>
-                                        <span style={{ fontSize: "0.74rem", fontWeight: 700, color: "#64748b" }}>
+                                        <span style={{ fontSize: "0.74rem", fontWeight: 700, color: "var(--wz-text-muted, #64748b)" }}>
                                           • {evt.agenda}
                                         </span>
                                         {evt.isRescheduled && (
                                           <span className="wz-cal-rescheduled-badge">Rescheduled</span>
                                         )}
                                       </div>
-                                      <div style={{ fontSize: "0.98rem", fontWeight: 800, color: "#0f172a", marginTop: "2px" }}>
+                                      <div style={{ fontSize: "0.98rem", fontWeight: 800, color: "var(--wz-text-main, #0f172a)", marginTop: "2px" }}>
                                         {evt.equipment}
                                       </div>
-                                      <div style={{ fontSize: "0.78rem", color: "#475569", marginTop: "2px" }}>
+                                      <div style={{ fontSize: "0.78rem", color: "var(--wz-text-muted, #475569)", marginTop: "2px" }}>
                                         Member: <strong>{evt.clientName}</strong> ({evt.clientPhone}) • Driver: <strong>{evt.driver}</strong>
                                       </div>
                                     </div>
@@ -1654,7 +1685,7 @@ export default function ManagerCalendar() {
               <div className="wz-cal-detail-header">
                 <div>
                   <h3 className="wz-cal-detail-title">Schedule Detail</h3>
-                  <span style={{ fontSize: "0.76rem", color: "#64748b", fontWeight: 600 }}>
+                  <span style={{ fontSize: "0.76rem", color: "var(--wz-text-muted, #64748b)", fontWeight: 600 }}>
                     Ref: {selectedEvent.displayId}
                   </span>
                 </div>
@@ -1703,7 +1734,7 @@ export default function ManagerCalendar() {
                     className="wz-cal-client-avatar"
                   />
                   <div className="wz-cal-client-name">{selectedEvent.clientName}</div>
-                  <div style={{ fontSize: "0.78rem", color: "#64748b" }}>{selectedEvent.clientEmail}</div>
+                  <div style={{ fontSize: "0.78rem", color: "var(--wz-text-muted, #64748b)" }}>{selectedEvent.clientEmail}</div>
                 </div>
 
                 <div className="wz-cal-meta-list">
@@ -1737,7 +1768,7 @@ export default function ManagerCalendar() {
                   {selectedEvent.isRescheduled && selectedEvent.originalStartDate && (
                     <div className="wz-cal-meta-row">
                       <span className="wz-cal-meta-key">Original Date</span>
-                      <span className="wz-cal-meta-val" style={{ textDecoration: "line-through", color: "#94a3b8" }}>
+                      <span className="wz-cal-meta-val" style={{ textDecoration: "line-through", color: "var(--wz-text-muted, #94a3b8)" }}>
                         {selectedEvent.originalStartDate} to {selectedEvent.originalEndDate}
                       </span>
                     </div>
@@ -1809,7 +1840,7 @@ export default function ManagerCalendar() {
                     padding: "7px 14px",
                     background: "transparent",
                     border: "1px solid #cbd5e1",
-                    color: "#64748b",
+                    color: "var(--wz-text-muted, #64748b)",
                     borderRadius: "8px",
                     fontSize: "0.8rem",
                     fontWeight: 600,

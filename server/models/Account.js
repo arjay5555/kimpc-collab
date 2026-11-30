@@ -12,7 +12,14 @@ const accountSchema = new mongoose.Schema(
     passwordHash: { type: String, required: true },
     role: { type: String, enum: ["member", "manager", "admin"], default: "member" },
     cooperativeId: { type: String, unique: true, sparse: true },
+    // Chosen at sign-up; can be used instead of email / Cooperative ID to log in.
+    username: { type: String, unique: true, sparse: true, lowercase: true, trim: true },
+    termsAcceptedAt: { type: Date, default: null },
     emailVerified: { type: Boolean, default: false },
+    emailVerifiedAt: { type: Date, default: null },
+    activateAfterEmailVerification: { type: Boolean, default: false },
+    emailActivationToken: { type: String, select: false, index: true, sparse: true },
+    emailActivationExpiresAt: { type: Date, select: false },
     verificationStatus: { type: String, enum: ["pending", "verified", "declined"], default: "pending" },
     verifiedAt: Date,
     phone: { type: String, default: "" },
@@ -47,6 +54,14 @@ const accountSchema = new mongoose.Schema(
     isSuspended: { type: Boolean, default: false },
     suspendedAt: { type: Date, default: null },
     suspensionReason: { type: String, default: "" },
+    // Admin-granted temporary manager access for a member while the manager is on leave.
+    managerCover: {
+      until: { type: Date, default: null },
+      assignedBy: { type: String, default: "" },
+      assignedAt: { type: Date, default: null },
+      // { feature: "view" | "edit" }, see config/managerCoverAccess.js
+      permissions: { type: mongoose.Schema.Types.Mixed, default: {} },
+    },
     // 6-digit administrative action PIN
     adminPinHash: { type: String, default: null },
     mustChangePin: { type: Boolean, default: false },
@@ -56,8 +71,9 @@ const accountSchema = new mongoose.Schema(
     lockoutUntil: { type: Date, default: null },
     // One-Time Password (OTP) & Forgot Password recovery
     mustChangePassword: { type: Boolean, default: false },
-    forgotPasswordRequested: { type: Boolean, default: false },
+    adminPasswordRequested: { type: Boolean, default: false },
     oneTimePasswordSetAt: { type: Date, default: null },
+    oneTimePasswordUsedAt: { type: Date, default: null },
     // Email Password Reset Link Recovery
     resetPasswordToken: { type: String, default: null, index: true },
     resetPasswordExpires: { type: Date, default: null, index: true },
@@ -71,7 +87,8 @@ const accountSchema = new mongoose.Schema(
       channelId: { type: String, default: "", index: true },
       resourceId: { type: String, default: "" },
       channelExpiration: { type: Date, default: null },
-      connectedAt: { type: Date, default: null }
+      connectedAt: { type: Date, default: null },
+      googleEmail: { type: String, default: "" }
     },
     accessToken: { type: String, default: "" },
     refreshToken: { type: String, default: "" },
@@ -81,18 +98,22 @@ const accountSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    versionKey: "version",
+    optimisticConcurrency: true,
     toJSON: {
       transform(doc, ret) {
         ret.id = String(ret._id);
         ret.hasAdminPin = Boolean(ret.adminPinHash);
         ret.mustChangePassword = Boolean(ret.mustChangePassword);
-        ret.forgotPasswordRequested = Boolean(ret.forgotPasswordRequested);
+        ret.adminPasswordRequested = Boolean(ret.adminPasswordRequested);
         ret.hasGoogleCalendar = Boolean(
           (ret.googleOAuth && ret.googleOAuth.refreshToken) || ret.refreshToken
         );
         delete ret._id;
         delete ret.__v;
         delete ret.passwordHash;
+        delete ret.emailActivationToken;
+        delete ret.emailActivationExpiresAt;
         delete ret.resetPasswordToken; // never send reset token hash
         delete ret.resetPasswordExpires; // never send password hashes to the browser
         delete ret.adminPinHash; // never send PIN hash to the browser
@@ -107,5 +128,19 @@ const accountSchema = new mongoose.Schema(
     }
   }
 );
+
+const hasActiveManagerCover = (acc, now = new Date()) =>
+  acc?.role === "member" && Boolean(acc.managerCover?.until) && new Date(acc.managerCover.until) > now;
+
+// Role the account acts with right now: a member with active cover acts as manager.
+accountSchema.statics.effectiveRole = (acc, now) => (hasActiveManagerCover(acc, now) ? "manager" : acc?.role);
+accountSchema.statics.hasActiveManagerCover = hasActiveManagerCover;
+// Filter for "everyone who should get manager booking notifications", including covering members with bookings access.
+accountSchema.statics.activeManagersFilter = () => ({
+  $or: [
+    { role: "manager" },
+    { role: "member", "managerCover.until": { $gt: new Date() }, "managerCover.permissions.bookings": { $exists: true } },
+  ],
+});
 
 module.exports = mongoose.model("Account", accountSchema);

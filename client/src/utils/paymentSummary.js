@@ -32,6 +32,49 @@ export function hasConfirmedLegacyPayment(app) {
   );
 }
 
+/**
+ * Dated cash movements for a list of bookings, consistent with computePaymentSummary:
+ * active (non-voided) payments are positive, refunds negative, confirmed legacy payments use the
+ * booking's payment date. Used for period/monthly charts (dashboard, expenses cashflow).
+ */
+export function listCashMovements(apps) {
+  const out = [];
+  (Array.isArray(apps) ? apps : []).forEach((app) => {
+    const history = Array.isArray(app?.paymentHistory) ? app.paymentHistory : [];
+    if (history.length > 0) {
+      history.forEach((entry) => {
+        if (entry?.isVoided) return;
+        const amount = Math.max(0, round2(entry?.amount));
+        if (amount <= 0) return;
+        out.push({ date: entry.dateTime || entry.recordedAt || app.createdAt || "", amount, kind: "payment" });
+      });
+    } else if (hasConfirmedLegacyPayment(app)) {
+      const amount = computePaymentSummary(app).grossPaid;
+      if (amount > 0) {
+        out.push({ date: app.paymentDateTime || app.createdAt || "", amount, kind: "payment" });
+      }
+    }
+    (Array.isArray(app?.refunds) ? app.refunds : []).forEach((r) => {
+      const amount = Math.max(0, round2(r?.amount));
+      if (amount <= 0) return;
+      out.push({ date: r.refundDate || r.recordedAt || "", amount: -amount, kind: "refund" });
+    });
+  });
+  return out;
+}
+
+/** Parses an ISO / datetime-local / Date value into a Date, or null when invalid. */
+export function toValidDate(value) {
+  if (!value) return null;
+  const str = typeof value === "string" ? value.trim() : value;
+  // Treat bare YYYY-MM-DD as a local calendar date (not UTC midnight).
+  const d =
+    str instanceof Date
+      ? str
+      : new Date(typeof str === "string" && /^\d{4}-\d{2}-\d{2}$/.test(str) ? `${str}T00:00:00` : str);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 export function computePaymentSummary(app) {
   const doc = app || {};
   const rawBookingStatus = clean(doc.status) || "Pending";

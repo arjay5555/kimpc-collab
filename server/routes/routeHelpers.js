@@ -2,7 +2,7 @@ const jwt = require("jsonwebtoken");
 const Account = require("../models/Account");
 const SystemSetting = require("../models/SystemSetting");
 
-const JWT_SECRET = process.env.JWT_SECRET || "minders-secret-jwt-key-cooperative-2026";
+const JWT_SECRET = require("../config/jwtSecret");
 const ROLES = ["member", "manager", "admin"];
 const PROFILE_FIELDS = ["fullName", "email", "phone", "avatar", "address", "address2", "city", "region", "postalCode", "country"];
 const STATUSES = ["Pending", "Approved", "Checked-Out", "Returned", "Rejected", "Cancelled", "Cancellation Requested"];
@@ -37,9 +37,16 @@ function generateUserToken(account, extra = {}, options = {}) {
     {
       id: String(accObj._id || accObj.id),
       email: accObj.email,
-      role: accObj.role,
+      role: Account.effectiveRole(accObj),
       fullName: accObj.fullName,
       tokenVersion: typeof accObj.tokenVersion === "number" ? accObj.tokenVersion : 0,
+      // Covering members carry their feature access so the client can shape the portal.
+      ...(Account.hasActiveManagerCover(accObj)
+        ? {
+            coverPermissions: accObj.managerCover.permissions || {},
+            coverAt: new Date(accObj.managerCover.assignedAt).getTime() || 0,
+          }
+        : {}),
       ...extra,
     },
     JWT_SECRET,
@@ -47,35 +54,19 @@ function generateUserToken(account, extra = {}, options = {}) {
   );
 }
 
-async function requireAdmin(req, res, next) {
-  try {
-    let adminUser = req.user && req.user.role === "admin" ? req.user : null;
-
-    if (!adminUser) {
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith("Bearer ")) {
-        const token = authHeader.split(" ")[1];
-        try {
-          const decoded = jwt.verify(token, JWT_SECRET);
-          if (decoded && (decoded.role === "admin" || decoded.id || decoded.email)) {
-            adminUser = (await Account.findById(decoded.id)) || (await Account.findOne({ email: decoded.email }));
-          }
-        } catch (err) {
-          // Token invalid or expired
-        }
-      }
-    }
-
-    if (!adminUser || adminUser.role !== "admin" || adminUser.isSuspended || adminUser.isArchived) {
+function requireAdmin(req, res, next) {
+  const authenticate = require("../middleware/authenticate");
+  const finish = () => {
+    const user = req.user;
+    if (!user || user.role !== "admin" || user.isSuspended || user.isArchived) {
       return fail(res, 403, "Access denied. Valid administrator credentials required.");
     }
-
-    req.admin = adminUser;
-    req.user = adminUser;
-    next();
-  } catch (err) {
-    return fail(res, 500, "Authentication error.");
-  }
+    req.admin = user;
+    return next();
+  };
+  // Re-use an already-authenticated user; otherwise run full JWT + tokenVersion verification.
+  if (req.user) return finish();
+  return authenticate(req, res, (err) => (err ? next(err) : finish()));
 }
 
 async function verifyRecaptcha(token) {
@@ -83,7 +74,7 @@ async function verifyRecaptcha(token) {
   const recaptchaEnabled = await getSystemSetting("recaptchaEnabled", true);
   if (!recaptchaEnabled) return true;
   if (!token) return false;
-  if (process.env.NODE_ENV !== "production" && (token === "test" || token === "bypass")) return true;
+  if (process.env.RECAPTCHA_ALLOW_TEST_TOKENS === "true" && (token === "test" || token === "bypass")) return true;
 
   const { getEffectiveRecaptchaKeys } = require("../services/apiKeyManager");
   const { secretKey: secret } = await getEffectiveRecaptchaKeys();
@@ -114,17 +105,18 @@ async function nextCooperativeId() {
   return `${prefix}${String(highest + 1).padStart(4, "0")}`;
 }
 
-// Helper to determine if an application or maintenance record refers to the same machinery unit
+// Helper to determine if an application or maintenance record refers to the same machinery unit.
+// QA BUG-17: when both records carry a unit id, the unit id is authoritative (two different units
+// never conflict, even if one name contains the other). Name matching is only a fallback for legacy
+// records without a unit id, and requires an exact (case-insensitive) name match, not a substring.
 function isSameMachineryMatch(appMachineryUnitId, appEquipment, targetUnitId, targetEquipment) {
   const u1 = (appMachineryUnitId || "").trim().toUpperCase();
   const u2 = (targetUnitId || "").trim().toUpperCase();
-  if (u1 && u2 && u1 === u2) return true;
+  if (u1 && u2) return u1 === u2;
 
   const e1 = (appEquipment || "").trim().toLowerCase();
   const e2 = (targetEquipment || "").trim().toLowerCase();
-  if (e1 && e2 && (e1 === e2 || e1.includes(e2) || e2.includes(e1))) return true;
-
-  return false;
+  return Boolean(e1 && e2 && e1 === e2);
 }
 
 module.exports = {

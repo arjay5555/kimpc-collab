@@ -1,18 +1,18 @@
 .member-portal {
-  --bg: #f8fafc;
+  --bg: #edf4dd;
   --surface: #ffffff;
-  --primary: #16a34a;
+  --primary: #668f4f;
   --text: #182538;
-  --text-muted: #64748b;
-  --border: #edf2f7;
+  --text-muted: #52615e;
+  --border: #dfe9d0;
   --member-bg: var(--bg);
   --member-surface: var(--surface);
   --member-primary: var(--primary);
-  --member-primary-hover: #15803d;
+  --member-primary-hover: #4e6f43;
   --member-text: var(--text);
   --member-muted: var(--text-muted);
   --member-border: var(--border);
-  --member-shadow: 0 8px 26px rgba(24, 37, 56, 0.06);
+  --member-shadow: 0 8px 26px rgba(42, 66, 39, 0.08);
   --member-radius: 12px;
   min-height: 100vh;
   display: flex;
@@ -545,6 +545,12 @@
 
   /* Hide desktop sidebar on mobile */
   .member-desktop-sidebar {
+    display: none !important;
+  }
+
+  /* Bottom dock handles navigation on phones: no hamburger/drawer here */
+  .member-portal .wz-icon-btn.wz-sidebar-toggle,
+  .member-portal .wz-sidebar-backdrop {
     display: none !important;
   }
 

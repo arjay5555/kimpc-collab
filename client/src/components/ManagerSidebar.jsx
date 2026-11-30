@@ -1,11 +1,25 @@
 import React, { useState, useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { api } from "../services/api";
+import { useAuth } from "../context/AuthContext";
+import { useAdminNotificationPreferences } from "../utils/adminNotificationPreferences";
+import AdminSidebar from "./AdminSidebar";
+import { getCoverPermissions, accessFor } from "../services/coverAccess";
+import { useSidebarDrawerBehavior, SidebarDrawerBackdrop, setSidebarDrawerOpen, SIDEBAR_DRAWER_ID } from "./SidebarDrawer";
 
 export default function ManagerSidebar() {
+  const { user } = useAuth();
+  return user?.role === "admin" ? <AdminSidebar /> : <ManagerNavigation />;
+}
+
+function ManagerNavigation() {
+  const { user } = useAuth();
+  const { preferences } = useAdminNotificationPreferences(user?.email);
   const location = useLocation();
   const navigate = useNavigate();
   const currentPath = location.pathname;
+  const coverPerms = getCoverPermissions();
+  const can = (feature) => Boolean(accessFor(feature, coverPerms));
+  const drawerOpen = useSidebarDrawerBehavior();
 
   const isFinancialsActive =
     currentPath.startsWith("/manager/financials") ||
@@ -40,40 +54,31 @@ export default function ManagerSidebar() {
   const isReportsActive =
     currentPath === "/manager/reports" ||
     currentPath.startsWith("/manager/reports");
-  const isMessagesActive =
-    currentPath === "/manager/messages" ||
-    currentPath === "/messages" ||
-    currentPath.startsWith("/manager/messages");
-
-  const [unreadCount, setUnreadCount] = useState(0);
-
-  useEffect(() => {
-    let isMounted = true;
-    const fetchUnread = async () => {
-      try {
-        const res = await api("/manager/messages");
-        if (isMounted && res.ok && res.data) {
-          const count = (res.data.messages || []).filter((m) => m.status === "unread").length;
-          setUnreadCount(count);
-        }
-      } catch (err) {
-        // ignore
-      }
-    };
-    fetchUnread();
-    const timer = setInterval(fetchUnread, 15000);
-    return () => {
-      isMounted = false;
-      clearInterval(timer);
-    };
-  }, []);
 
   return (
-    <aside className="wz-sidebar">
+    <>
+    <SidebarDrawerBackdrop open={drawerOpen} />
+    <aside
+      id={SIDEBAR_DRAWER_ID}
+      className={`wz-sidebar wz-manager-sidebar ${drawerOpen ? "is-open" : ""} ${preferences.compactSidebar ? "wz-sidebar--compact" : ""}`}
+      aria-label="Main navigation"
+      onClick={(e) => { if (e.target.closest("a")) setSidebarDrawerOpen(false); }}
+    >
+      <button
+        type="button"
+        className="wz-sidebar-close"
+        aria-label="Close navigation menu"
+        onClick={() => setSidebarDrawerOpen(false)}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
       {/* Brand Header */}
       <Link to="/manager" className="wz-brand" style={{ display: "flex", alignItems: "center", gap: "8px", textDecoration: "none" }}>
         <img
-          src="/images/kimpc logo.png"
+          src="/api/public/system-logo"
           alt="KIMPC Logo"
           style={{ width: "28px", height: "28px", objectFit: "contain", borderRadius: "6px" }}
         />
@@ -86,6 +91,7 @@ export default function ManagerSidebar() {
       {/* Navigation Links */}
       <nav className="wz-nav">
         {/* Dashboard */}
+        {can("dashboard") && (
         <Link
           to="/manager"
           className={`wz-nav-item ${isDashboardActive ? "active" : ""}`}
@@ -107,8 +113,10 @@ export default function ManagerSidebar() {
           </svg>
           <span>Dashboard</span>
         </Link>
+        )}
 
         {/* Bookings */}
+        {can("bookings") && (
         <Link
           to="/booking-approvals"
           className={`wz-nav-item ${isBookingsActive ? "active" : ""}`}
@@ -128,8 +136,10 @@ export default function ManagerSidebar() {
           </svg>
           <span>Bookings</span>
         </Link>
+        )}
 
         {/* Units */}
+        {can("units") && (
         <Link
           to="/manager/units"
           className={`wz-nav-item ${isUnitsActive ? "active" : ""}`}
@@ -150,8 +160,10 @@ export default function ManagerSidebar() {
           </svg>
           <span>Units</span>
         </Link>
+        )}
 
         {/* Calendar */}
+        {can("calendar") && (
         <Link
           to="/manager/calendar"
           className={`wz-nav-item ${isCalendarActive ? "active" : ""}`}
@@ -173,8 +185,10 @@ export default function ManagerSidebar() {
           </svg>
           <span>Calendar</span>
         </Link>
+        )}
 
         {/* Drivers */}
+        {can("drivers") && (
         <Link
           to="/manager/drivers"
           className={`wz-nav-item ${isDriversActive ? "active" : ""}`}
@@ -195,9 +209,10 @@ export default function ManagerSidebar() {
           </svg>
           <span>Drivers</span>
         </Link>
+        )}
 
         {/* Financials (Dropdown) */}
-        <div
+        {(can("payments") || can("expenses")) && <div
           className={`wz-nav-parent ${financialsOpen ? "active-parent" : ""}`}
           onClick={() => setFinancialsOpen((prev) => !prev)}
         >
@@ -222,26 +237,31 @@ export default function ManagerSidebar() {
           <span className="wz-nav-chevron">
             {financialsOpen ? "▲" : "▼"}
           </span>
-        </div>
+        </div>}
 
         {financialsOpen && (
           <div className="wz-nav-submenu">
-            <Link
-              to="/manager/financials/payments"
-              className={`wz-nav-subitem ${isPaymentsActive ? "active" : ""}`}
-            >
-              Payments
-            </Link>
-            <Link
-              to="/manager/financials/expenses"
-              className={`wz-nav-subitem ${isExpensesActive ? "active" : ""}`}
-            >
-              Expenses
-            </Link>
+            {can("payments") && (
+              <Link
+                to="/manager/financials/payments"
+                className={`wz-nav-subitem ${isPaymentsActive ? "active" : ""}`}
+              >
+                Payments
+              </Link>
+            )}
+            {can("expenses") && (
+              <Link
+                to="/manager/financials/expenses"
+                className={`wz-nav-subitem ${isExpensesActive ? "active" : ""}`}
+              >
+                Expenses
+              </Link>
+            )}
           </div>
         )}
 
         {/* Reports */}
+        {can("reports") && (
         <Link
           to="/manager/reports"
           className={`wz-nav-item ${isReportsActive ? "active" : ""}`}
@@ -264,28 +284,24 @@ export default function ManagerSidebar() {
           </svg>
           <span>Reports</span>
         </Link>
+        )}
 
-        {/* Messages */}
-        <Link
-          to="/manager/messages"
-          className={`wz-nav-item ${isMessagesActive ? "active" : ""}`}
-        >
-          <svg
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+        {/* Audit Logs: only for staff covering for the manager who were granted it */}
+        {can("auditLogs") && (
+          <Link
+            to="/manager/audit-logs"
+            className={`wz-nav-item ${currentPath === "/manager/audit-logs" ? "active" : ""}`}
           >
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-          </svg>
-          <span>Messages</span>
-          {unreadCount > 0 && <span className="wz-nav-badge">{unreadCount}</span>}
-        </Link>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 2l8 4v6c0 5-3.5 9-8 10-4.5-1-8-5-8-10V6l8-4z" />
+              <line x1="9" y1="12" x2="15" y2="12" />
+            </svg>
+            <span>Audit Logs</span>
+          </Link>
+        )}
+
       </nav>
     </aside>
+    </>
   );
 }

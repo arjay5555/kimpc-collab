@@ -4,9 +4,12 @@ import { useAuth } from "./context/AuthContext";
 import { getDashboardForRole } from "./services/api";
 import ProtectedRoute from "./components/ProtectedRoute";
 import MemberLayout from "./components/MemberLayout";
+import VersionConflictBanner from "./components/VersionConflictBanner";
+import ModalScrollLockWatcher from "./components/ModalScrollLockWatcher";
 
 // Auth
 import Login from "./pages/Auth/Login";
+import ActivateAccount from "./pages/Auth/ActivateAccount";
 import ForgotPassword from "./pages/Auth/ForgotPassword";
 import ResetPassword from "./pages/Auth/ResetPassword";
 
@@ -28,16 +31,18 @@ import Drivers from "./pages/Manager/Drivers";
 import Payments from "./pages/Manager/Payments";
 import Expenses from "./pages/Manager/Expenses";
 import ManagerReports from "./pages/Manager/ManagerReports";
-import ManagerMessages from "./pages/Manager/ManagerMessages";
 
 // Admin
 import AdminDashboard from "./pages/Admin/AdminDashboard";
+import AdminNotificationsPage from "./pages/Admin/AdminNotificationsPage";
 import AccountManagement from "./pages/Admin/AccountManagement";
-import AdminFinancialPolicies from "./pages/Admin/AdminFinancialPolicies";
 import AdminReports from "./pages/Admin/AdminReports";
 import AdminBackups from "./pages/Admin/AdminBackups";
+import AdminSettings from "./pages/Admin/AdminSettings";
 import AuditLogs from "./pages/Admin/AuditLogs";
 import AdminIntegrations from "./pages/Admin/AdminIntegrations";
+
+import AdminSystemSettings from "./pages/Admin/AdminSystemSettings";
 
 function RootRedirect() {
   const { user, isAuthenticated } = useAuth();
@@ -49,11 +54,26 @@ function RootRedirect() {
 
 export default function App() {
   return (
+    <>
+    <VersionConflictBanner />
+    <ModalScrollLockWatcher />
     <Routes>
+      <Route path="/manager/notifications" element={
+        <ProtectedRoute allowedRoles={["manager"]}><AdminNotificationsPage manager /></ProtectedRoute>
+      } />
+      <Route path="/manager/settings" element={
+        <ProtectedRoute allowedRoles={["manager"]}><AdminSettings manager /></ProtectedRoute>
+      } />
+      <Route path="/admin/system-settings/:section?" element={
+        <ProtectedRoute allowedRoles={["admin"]}>
+          <AdminSystemSettings />
+        </ProtectedRoute>
+      } />
       <Route path="/" element={<RootRedirect />} />
       <Route path="/login" element={<Login />} />
-      <Route path="/register" element={<Login />} />
-      <Route path="/registration" element={<Login />} />
+      <Route path="/register" element={<Navigate to="/login#signup" replace />} />
+      <Route path="/registration" element={<Navigate to="/login#signup" replace />} />
+      <Route path="/activate-account" element={<ActivateAccount />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
 
@@ -302,22 +322,6 @@ export default function App() {
           </ProtectedRoute>
         }
       />
-      <Route
-        path="/manager/messages"
-        element={
-          <ProtectedRoute allowedRoles={["manager", "admin"]}>
-            <ManagerMessages />
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/messages"
-        element={
-          <ProtectedRoute allowedRoles={["manager", "admin"]}>
-            <ManagerMessages />
-          </ProtectedRoute>
-        }
-      />
 
       {/* Admin Routes */}
       <Route
@@ -337,10 +341,10 @@ export default function App() {
         }
       />
       <Route
-        path="/admin/financial-policies"
+        path="/admin/notifications"
         element={
           <ProtectedRoute allowedRoles={["admin"]}>
-            <AdminFinancialPolicies />
+            <AdminNotificationsPage />
           </ProtectedRoute>
         }
       />
@@ -349,6 +353,14 @@ export default function App() {
         element={
           <ProtectedRoute allowedRoles={["admin"]}>
             <AdminReports />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/settings"
+        element={
+          <ProtectedRoute allowedRoles={["admin"]}>
+            <AdminSettings />
           </ProtectedRoute>
         }
       />
@@ -368,6 +380,15 @@ export default function App() {
           </ProtectedRoute>
         }
       />
+      {/* Manager account audit history */}
+      <Route
+        path="/manager/audit-logs"
+        element={
+          <ProtectedRoute allowedRoles={["manager"]}>
+            <AuditLogs />
+          </ProtectedRoute>
+        }
+      />
       <Route
         path="/admin/integrations"
         element={
@@ -380,5 +401,6 @@ export default function App() {
       {/* Catch-all */}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </>
   );
 }

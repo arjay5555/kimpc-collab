@@ -54,7 +54,7 @@ const machineryMaintenanceSchema = new mongoose.Schema(
     // Google Calendar 2-Way Synchronization
     googleCalendarEventId: { type: String, default: "", index: true }
   },
-  { timestamps: true }
+  { timestamps: true, versionKey: "version", optimisticConcurrency: true }
 );
 
 module.exports = mongoose.model("MachineryMaintenance", machineryMaintenanceSchema);

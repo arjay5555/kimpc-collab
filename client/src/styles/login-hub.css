@@ -1,0 +1,209 @@
+/* =========================================================================
+   Login page: right-hand info card ("hub"), compact glass card.
+   Active Fleet / How It Works / Benefits / Contact live in this one card as
+   tabs, so nothing opens a second card.
+   Tokens (--pm-ease) come from .coop-premium in login-premium.css.
+   ========================================================================= */
+
+.coop-premium .coop-hub {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  max-width: 380px;
+  padding: 18px 20px 20px;
+  color: #ffffff;
+  background:
+    linear-gradient(160deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.04) 55%),
+    rgba(10, 18, 15, 0.52);
+  backdrop-filter: blur(44px) brightness(0.72) saturate(115%);
+  -webkit-backdrop-filter: blur(44px) brightness(0.72) saturate(115%);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 24px;
+  box-shadow:
+    0 28px 60px -16px rgba(0, 0, 0, 0.75),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
+  animation: coopRise 0.9s var(--pm-ease) 0.35s backwards;
+}
+.coop-premium .coop-hub > * { position: relative; }
+
+/* ---------- Premium icon tiles ---------- */
+.premium-icon { display: block; flex: none; overflow: visible; }
+
+.hub-tile {
+  flex: 0 0 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  color: #bbf7d0;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.hub-tile.lg { flex-basis: 36px; height: 36px; border-radius: 11px; }
+
+/* ---------- Slide dots & header controls ---------- */
+.hub-controls { display: flex; align-items: center; gap: 10px; }
+.hub-dots { display: flex; align-items: center; gap: 5px; margin-top: 0; }
+.hub-dot {
+  width: 6px;
+  height: 6px;
+  padding: 0;
+  border: none;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  transition: width 0.35s var(--pm-ease), background 0.25s ease;
+}
+.hub-dot:hover { background: rgba(255, 255, 255, 0.65); }
+.hub-dot.active { width: 22px; background: #ffffff; }
+.hub-dot:focus-visible { outline: 2px solid #86efac; outline-offset: 2px; }
+
+.hub-arrows { display: flex; align-items: center; gap: 6px; }
+.hub-arrow-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+.hub-arrow-btn:hover { background: rgba(255, 255, 255, 0.2); border-color: rgba(255, 255, 255, 0.5); }
+
+/* ---------- Heading ---------- */
+.hub-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 18px; }
+.hub-head h2 { margin: 0; font-size: 1.08rem; font-weight: 700; line-height: 1.25; letter-spacing: -0.01em; color: #ffffff; }
+
+.hub-step-circle {
+  flex: 0 0 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+.hub-steps-simple { gap: 15px; }
+.hub-steps-simple li { align-items: center; gap: 14px; }
+
+/* ---------- Body ---------- */
+.hub-body { padding: 0 2px; min-height: 238px; animation: coopRise 0.45s var(--pm-ease) backwards; }
+.hub-note { margin: 0; padding: 12px; border-radius: 14px; font-size: 0.8rem; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14); }
+
+.hub-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+.hub-stats > div {
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  padding: 9px 4px 8px;
+  border-radius: 14px;
+  text-align: center;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #d1fae5;
+}
+.hub-stats .premium-icon { width: 15px; height: 15px; }
+.hub-stats strong { font-size: 1.35rem; line-height: 1.1; font-weight: 700; color: #ffffff; font-variant-numeric: tabular-nums; }
+.hub-stats .ok { color: #86efac; }
+.hub-stats .warn { color: #fcd34d; }
+.hub-stats span { font-size: 0.58rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: rgba(255, 255, 255, 0.6); }
+
+.hub-fleet-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 4px 0 0;
+  display: grid;
+  gap: 10px;
+  max-height: 104px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.3) transparent;
+}
+.hub-fleet-list li,
+.hub-list li { animation: coopRise 0.5s var(--pm-ease) backwards; animation-delay: calc(var(--i, 0) * 70ms); }
+.hub-fleet-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 5px; }
+.hub-fleet-name { display: inline-flex; align-items: center; gap: 7px; font-size: 0.8rem; font-weight: 600; color: #ecfdf5; }
+.hub-fleet-name .premium-icon { color: #86efac; }
+.hub-fleet-count { font-size: 0.72rem; color: rgba(255, 255, 255, 0.64); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hub-fleet-count b { color: #86efac; }
+.hub-fleet-bar { height: 5px; border-radius: 99px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+.hub-fleet-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #4ade80, #bef264);
+  transform-origin: left;
+  animation: hubBarGrow 0.9s var(--pm-ease) 0.2s backwards;
+}
+@keyframes hubBarGrow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+.hub-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 11px; }
+.hub-list li { display: flex; align-items: flex-start; gap: 11px; }
+.hub-list strong { display: flex; align-items: center; gap: 7px; font-size: 0.84rem; color: #ffffff; }
+.hub-list strong em {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  font-style: normal;
+  font-size: 0.64rem;
+  font-weight: 800;
+  color: #052e16;
+  background: linear-gradient(135deg, #bbf7d0, #4ade80);
+}
+.hub-list p { margin: 2px 0 0; font-size: 0.74rem; line-height: 1.4; color: rgba(255, 255, 255, 0.68); }
+
+.hub-contact { display: grid; gap: 8px; }
+.hub-contact-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 12px 8px 8px;
+  border-radius: 14px;
+  color: #ffffff;
+  text-decoration: none;
+  font-size: 0.82rem;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  transition: transform 0.3s var(--pm-ease), background 0.3s ease;
+}
+.hub-contact-row > span:not(.hub-tile) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.hub-contact-row small {
+  display: block;
+  margin-bottom: 1px;
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.55);
+}
+.hub-contact-row .hub-go { color: rgba(255, 255, 255, 0.5); transition: transform 0.3s var(--pm-ease), color 0.3s ease; }
+.hub-contact-row:hover { transform: translateX(2px); background: rgba(255, 255, 255, 0.12); }
+.hub-contact-row:hover .hub-go { transform: translateX(3px); color: #ffffff; }
+.hub-contact-row:focus-visible { outline: 2px solid #86efac; outline-offset: 2px; }
+
+/* Weather card pin uses the premium icon directly */
+.coop-weather-place .premium-icon { color: #bbf7d0; }
+
+@media (max-width: 1024px) {
+  .coop-premium .coop-hub { max-width: 400px; margin-inline: auto; }
+}
+@media (max-width: 640px) {
+  .coop-premium .coop-hub { padding: 10px 10px 12px; border-radius: 22px; }
+  .hub-body { min-height: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .coop-hub *, .coop-hub { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

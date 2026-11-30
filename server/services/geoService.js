@@ -3,9 +3,59 @@ const { getSystemSetting } = require("../models/SystemSetting");
 
 const KIMPC_DEPOT = {
   name: "KIMPC Motor Pool / Depot (Poblacion, Kalilangan)",
+  address: "Poblacion, Kalilangan, Bukidnon",
   lat: 7.8211,
   lng: 124.7314,
 };
+
+async function getDepotCoordinates() {
+  try {
+    const custom = await getSystemSetting("kimpc_depot_location", null);
+    if (custom && typeof custom === "object") {
+      const lat = Number(custom.lat);
+      const lng = Number(custom.lng);
+      if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+        return {
+          name: String(custom.name || KIMPC_DEPOT.name).trim(),
+          address: String(custom.address || KIMPC_DEPOT.address || "").trim(),
+          lat: Number(lat.toFixed(6)),
+          lng: Number(lng.toFixed(6)),
+          isCustom: true,
+        };
+      }
+    }
+    const envLat = Number(process.env.CUSTOM_DEPOT_LAT);
+    const envLng = Number(process.env.CUSTOM_DEPOT_LNG);
+    if (process.env.CUSTOM_DEPOT_LAT?.trim() && process.env.CUSTOM_DEPOT_LNG?.trim() &&
+        Number.isFinite(envLat) && Number.isFinite(envLng) && Math.abs(envLat) <= 90 && Math.abs(envLng) <= 180) {
+      return {
+        name: String(process.env.CUSTOM_DEPOT_NAME || KIMPC_DEPOT.name).trim(),
+        address: String(process.env.CUSTOM_DEPOT_ADDRESS || KIMPC_DEPOT.address || "").trim(),
+        lat: Number(envLat.toFixed(6)),
+        lng: Number(envLng.toFixed(6)),
+        isCustom: true,
+      };
+    }
+  } catch (e) {
+    console.warn("Could not read custom depot location setting:", e?.message);
+  }
+  return {
+    ...KIMPC_DEPOT,
+    isCustom: false,
+  };
+}
+
+async function getEffectiveDepot() {
+  const [depot, organization] = await Promise.all([
+    getDepotCoordinates(),
+    getSystemSetting("public_portal_organization", {}),
+  ]);
+  return {
+    ...depot,
+    name: organization?.name?.trim() || KIMPC_DEPOT.name,
+    address: organization?.address?.trim() || KIMPC_DEPOT.address,
+  };
+}
 
 const BUKIDNON_PROVINCE_CODE = "101300000";
 const KALILANGAN_MUNICIPALITY_CODE = "101307000";
@@ -241,9 +291,10 @@ async function reverseGeocode(latRaw, lngRaw) {
 }
 
 async function requestOrsRoute(apiKey, destCoords) {
+  const depot = await getEffectiveDepot();
   const body = JSON.stringify({
     coordinates: [
-      [KIMPC_DEPOT.lng, KIMPC_DEPOT.lat],
+      [depot.lng, depot.lat],
       [destCoords.lng, destCoords.lat],
     ],
     preference: "fastest",
@@ -301,22 +352,23 @@ async function calculateDeliveryRoute(latRaw, lngRaw) {
     throw new Error("Invalid destination coordinates.");
   }
 
+  const depot = await getEffectiveDepot();
   const orsEnabled = Boolean(await getSystemSetting("orsEnabled", true));
   const { key: apiKey } = await getEffectiveOrsKey();
 
-  const straightKm = haversineKm(KIMPC_DEPOT.lat, KIMPC_DEPOT.lng, dest.lat, dest.lng);
+  const straightKm = haversineKm(depot.lat, depot.lng, dest.lat, dest.lng);
   const estRoadKm = Number((straightKm * 1.25).toFixed(2));
   const estMinutes = Math.max(1, Math.round((estRoadKm / 28) * 60));
 
   if (!orsEnabled || !apiKey) {
     return {
       ok: true,
-      depot: KIMPC_DEPOT,
+      depot,
       destination: dest,
       distanceKm: estRoadKm,
       durationMinutes: estMinutes,
       routeLatLngs: [
-        [KIMPC_DEPOT.lat, KIMPC_DEPOT.lng],
+        [depot.lat, depot.lng],
         [dest.lat, dest.lng],
       ],
       isRoadRoute: false,
@@ -324,10 +376,10 @@ async function calculateDeliveryRoute(latRaw, lngRaw) {
     };
   }
 
-  const cacheKey = `route:${dest.lat.toFixed(4)},${dest.lng.toFixed(4)}`;
+  const cacheKey = `route:${depot.lat.toFixed(4)},${depot.lng.toFixed(4)}->${dest.lat.toFixed(4)},${dest.lng.toFixed(4)}`;
   const cached = getCached(routeCache, cacheKey);
   if (cached) {
-    return { ok: true, depot: KIMPC_DEPOT, destination: dest, ...cached };
+    return { ok: true, depot, destination: dest, ...cached };
   }
 
   try {
@@ -335,19 +387,19 @@ async function calculateDeliveryRoute(latRaw, lngRaw) {
     setCached(routeCache, cacheKey, orsData, ROUTE_TTL_MS);
     return {
       ok: true,
-      depot: KIMPC_DEPOT,
+      depot,
       destination: dest,
       ...orsData,
     };
   } catch (err) {
     return {
       ok: true,
-      depot: KIMPC_DEPOT,
+      depot,
       destination: dest,
       distanceKm: estRoadKm,
       durationMinutes: estMinutes,
       routeLatLngs: [
-        [KIMPC_DEPOT.lat, KIMPC_DEPOT.lng],
+        [depot.lat, depot.lng],
         [dest.lat, dest.lng],
       ],
       isRoadRoute: false,
@@ -359,6 +411,7 @@ async function calculateDeliveryRoute(latRaw, lngRaw) {
 
 module.exports = {
   KIMPC_DEPOT,
+  getEffectiveDepot,
   BUKIDNON_PROVINCE_CODE,
   KALILANGAN_MUNICIPALITY_CODE,
   parseCoordPair,

@@ -24,6 +24,8 @@ function clearStoredAuthSession() {
     localStorage.removeItem(key);
   }
   localStorage.removeItem("token");
+  // H9: member-scoped data must not carry over to the next user on a shared device.
+  localStorage.removeItem("member-default-location");
 }
 
 export function AuthProvider({ children }) {
@@ -42,9 +44,36 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   const logout = useCallback(() => {
+    // M1: revoke the session on the server (best-effort; never blocks logout).
+    const token = getAuthToken();
+    if (token) {
+      fetch("/api/auth/logout", { method: "POST", headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+    }
     clearStoredAuthSession();
     logoutOneSignal();
     setUser(null);
+  }, []);
+
+  // H8: keep every tab in sync — a login or logout in another tab applies here too.
+  useEffect(() => {
+    const handleStorage = (event) => {
+      if (event.key && !AUTH_STORAGE_KEYS.includes(event.key) && event.key !== "token") return;
+      clearApiCache();
+      const tokenRemoved = event.newValue === null && /jwt-token|^token$/.test(event.key || "");
+      if (tokenRemoved || !isAuthenticated()) {
+        clearStoredAuthSession();
+        setUser(null);
+        return;
+      }
+      const email = getSignedInEmail();
+      setUser((prev) =>
+        prev?.email === email
+          ? { ...prev, token: getAuthToken() }
+          : { email, role: getSignedInRole(), fullName: getSignedInName(), token: getAuthToken() }
+      );
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
   }, []);
 
   useEffect(() => {
@@ -115,7 +144,7 @@ export function AuthProvider({ children }) {
       email: data.email || "",
       role,
       fullName: data.fullName || "",
-      avatar: data.avatar || localStorage.getItem(`kimpc-avatar-${data.email}`) || "",
+      avatar: role === "admin" ? data.avatar : data.avatar || localStorage.getItem(`kimpc-avatar-${data.email}`) || "",
       token: data.token || "",
     };
     setUser(newUser);
@@ -134,7 +163,7 @@ export function AuthProvider({ children }) {
     }
     setUser((current) => {
       const targetEmail = current?.email || getSignedInEmail() || "current";
-      if (avatar !== undefined) {
+      if (avatar !== undefined && current?.role !== "admin") {
         if (avatar) {
           localStorage.setItem(`kimpc-avatar-${targetEmail}`, avatar);
         } else {
@@ -155,10 +184,10 @@ export function AuthProvider({ children }) {
     return res;
   };
 
-  const register = async ({ fullName, cooperativeId, email, password }) => {
+  const register = async (payload) => {
     const res = await api("/register", {
       method: "POST",
-      body: { fullName, cooperativeId, email, password },
+      body: payload,
     });
     return res;
   };

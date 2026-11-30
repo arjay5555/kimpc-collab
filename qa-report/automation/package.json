@@ -1,0 +1,11 @@
+{
+  "name": "kimpc-qa-automation",
+  "private": true,
+  "description": "Isolated QA API tests for the KIMPC booking flow. Runs against a throwaway local mongod, never the .env database.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

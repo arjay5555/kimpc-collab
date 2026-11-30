@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
-import { api, getCachedApiData } from "../../services/api";
+import { api, getCachedApiData, onReloadLatest } from "../../services/api";
 import { getApplicationsUrl, unwrapListResponse } from "../../services/memberPortal";
 import MemberTopbar from "../../components/MemberTopbar";
+import { validateBookingDates } from "../../utils/bookingDateRules";
 
 const filters = [
   { key: "all", label: "All" },
@@ -527,6 +528,19 @@ export default function Applications() {
     return () => window.clearInterval(interval);
   }, [fetchApplications]);
 
+  // "Reload latest" after a 409: show the server copy of this booking; the edit form keeps the member's input.
+  useEffect(
+    () =>
+      onReloadLatest(({ current }) => {
+        const id = String(current?.id || current?._id || "");
+        if (!id) return;
+        const same = (item) => item && String(item._id || item.id) === id;
+        setSelected((prev) => (same(prev) ? current : prev));
+        setApplications((prev) => prev.map((item) => (same(item) ? current : item)));
+      }),
+    []
+  );
+
   const visibleApplications = useMemo(() => {
     return applications.filter((application) => {
       const status = (application.status || "Pending").toLowerCase();
@@ -592,6 +606,11 @@ export default function Applications() {
     if (editForm.endDate < editForm.startDate) {
       return "End date must be on or after start date.";
     }
+    // BUG-017: same booking date rules as new bookings (no past start, max duration, max lead time).
+    const ruleError = validateBookingDates(editForm.startDate, editForm.endDate, {
+      allowPastStart: editForm.startDate === String(selected.startDate || "").slice(0, 10),
+    });
+    if (ruleError) return ruleError;
 
     const otherBookings = applications
       .filter((other) => {
@@ -643,6 +662,7 @@ export default function Applications() {
         hectares: Number(editForm.hectares) || 1,
         bookingType: "hectare",
         rescheduleReason: editForm.rescheduleReason.trim() || "Member rescheduled rental dates",
+        version: selected.version,
       },
     });
 
@@ -685,7 +705,7 @@ export default function Applications() {
       setActionSuccess("");
       const response = await api(`/applications/${encodeURIComponent(id)}`, {
         method: "DELETE",
-        body: { reason: finalReason },
+        body: { reason: finalReason, version: selected.version },
       });
       setCancellingId("");
       if (!response.ok) {
@@ -701,7 +721,7 @@ export default function Applications() {
       setActionSuccess("");
       const response = await api(`/applications/${encodeURIComponent(id)}/request-cancellation`, {
         method: "POST",
-        body: { reason: finalReason },
+        body: { reason: finalReason, version: selected.version },
       });
       setIsSubmittingCancellation(false);
       if (!response.ok) {
@@ -992,7 +1012,7 @@ export default function Applications() {
                     selected.imageUrl ||
                     machineryUnitsMap.get(selected.machineryUnitId) ||
                     machineryUnitsMap.get(selected.equipment) ||
-                    "/images/kimpc logo.png"
+                    "/api/public/system-logo"
                   }
                   alt={modelName}
                   style={{
@@ -1005,7 +1025,7 @@ export default function Applications() {
                     flexShrink: 0,
                   }}
                   onError={(e) => {
-                    e.currentTarget.src = "/images/kimpc logo.png";
+                    e.currentTarget.src = "/api/public/system-logo";
                     e.currentTarget.style.objectFit = "contain";
                   }}
                 />
@@ -1777,7 +1797,7 @@ export default function Applications() {
                       app.imageUrl ||
                       machineryUnitsMap.get(app.machineryUnitId) ||
                       machineryUnitsMap.get(app.equipment) ||
-                      "/images/kimpc logo.png"
+                      "/api/public/system-logo"
                     }
                     alt={modelName}
                     style={{
@@ -1790,7 +1810,7 @@ export default function Applications() {
                       flexShrink: 0,
                     }}
                     onError={(e) => {
-                      e.currentTarget.src = "/images/kimpc logo.png";
+                      e.currentTarget.src = "/api/public/system-logo";
                       e.currentTarget.style.objectFit = "contain";
                     }}
                   />
@@ -2132,7 +2152,7 @@ export default function Applications() {
                     display: "block",
                   }}
                   onError={(e) => {
-                    e.currentTarget.src = "/images/kimpc logo.png";
+                    e.currentTarget.src = "/api/public/system-logo";
                     e.currentTarget.style.objectFit = "contain";
                     e.currentTarget.style.padding = "24px";
                     e.currentTarget.style.height = "160px";
@@ -2702,7 +2722,7 @@ function ReceiptModal({ app, onClose, user, operatorInfo }) {
         {/* Receipt Header */}
         <div style={{ textAlign: "center", borderBottom: "1px dashed #cbd5e1", paddingBottom: "14px", marginBottom: "16px" }}>
           <img
-            src="/images/kimpc logo.png"
+            src="/api/public/system-logo"
             alt="KIMPC Logo"
             style={{ width: "48px", height: "48px", margin: "0 auto 8px", display: "block" }}
             onError={(e) => { e.currentTarget.style.display = "none"; }}

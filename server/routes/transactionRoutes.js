@@ -4,11 +4,16 @@ const router = express.Router();
 
 const Application = require("../models/Application");
 const Transaction = require("../models/Transaction");
-const MachineryMaintenance = require("../models/MachineryMaintenance");
+const MachineryUnit = require("../models/MachineryUnit");
+const { reserveMachinery } = require("../services/reservationGuard");
 
 const authManager = require("../middleware/authManager");
+const paymentConfig = require("../services/paymentSettings");
+const { computePaymentSummary } = require("../utils/paymentSummary");
 const { logAudit } = require("../services/auditLogger");
-const { clean, cleanEmail, fail, isSameMachineryMatch } = require("./routeHelpers");
+const { clean, fail } = require("./routeHelpers");
+const { conflictOrNotFound, rethrowConcurrency } = require("../utils/concurrency");
+const { inclusiveDays, manilaTodayKey, validateBookingDates } = require("../utils/bookingDateRules");
 
 /**
  * POST /api/pos-booking and /api/manager/pos-booking
@@ -19,89 +24,91 @@ const handlePosBooking = async (req, res) => {
     const farmerName = clean(req.body.farmerName);
     const farmerPhone = clean(req.body.farmerPhone);
     const coopId = clean(req.body.coopId) || "WALK-IN";
-    const equipment = clean(req.body.equipment);
-    const machineryUnitId = clean(req.body.machineryUnitId) || "";
     const startDate = clean(req.body.startDate);
     const endDate = clean(req.body.endDate);
     const rentalType = clean(req.body.rentalType) || "day";
-    const rate = Number(req.body.rate) || Number(req.body.dailyRate) || 120;
-    let computedDays = Number(req.body.rentalDays);
-    if (!Number.isFinite(computedDays) || computedDays <= 0) {
-      const startMs = new Date(`${startDate}T00:00:00`).getTime();
-      const endMs = new Date(`${endDate}T00:00:00`).getTime();
-      const diff = Number.isFinite(startMs) && Number.isFinite(endMs)
-        ? Math.round((endMs - startMs) / 86400000) + 1
-        : 1;
-      computedDays = diff > 0 ? diff : 1;
-    }
-    const rentalDays = Math.max(computedDays, 1);
-    const rentalHours = Math.max(Number(req.body.rentalHours) || 1, 1);
     const paymentMethod = clean(req.body.paymentMethod) || "Cash";
-    const managerEmail = cleanEmail(req.body.managerEmail || req.user?.email || "manager@coop.local");
-    const isPaidNow = req.body.isPaid === true && Boolean(req.user);
-
-    if (!farmerName || !equipment || !startDate || !endDate) {
-      return fail(res, 400, "Farmer name, machinery, and valid dates are required.");
+    const managerEmail = req.user.email;
+    const isPaidNow = req.body.isPaid === true;
+    const validDate = (date) => /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+      Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
+    if (!farmerName || !validDate(startDate) || !validDate(endDate) || !["day", "hour"].includes(rentalType)) {
+      return fail(res, 400, "Enter a renter, valid dates, and a rental type.");
     }
+    if (isPaidNow && req.auth.coverPermissions && req.auth.coverPermissions.payments !== "edit") {
+      return fail(res, 403, "Payment recording permission is required.");
+    }
+    const requestedUnit = clean(req.body.machineryUnitId);
+    const units = await MachineryUnit.find({
+      ...(requestedUnit ? { unitId: requestedUnit } : { name: clean(req.body.equipment) }),
+      isArchived: { $ne: true },
+    }).limit(2);
+    if (units.length !== 1) return fail(res, 400, "Select a specific machinery unit.");
+    const unit = units[0];
+    if (["Out of Service", "Under Maintenance", "Maintenance", "Repair", "Retired", "Dispose"]
+      .some((status) => [unit.status, unit.operatingCondition].includes(status))) {
+      return fail(res, 409, "This machinery unit cannot be rented.");
+    }
+    const { name: equipment, unitId: machineryUnitId } = unit;
+    const rate = Number(rentalType === "hour" ? unit.ratePerHour : unit.ratePerDay);
+    if (!Number.isFinite(rate) || rate <= 0) return fail(res, 400, "The machinery unit has no configured rate for this rental type.");
+    const rentalDays = inclusiveDays(startDate, endDate);
+    const rentalHours = rentalType === "hour" ? Number(req.body.rentalHours) : 0;
+    if (rentalType === "hour" && (!Number.isInteger(rentalHours) || rentalHours < 1 || rentalHours > 24 || startDate !== endDate)) {
+      return fail(res, 400, "Hourly rentals must be 1–24 hours on the same date.");
+    }
+    if (!Transaction.schema.path("paymentMethod").enumValues.includes(paymentMethod)) return fail(res, 400, "Invalid payment method.");
+    const settings = await paymentConfig.getPaymentSettings();
+    if (paymentMethod.toLowerCase() === "cash" && !settings.cashEnabled) return fail(res, 400, "Cash payments are disabled.");
+    if (isPaidNow && !settings.managerRecording && req.user.role !== "admin") return fail(res, 403, "Manual manager payments are disabled.");
 
     // Date validation: cannot rent if date is in the past ("done")
-    const today = new Date().toISOString().slice(0, 10);
-    if (startDate < today) {
-      return fail(res, 400, "Cannot book for a past date. The date has already passed.");
+    const dateError = validateBookingDates(startDate, endDate);
+    if (dateError) return fail(res, 400, dateError);
+
+    // BUG-003: a payment reference number may only be recorded once across all bookings
+    const posReference = clean(req.body.referenceNumber);
+    if (isPaidNow && posReference) {
+      const escapedRef = posReference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const duplicateRef = await Application.findOne(
+        {
+          paymentHistory: {
+            $elemMatch: { referenceNumber: new RegExp("^\\s*" + escapedRef + "\\s*$", "i"), isVoided: { $ne: true } },
+          },
+        },
+        { displayId: 1 }
+      ).lean();
+      if (duplicateRef) {
+        const ownerLabel = duplicateRef.displayId || `APP-${String(duplicateRef._id).slice(-6).toUpperCase()}`;
+        return fail(
+          res,
+          409,
+          `Reference number "${posReference}" has already been recorded for booking ${ownerLabel}. Duplicate payments are not allowed.`
+        );
+      }
     }
-    if (endDate < startDate) {
-      return fail(res, 400, "Rental end date cannot be earlier than start date.");
-    }
-
-    // Overlap verification with Out of Service records
-    const allMaintenances = await MachineryMaintenance.find({
-      status: { $in: ["Out of Service", "In Repair", "Scheduled Maintenance"] },
-      startDate: { $lte: endDate },
-      endDate: { $gte: startDate },
-    });
-    const maintenanceConflict = allMaintenances.find((m) =>
-      isSameMachineryMatch(m.equipmentUnitId, m.equipmentName, machineryUnitId, equipment)
-    );
-
-    if (maintenanceConflict) {
-      return fail(
-        res,
-        409,
-        `Equipment "${equipment}" is Out of Service (${maintenanceConflict.startDate} to ${maintenanceConflict.endDate}). Cannot book for these dates.`
-      );
-    }
-
-    // Overlap verification with existing bookings for this unit (Quantity: 1 per unit)
-    const overlappingBookings = await Application.find({
-      status: { $in: ["Approved", "Checked-Out"] },
-      startDate: { $lte: endDate },
-      endDate: { $gte: startDate },
-    });
-
-    const bookingConflict = overlappingBookings.find((b) =>
-      isSameMachineryMatch(b.machineryUnitId, b.equipment, machineryUnitId, equipment)
-    );
-
-    if (bookingConflict) {
-      return fail(
-        res,
-        409,
-        `Equipment "${equipment}" (Quantity: 1) is already booked by ${bookingConflict.memberName} from ${bookingConflict.startDate} to ${bookingConflict.endDate}. Please select other dates.`
-      );
+    if (isPaidNow && paymentMethod.toLowerCase() !== "cash" && !posReference) {
+      return fail(res, 400, `A ${paymentMethod} reference number is required to record this payment.`);
     }
 
     const rentalFee = rentalType === "hour" ? (rate * rentalHours) : (rate * rentalDays);
-    const totalPaid = isPaidNow ? rentalFee : 0;
-    const txId = isPaidNow ? `TX-${Date.now().toString().slice(-6)}` : "";
+    const paymentTerms = paymentConfig.bookingPaymentTerms(settings, startDate);
+    const invoice = { totalAmount: rentalFee, paymentTerms };
+    const totalPaid = isPaidNow ? computePaymentSummary(invoice).rentalCharge : 0;
+    const bookingId = new mongoose.Types.ObjectId();
+    const receiptNo = isPaidNow && settings.autoReceipt ? paymentConfig.receiptNumber(settings, bookingId, 1) : "";
+    const txId = isPaidNow ? `TX-${bookingId}` : "";
     const posReceiver = clean(req.user?.fullName || req.user?.email || managerEmail) || "Manager";
     const initialHistory = isPaidNow
       ? [
           {
-            receiptNo: txId,
+            receiptNo,
+            receiptDetails: receiptNo ? paymentConfig.receiptDetails(settings, invoice) : undefined,
             amount: totalPaid,
             paymentMethod,
             paymentType: "Walk-In POS Full Payment",
             referenceNumber: clean(req.body.referenceNumber),
+            notes: clean(req.body.notes),
             dateTime: new Date().toISOString(),
             receivedBy: posReceiver,
             recordedAt: new Date(),
@@ -114,47 +121,55 @@ const handlePosBooking = async (req, res) => {
       : `${rentalDays} day${rentalDays === 1 ? "" : "s"} @ ₱${rate}/day`;
 
     // Create walk-in application (unpaid/Pending unless explicitly marked paid by manager)
-    const app = await Application.create({
-      memberEmail: `walkin.${Date.now()}@coop.local`,
-      memberName: `${farmerName} (${coopId})`,
-      equipment,
-      machineryUnitId,
-      startDate,
-      endDate,
-      totalAmount: rentalFee,
-      ratePerHectare: rentalType === "day" ? rate : 0,
-      paymentStatus: isPaidNow ? "Paid" : "Pending",
-      paymentAmount: totalPaid,
-      paymentMethod,
-      receiptNo: txId,
-      receivedBy: isPaidNow ? posReceiver : "",
-      paymentDateTime: isPaidNow ? new Date().toISOString() : "",
-      paymentHistory: initialHistory,
-      status: "Approved",
-      isWalkIn: true,
-      farmerPhone,
-      financials: {
-        dailyRate: rate,
-        deposit: 0,
-        totalPaid,
+    // Walk-in booking and its cash ledger entry must be recorded together.
+    let app;
+    const reservation = await reserveMachinery({ machineryUnitId, equipment, startDate, endDate }, async () => {
+      [app] = await Application.create([{
+        _id: bookingId,
+        memberEmail: `walkin.${Date.now()}@coop.local`,
+        memberName: `${farmerName} (${coopId})`,
+        equipment,
+        machineryUnitId,
+        startDate,
+        endDate,
+        totalAmount: rentalFee,
+        paymentTerms,
+        ratePerHectare: rentalType === "day" ? rate : 0,
+        paymentStatus: isPaidNow ? "Paid" : "Pending",
+        paymentAmount: totalPaid,
         paymentMethod,
-        isSettled: isPaidNow,
-      },
+        receiptNo,
+        receivedBy: isPaidNow ? posReceiver : "",
+        paymentDateTime: isPaidNow ? new Date().toISOString() : "",
+        paymentHistory: initialHistory,
+        status: "Approved",
+        isWalkIn: true,
+        farmerPhone,
+        financials: {
+          dailyRate: rate,
+          deposit: 0,
+          totalPaid,
+          paymentMethod,
+          isSettled: isPaidNow,
+        },
+      }]);
+
+      // Only log cash ledger revenue immediately when payment is collected upfront
+      if (isPaidNow) {
+        await Transaction.create([{
+          txId,
+          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          farmer: farmerName,
+          equipment,
+          type: "Rental Fee",
+          amount: totalPaid,
+          paymentMethod,
+          notes: clean(req.body.notes) || `Walk-in rental (${durationLabel})`,
+        }]);
+      }
     });
 
-    // Only log cash ledger revenue immediately when payment is collected upfront
-    if (isPaidNow) {
-      await Transaction.create({
-        txId,
-        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        farmer: farmerName,
-        equipment,
-        type: "Rental Fee",
-        amount: totalPaid,
-        paymentMethod,
-        notes: `Walk-in Rental (${durationLabel}) - Zero Security Deposit`,
-      });
-    }
+    if (reservation.blocked) return fail(res, 409, "This machinery unit is unavailable for the selected dates.");
 
     await logAudit({
       action: "POS_WALKIN_BOOKING_CREATED",
@@ -180,7 +195,7 @@ const handlePosBooking = async (req, res) => {
       txId,
       totalCollected: totalPaid,
       message: isPaidNow
-        ? `Walk-in rental booking registered. Receipt #${txId} generated.`
+        ? receiptNo ? `Walk-in rental payment recorded. Receipt #${receiptNo} generated.` : "Walk-in rental payment recorded."
         : `Walk-in rental booking registered. Payment status is Pending.`,
     });
   } catch (error) {
@@ -189,7 +204,9 @@ const handlePosBooking = async (req, res) => {
   }
 };
 
+// POST /api/pos-booking - Create a point-of-sale walk-in rental booking.
 router.post("/pos-booking", authManager, handlePosBooking);
+// POST /api/manager/pos-booking - Manager-prefixed alias for walk-in rental booking.
 router.post("/manager/pos-booking", authManager, handlePosBooking);
 
 /**
@@ -199,56 +216,70 @@ router.post("/manager/pos-booking", authManager, handlePosBooking);
 router.post("/manager/pos-settlement", authManager, async (req, res) => {
   try {
     const rentalId = clean(req.body.rentalId);
-    const initialDeposit = Number(req.body.initialDeposit) || 0;
-    const lateDays = Number(req.body.lateDays) || 0;
-    const lateFeePerDay = Number(req.body.lateFeePerDay) || 40;
-    const repairCost = Number(req.body.repairCost) || 0;
-    const fuelCharge = Number(req.body.fuelCharge) || 0;
+    if (!mongoose.isValidObjectId(rentalId)) return fail(res, 400, "Select a valid rental.");
+    const booking = await Application.findById(rentalId);
+    if (!booking) return fail(res, 404, "Rental not found.");
+    if (booking.status !== "Checked-Out" || booking.paymentTerms?.depositSettled) {
+      return fail(res, 409, "Only an unsettled checked-out rental can be settled.");
+    }
+    const configuredDeposit = booking.paymentTerms?.securityDeposit || 0;
+    const initialDeposit = configuredDeposit || Number(booking.financials?.deposit || 0);
+    if (initialDeposit && computePaymentSummary(booking).balanceDue > 0) {
+      return fail(res, 400, "Collect the outstanding rental balance before settling the security deposit.");
+    }
+    const unit = await MachineryUnit.findOne({ unitId: booking.machineryUnitId });
+    const lateDays = Math.max(0, inclusiveDays(booking.endDate, manilaTodayKey()) - 1);
+    // Rule R3 / QA BUG-20: late fee only for self-operated rentals; co-op-operated units carry none.
+    const isSelfOperated =
+      clean(booking.assignedDriver || "Self-Operated") === "Self-Operated" && !unit?.operatorIncluded && !unit?.operatorRequired;
+    const lateFeePerDay = isSelfOperated ? Math.max(0, Number(unit?.lateFeePerDay || 0)) : 0;
+    const repairCost = Number(req.body.repairCost ?? 0);
+    const fuelCharge = Number(req.body.fuelCharge ?? 0);
     const deductionNotes = clean(req.body.deductionNotes);
-    const managerEmail = req.user?.email || "manager";
+    const managerEmail = req.user.email;
+    if (![repairCost, fuelCharge].every((value) => Number.isFinite(value) && value >= 0 && value <= 10000000) ||
+        ((repairCost || fuelCharge) && !deductionNotes)) {
+      return fail(res, 400, "Enter valid deductions and a reason for repair or fuel charges.");
+    }
+    // Rule R3 / QA BUG-22: no fuel charge when fuel is included in the rate.
+    if (fuelCharge > 0 && unit?.fuelIncluded) {
+      return fail(res, 400, `Fuel is included in the rate for "${unit.name || booking.equipment}", so no fuel charge can be added.`);
+    }
 
     const totalLateFee = lateDays * lateFeePerDay;
     const totalDeductions = totalLateFee + repairCost + fuelCharge;
     const netRefundOrDue = initialDeposit - totalDeductions;
     const isRefund = netRefundOrDue >= 0;
-
-    // Record ledger transactions for deductions
-    if (totalLateFee > 0) {
-      await Transaction.create({
-        txId: `TX-${Date.now().toString().slice(-6)}-L`,
-        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        farmer: rentalId,
-        equipment: "Return Overdue",
-        type: "Late Fee",
-        amount: totalLateFee,
-        paymentMethod: "Cash",
-        notes: `${lateDays} days overdue @ ₱${lateFeePerDay}/day`,
-      });
+    const refundAmount = isRefund ? netRefundOrDue : 0;
+    if (refundAmount > 0) {
+      const settings = await paymentConfig.getPaymentSettings();
+      if (!settings.refundsEnabled || (settings.adminRefundApproval && req.user.role !== "admin")) {
+        return fail(res, 403, "This deposit refund requires an authorized administrator and enabled refunds.");
+      }
+      if (configuredDeposit && !clean(req.body.refundReason || deductionNotes)) {
+        return fail(res, 400, "Enter a reason for the security deposit refund.");
+      }
     }
 
-    if (repairCost > 0) {
-      await Transaction.create({
-        txId: `TX-${Date.now().toString().slice(-6)}-R`,
-        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        farmer: rentalId,
-        equipment: "Damage Repair",
-        type: "Damage Charge",
-        amount: repairCost,
-        paymentMethod: "Cash",
-        notes: deductionNotes || "Repair parts deduction",
-      });
-    }
-
-    // Update application record if valid ObjectId (do not override payment settlement status on return)
-    if (mongoose.isValidObjectId(rentalId)) {
-      await Application.findByIdAndUpdate(rentalId, {
-        status: "Returned",
-        "financials.lateFee": totalLateFee,
-        "financials.repairDeduction": repairCost,
-        "financials.fuelCharge": fuelCharge,
-        "financials.refundAmount": isRefund ? netRefundOrDue : 0,
-      });
-    }
+    const version = req.body.version ?? booking.version;
+    const depositSettlement = configuredDeposit ? {
+      "paymentTerms.depositSettled": true,
+      "paymentTerms.depositRefund": {
+        amount: refundAmount, date: new Date(), reason: clean(req.body.refundReason || deductionNotes),
+        recordedBy: managerEmail, approvedBy: req.user.role === "admin" ? managerEmail : "",
+      },
+    } : {};
+    const updated = await Application.findOneAndUpdate(
+      { _id: rentalId, status: "Checked-Out", version },
+      { $set: {
+        status: "Returned", returnedAt: new Date(),
+        "financials.lateFee": totalLateFee, "financials.repairDeduction": repairCost, "financials.fuelCharge": fuelCharge,
+        "financials.refundAmount": configuredDeposit ? 0 : refundAmount,
+        ...depositSettlement,
+      }, $inc: { version: 1 } },
+      { runValidators: true },
+    );
+    if (!updated) throw await conflictOrNotFound(Application, rentalId);
 
     await logAudit({
       action: "DEPOSIT_SETTLEMENT_FINALIZED",
@@ -283,6 +314,7 @@ router.post("/manager/pos-settlement", authManager, async (req, res) => {
         : `Settlement finalized. Collect ₱${Math.abs(netRefundOrDue).toFixed(2)} balance from farmer.`,
     });
   } catch (error) {
+    rethrowConcurrency(error);
     console.error("Error finalizing POS settlement:", error);
     res.status(500).json({ error: "Failed to finalize settlement." });
   }
@@ -310,4 +342,3 @@ router.get("/manager/transactions", async (req, res) => {
 });
 
 module.exports = router;
-

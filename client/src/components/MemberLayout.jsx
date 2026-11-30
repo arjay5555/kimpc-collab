@@ -5,14 +5,22 @@ import "../styles/admin-kimpc.css";
 import "../styles/member-portal.css";
 
 export default function MemberLayout({ children }) {
-  const [theme, setTheme] = useState(() => localStorage.getItem("member-theme") || "light");
+  // Follow the app-wide theme (set in Settings) so member pages match the rest of the system.
+  const currentTheme = () =>
+    document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+  const [theme, setTheme] = useState(currentTheme);
 
   useEffect(() => {
     const syncTheme = (event) => {
-      setTheme(event.detail || localStorage.getItem("member-theme") || "light");
+      const next = event?.detail?.effective || (typeof event?.detail === "string" ? event.detail : "") || currentTheme();
+      setTheme(next === "dark" ? "dark" : "light");
     };
+    window.addEventListener("kimpc-theme-change", syncTheme);
     window.addEventListener("member-theme-change", syncTheme);
-    return () => window.removeEventListener("member-theme-change", syncTheme);
+    return () => {
+      window.removeEventListener("kimpc-theme-change", syncTheme);
+      window.removeEventListener("member-theme-change", syncTheme);
+    };
   }, []);
 
   return (

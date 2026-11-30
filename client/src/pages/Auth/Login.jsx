@@ -1,21 +1,243 @@
-import React, { useState, useEffect, useRef } from "react";
-import { useNavigate, useLocation, Link } from "react-router-dom";
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import AdminPasswordOption from "./AdminPasswordOption";
+import { createPortal } from "react-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api, getDashboardForRole } from "../../services/api";
+import TemporaryPasswordForm from "./TemporaryPasswordForm";
+import PremiumIcon from "../../components/PremiumIcon";
+import { PASSWORD_LEVEL_LABELS, PASSWORD_RULES, STEP_FIELDS, normalizePhone, passwordLevel, validateSignup } from "../../utils/signupValidation";
+import LoginInfoHub, { HUB_TABS } from "../../components/LoginInfoHub";
+import "../../styles/login-premium.css";
+import "../../styles/login-modal.css";
+import "../../styles/login-hub.css";
+
+function weatherKind(text = "") {
+  const t = text.toLowerCase();
+  if (/thunder|storm/.test(t)) return "storm";
+  if (/rain|drizzle|shower|sleet/.test(t)) return "rain";
+  if (/overcast|mist|fog|haze/.test(t)) return "cloud";
+  if (/partly|cloudy/.test(t)) return "partly";
+  return "clear";
+}
+
+function WeatherIcon({ kind, size = 64 }) {
+  const cloud = <path className="wx-cloud" d="M17.5 19H8a5 5 0 1 1 .9-9.9A6 6 0 0 1 20 11.5a3.8 3.8 0 0 1-2.5 7.5z" />;
+  const sun = (cx, cy, r) => (
+    <g className="wx-sun">
+      <circle cx={cx} cy={cy} r={r} fill="#fbbf24" />
+      {Array.from({ length: 8 }).map((_, i) => {
+        const a = (i * Math.PI) / 4;
+        return <line key={i} x1={cx + Math.cos(a) * (r + 2.2)} y1={cy + Math.sin(a) * (r + 2.2)} x2={cx + Math.cos(a) * (r + 4.6)} y2={cy + Math.sin(a) * (r + 4.6)} stroke="#fbbf24" strokeWidth="1.8" strokeLinecap="round" />;
+      })}
+    </g>
+  );
+  return (
+    <svg className={`wx-icon wxk-${kind}`} width={size} height={size} viewBox="0 0 28 28" aria-hidden="true">
+      {kind === "clear" && sun(14, 14, 5.4)}
+      {kind === "partly" && <>{sun(10, 10, 4)}<g transform="translate(2.5 3)">{cloud}</g></>}
+      {kind === "cloud" && <g transform="translate(0 2)">{cloud}</g>}
+      {kind === "rain" && (
+        <>
+          <g transform="translate(0 -2)">{cloud}</g>
+          <g stroke="#7dd3fc" strokeWidth="1.8" strokeLinecap="round">
+            <line className="wx-drop d1" x1="9" y1="21" x2="8" y2="24.5" />
+            <line className="wx-drop d2" x1="14" y1="21" x2="13" y2="24.5" />
+            <line className="wx-drop d3" x1="19" y1="21" x2="18" y2="24.5" />
+          </g>
+        </>
+      )}
+      {kind === "storm" && (
+        <>
+          <g transform="translate(0 -3)">{cloud}</g>
+          <path className="wx-bolt" d="M14.5 16l-3 5h2.6l-1.4 5 4.6-6.3h-2.7l1.5-3.7z" fill="#fde047" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+function WeatherCard() {
+  const [state, setState] = useState({ status: "loading", data: null });
+
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      api("/weather/public")
+        .then(({ ok, data }) => {
+          if (!alive) return;
+          if (ok && data?.ok) setState({ status: "ok", data });
+          else if (data?.disabled) setState({ status: "off", data: null });
+          else setState((s) => (s.status === "ok" ? s : { status: "error", data: null }));
+        })
+        .catch(() => alive && setState((s) => (s.status === "ok" ? s : { status: "error", data: null })));
+    load();
+    const timer = setInterval(load, 10 * 60 * 1000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  if (state.status === "off") return null;
+
+  const { data } = state;
+  const today = data?.forecast?.[0];
+  const kind = weatherKind(data?.current?.condition);
+
+  return (
+    <div className="coop-weather-wrap">
+      <aside className="coop-weather" aria-label="Weather in Kalilangan">
+        <div className="coop-weather-head">
+          <span className="coop-weather-place">
+            <PremiumIcon name="pin" size={16} />
+            {data?.location?.name || "Kalilangan"}, {data?.location?.region || "Bukidnon"}
+          </span>
+          <span className="coop-weather-live"><i aria-hidden="true" />Live</span>
+        </div>
+
+        {state.status === "loading" && (
+          <div className="coop-weather-skeleton" aria-busy="true">
+            <span /><span /><span />
+          </div>
+        )}
+
+        {state.status === "error" && (
+          <p className="coop-weather-error">Weather is temporarily unavailable.</p>
+        )}
+
+        {state.status === "ok" && (
+          <>
+            <div className="coop-weather-main">
+              <WeatherIcon kind={kind} size={78} />
+              <div className="coop-weather-temp">
+                <strong>{Math.round(data.current.temp_c)}<sup>&deg;C</sup></strong>
+                <span>{data.current.condition}</span>
+              </div>
+              <ul className="coop-weather-stats">
+                <li><small>Humidity</small><b>{Math.round(data.current.humidity)}%</b></li>
+                <li><small>Wind</small><b>{Math.round(data.current.wind_kph)} km/h</b></li>
+                <li><small>Rain</small><b>{Math.round(today?.chance_of_rain ?? 0)}%</b></li>
+              </ul>
+            </div>
+
+            <ul className="coop-weather-days">
+              {data.forecast.map((d, i) => (
+                <li key={d.date}>
+                  <span className="wx-day">{i === 0 ? "Today" : d.dayName}</span>
+                  <WeatherIcon kind={weatherKind(d.condition)} size={30} />
+                  <span className="wx-range"><b>{Math.round(d.max_temp_c)}&deg;</b> {Math.round(d.min_temp_c)}&deg;</span>
+                  <span className="wx-rain">{Math.round(d.chance_of_rain)}%</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </aside>
+    </div>
+  );
+}
+
+function EyeIcon({ open }) {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {open ? (
+        <>
+          <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"></path>
+          <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"></path>
+          <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"></path>
+          <line x1="2" y1="2" x2="22" y2="22"></line>
+        </>
+      ) : (
+        <>
+          <path d="M1 12s4-8 11-8 8 8 8 8-4 8-11 8-11-8-11-8z"></path>
+          <circle cx="12" cy="12" r="3"></circle>
+        </>
+      )}
+    </svg>
+  );
+}
+
+function FieldIcon({ name }) {
+  const common = { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.9, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true };
+  const paths = {
+    user: <><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></>,
+    id: <><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="11" r="2" /><path d="M14 10h4M14 14h4M6 16c.6-1.2 1.7-2 3-2s2.4.8 3 2" /></>,
+    mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
+    lock: <><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
+    phone: <><rect x="7" y="2" width="10" height="20" rx="2" /><path d="M11 18h2" /></>,
+    pin: <><path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11Z" /><circle cx="12" cy="10" r="2.5" /></>,
+  };
+  return <span className="coop-field-icon"><svg {...common}>{paths[name]}</svg></span>;
+}
+
+// Field wrapper: icon + input (+ eye button) in the pill, validation message underneath.
+function RegField({ id, icon, label, error, children }) {
+  return (
+    <div className="coop-reg-field">
+      {label && (
+        <div className="coop-field-head">
+          <label className="coop-field-label" htmlFor={id}>{label}</label>
+          {error && <span className="coop-field-error" id={`${id}-error`} role="alert" title={error}>{error}</span>}
+        </div>
+      )}
+      <div className="coop-pill-input-wrap">
+        {icon && <FieldIcon name={icon} />}
+        {children}
+      </div>
+    </div>
+  );
+}
 
 export default function Login() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, login, register, verifyEmail, forgotPassword, changeTempPassword, completeSignIn } = useAuth();
+  const { user, login, register, completeSignIn } = useAuth();
 
-  // Mode: "login" | "signup" | "verify"
+  // Mode: "login" | "signup" | "forgot"
   const [mode, setMode] = useState("login");
+
+  // Right-hand info card (header nav + card tabs share this)
+  const [infoTab, setInfoTab] = useState("fleet");
+  const [support, setSupport] = useState({ phone: "", email: "" });
+  const [portalContent, setPortalContent] = useState({});
+  const { organization = {}, branding = {}, website = {} } = portalContent;
+
+  useEffect(() => {
+    let active = true;
+    api("/public/portal-content", { skipCache: true }).then(({ ok, data }) => {
+      if (active && ok) setPortalContent(data);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const showInfoTab = useCallback((id) => {
+    setInfoTab(id);
+    if (window.matchMedia?.("(max-width: 1024px)").matches) {
+      document.getElementById("coop-info-hub")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, []);
+  const [fleet, setFleet] = useState({ status: "loading", data: null });
+
+  useEffect(() => {
+    let alive = true;
+    api("/public/fleet-summary")
+      .then(({ ok, data }) => {
+        if (!alive) return;
+        setFleet(ok && data?.ok ? { status: "ok", data } : { status: "error", data: null });
+      })
+      .catch(() => alive && setFleet({ status: "error", data: null }));
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Form states
   const [loginIdentifier, setLoginIdentifier] = useState(
     () => localStorage.getItem("kimpc-remembered-identifier") || ""
   );
   const [loginPassword, setLoginPassword] = useState("");
+  const [passwordSetup, setPasswordSetup] = useState(null);
   const [rememberMe, setRememberMe] = useState(
     () => Boolean(localStorage.getItem("kimpc-remembered-identifier"))
   );
@@ -24,25 +246,28 @@ export default function Login() {
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   // Sign up form states
-  const [regFullName, setRegFullName] = useState("");
-  const [regCoopId, setRegCoopId] = useState("");
+  const [regFirstName, setRegFirstName] = useState("");
+  const [regLastName, setRegLastName] = useState("");
+  const [regPhone, setRegPhone] = useState("");
+  const [regAddress, setRegAddress] = useState("");
+  const [regUsername, setRegUsername] = useState("");
   const [regEmail, setRegEmail] = useState("");
   const [regPassword, setRegPassword] = useState("");
   const [regConfirmPassword, setRegConfirmPassword] = useState("");
-  const [regTerms, setRegTerms] = useState(true);
+  const [regTerms, setRegTerms] = useState(false);
+  const [showTermsModal, setShowTermsModal] = useState(false);
+  const [signupStep, setSignupStep] = useState(1);
+  const [regTouched, setRegTouched] = useState({});
+  const [regAttempted, setRegAttempted] = useState(false);
+  const [regServerErrors, setRegServerErrors] = useState({});
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [showRegConfirmPassword, setShowRegConfirmPassword] = useState(false);
   const [signupFeedback, setSignupFeedback] = useState({ message: "", isError: false });
   const [isRegistering, setIsRegistering] = useState(false);
 
-  // Verification state
-  const [verifyTargetEmail, setVerifyTargetEmail] = useState("");
-  const [verifyFeedback, setVerifyFeedback] = useState({ message: "", isError: false });
-  const [isVerifying, setIsVerifying] = useState(false);
-
   // Forgot password modal
-  const [showForgotModal, setShowForgotModal] = useState(false);
   const [forgotIdentifier, setForgotIdentifier] = useState("");
+  const [requestAdminPassword, setRequestAdminPassword] = useState(false);
   const [forgotFeedback, setForgotFeedback] = useState({ message: "", isError: false });
   const [isSubmittingForgot, setIsSubmittingForgot] = useState(false);
 
@@ -50,11 +275,19 @@ export default function Login() {
   const DEFAULT_GOOGLE_CLIENT_ID = "1042055157169-ijq2fs7mffqjscvro4eli4928iq0nii4.apps.googleusercontent.com";
   const [googleEnabled, setGoogleEnabled] = useState(true);
   const [googleClientId, setGoogleClientId] = useState(DEFAULT_GOOGLE_CLIENT_ID);
-  const [facebookEnabled, setFacebookEnabled] = useState(true);
-  const [facebookAppId, setFacebookAppId] = useState("4031349940338782");
   const [recaptchaEnabled, setRecaptchaEnabled] = useState(true);
   const [recaptchaSiteKey, setRecaptchaSiteKey] = useState("");
+  const [configLoaded, setConfigLoaded] = useState(false);
+  // reCAPTCHA v2 widget state. The token comes from the widget's own callback so it always
+  // belongs to the widget currently on screen (never a stale widget from a previous mount).
+  const [recaptchaToken, setRecaptchaToken] = useState("");
+  const [recaptchaStatus, setRecaptchaStatus] = useState("loading"); // loading | ready | error
   const recaptchaWidgetRef = useRef(null);
+  const rememberRef = useRef(rememberMe);
+  useEffect(() => {
+    rememberRef.current = rememberMe;
+  }, [rememberMe]);
+  const recaptchaContainerRef = useRef(null);
 
   // Set body class for background image styling
   useEffect(() => {
@@ -80,67 +313,163 @@ export default function Login() {
     }
     setLoginIdentifier(localStorage.getItem("kimpc-remembered-identifier") || "");
     setLoginPassword("");
+    setRequestAdminPassword(false);
   }, [location.hash]);
 
   useEffect(() => {
-    api("/config").then(({ ok, data }) => {
+    let cancelled = false;
+    // Always fetch fresh public config (never a cached copy, e.g. one inherited by a new window).
+    api("/config", { skipCache: true }).then(({ ok, data }) => {
+      if (cancelled) return;
       if (ok && data) {
         setGoogleEnabled(data.googleLoginEnabled !== false);
-        setFacebookEnabled(data.facebookLoginEnabled !== false);
         setRecaptchaEnabled(data.recaptchaEnabled !== false);
-        if (data.recaptchaSiteKey) setRecaptchaSiteKey(data.recaptchaSiteKey);
+        setRecaptchaSiteKey(String(data.recaptchaSiteKey || "").trim());
         if (data.googleClientId) setGoogleClientId(data.googleClientId.trim());
-        if (data.facebookAppId) setFacebookAppId(data.facebookAppId.trim());
+        setSupport({ phone: data.supportPhone || "", email: data.supportEmail || "" });
       }
+      setConfigLoaded(true);
     });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // Dynamically render reCAPTCHA v2 widget
-  useEffect(() => {
-    if (mode !== "login" || !recaptchaEnabled || !recaptchaSiteKey) return;
-
-    let timer;
-    const tryRender = () => {
-      const container = document.getElementById("login-recaptcha");
-      if (container && window.grecaptcha && typeof window.grecaptcha.render === "function") {
-        if (!container.hasChildNodes()) {
-          try {
-            recaptchaWidgetRef.current = window.grecaptcha.render("login-recaptcha", {
-              sitekey: recaptchaSiteKey,
-            });
-          } catch {
-            // Already rendered or in progress
-          }
-        }
+  const resetRecaptcha = () => {
+    setRecaptchaToken("");
+    const widgetId = recaptchaWidgetRef.current;
+    if (widgetId !== null && window.grecaptcha && typeof window.grecaptcha.reset === "function") {
+      try {
+        window.grecaptcha.reset(widgetId);
+      } catch {
+        // Widget no longer exists; it will be re-rendered on next mount
       }
-    };
-
-    timer = setInterval(tryRender, 200);
-    return () => clearInterval(timer);
-  }, [mode, recaptchaEnabled, recaptchaSiteKey]);
-
-  useEffect(() => {
-    if (mode === "signup" && !regCoopId) {
-      api("/cooperative-id/next").then((res) => {
-        if (res.ok && res.data?.cooperativeId) {
-          setRegCoopId(res.data.cooperativeId);
-        }
-      }).catch(() => {});
     }
-  }, [mode, regCoopId]);
+  };
 
+  // Load (if needed) and explicitly render the reCAPTCHA v2 widget into the container
+  // that is mounted right now. Re-runs whenever the login view (re)mounts, so a fresh
+  // widget is created after logout, in a second browser window, or after tab switches.
+  // The widget is shown on the login form and on the last sign-up step (bug #2).
+  const recaptchaVisible = mode === "login" || (mode === "signup" && signupStep === 2);
   useEffect(() => {
-    window.fbAsyncInit = function () {
-      if (typeof window.FB !== "undefined") {
-        window.FB.init({
-          appId: facebookAppId,
-          cookie: true,
-          xfbml: true,
-          version: "v20.0",
+    if (!recaptchaVisible || !recaptchaEnabled) return undefined;
+    if (!configLoaded) {
+      setRecaptchaStatus("loading");
+      return undefined;
+    }
+    if (!recaptchaSiteKey) {
+      setRecaptchaStatus("error");
+      return undefined;
+    }
+
+    let cancelled = false;
+    let pollTimer = null;
+    const startedAt = Date.now();
+    const LOAD_TIMEOUT_MS = 15000;
+    setRecaptchaStatus("loading");
+    setRecaptchaToken("");
+    recaptchaWidgetRef.current = null;
+
+    // Make sure the reCAPTCHA script is present (it may have been blocked/failed in index.html).
+    const hasScript = Array.from(document.scripts).some((s) => (s.src || "").includes("recaptcha/api.js"));
+    if (!window.grecaptcha && !hasScript) {
+      const script = document.createElement("script");
+      script.src = "https://www.google.com/recaptcha/api.js?render=explicit";
+      script.async = true;
+      script.defer = true;
+      document.head.appendChild(script);
+    }
+
+    const renderWidget = () => {
+      if (cancelled) return;
+      const container = recaptchaContainerRef.current;
+      if (!container || !window.grecaptcha || typeof window.grecaptcha.render !== "function") {
+        scheduleRetry();
+        return;
+      }
+      if (recaptchaWidgetRef.current !== null) return;
+      try {
+        // Render into a fresh child element so a previous (failed/partial) render can never
+        // block this one with "already rendered in this element".
+        container.innerHTML = "";
+        const target = document.createElement("div");
+        container.appendChild(target);
+        recaptchaWidgetRef.current = window.grecaptcha.render(target, {
+          sitekey: recaptchaSiteKey,
+          callback: (token) => {
+            if (!cancelled) setRecaptchaToken(token || "");
+          },
+          "expired-callback": () => {
+            if (!cancelled) setRecaptchaToken("");
+          },
+          "error-callback": () => {
+            if (!cancelled) setRecaptchaToken("");
+          },
         });
+        setRecaptchaStatus("ready");
+      } catch (err) {
+        console.warn("reCAPTCHA render failed, retrying", err);
+        recaptchaWidgetRef.current = null;
+        scheduleRetry();
       }
     };
-  }, [facebookAppId]);
+
+    function scheduleRetry() {
+      if (cancelled) return;
+      if (Date.now() - startedAt > LOAD_TIMEOUT_MS) {
+        setRecaptchaStatus("error");
+        return;
+      }
+      pollTimer = setTimeout(() => {
+        if (window.grecaptcha && typeof window.grecaptcha.ready === "function") {
+          window.grecaptcha.ready(renderWidget);
+        } else {
+          renderWidget();
+        }
+      }, 200);
+    }
+
+    if (window.grecaptcha && typeof window.grecaptcha.ready === "function") {
+      window.grecaptcha.ready(renderWidget);
+    } else {
+      scheduleRetry();
+    }
+
+    return () => {
+      cancelled = true;
+      if (pollTimer) clearTimeout(pollTimer);
+      recaptchaWidgetRef.current = null;
+      setRecaptchaToken("");
+    };
+  }, [recaptchaVisible, recaptchaEnabled, recaptchaSiteKey, configLoaded]);
+
+  const resetRegisterForm = () => {
+    setRegFirstName("");
+    setRegLastName("");
+    setRegPhone("");
+    setRegAddress("");
+    setRegUsername("");
+    setRegEmail("");
+    setRegPassword("");
+    setRegConfirmPassword("");
+    setRegTerms(false);
+    setRegTouched({});
+    setRegAttempted(false);
+    setRegServerErrors({});
+    setShowRegPassword(false);
+    setShowRegConfirmPassword(false);
+    setSignupFeedback({ message: "", isError: false });
+  };
+
+  useEffect(() => {
+    if (!showTermsModal) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") setShowTermsModal(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [showTermsModal]);
 
   useEffect(() => {
     if (!googleEnabled || !googleClientId) return;
@@ -186,7 +515,7 @@ export default function Login() {
       return;
     }
 
-    const signedInUser = completeSignIn(data, { rememberMe });
+    const signedInUser = completeSignIn(data, { rememberMe: rememberRef.current });
     navigate(getDashboardForRole(signedInUser.role));
   };
 
@@ -219,12 +548,8 @@ export default function Login() {
     // Ensure Google Identity Services script is loaded
     if (!window.google?.accounts?.oauth2) {
       setLoginFeedback({ message: "Connecting to Google...", isError: false });
-      let loaded = false;
       for (let i = 0; i < 20; i++) {
-        if (window.google?.accounts?.oauth2) {
-          loaded = true;
-          break;
-        }
+        if (window.google?.accounts?.oauth2) break;
         await new Promise((r) => setTimeout(r, 150));
       }
     }
@@ -251,10 +576,11 @@ export default function Login() {
                 return;
               }
 
+              // C2: send the access token; the server verifies it with Google.
               const { ok, data } = await api("/auth/google", {
                 method: "POST",
                 body: {
-                  email: profile.email,
+                  accessToken: tokenResponse.access_token,
                   fullName: profile.name || profile.given_name || "Google Member",
                 },
               });
@@ -300,50 +626,6 @@ export default function Login() {
     }
   };
 
-  const handleQuickFacebook = () => {
-    if (!facebookEnabled) {
-      alert("Log in with Facebook is currently disabled by administrator.");
-      return;
-    }
-
-    setLoginFeedback({ message: "Opening Facebook login...", isError: false });
-
-    if (typeof window.FB === "undefined") {
-      setLoginFeedback({ message: "Facebook SDK loading. Please ensure ad-blocker is disabled or retry in a moment.", isError: true });
-      return;
-    }
-
-    window.FB.login(
-      (response) => {
-        if (response.authResponse) {
-          const { accessToken, userID } = response.authResponse;
-          setLoginFeedback({ message: "Verifying Facebook credentials with KIMPC...", isError: false });
-
-          api("/auth/facebook", {
-            method: "POST",
-            body: { accessToken, userID },
-          }).then(({ ok, data }) => {
-            if (!ok) {
-              const errMsg = data.error || "Facebook sign-in failed.";
-              const isWaiting = errMsg.toLowerCase().includes("waiting for verification");
-              setLoginFeedback({
-                message: isWaiting ? "waiting for verification" : errMsg,
-                isWaitingVerification: isWaiting,
-                isError: true,
-              });
-              return;
-            }
-            const signedInUser = completeSignIn(data, { rememberMe });
-            navigate(getDashboardForRole(signedInUser.role));
-          });
-        } else {
-          setLoginFeedback({ message: "Facebook login was cancelled or not authorized.", isError: true });
-        }
-      },
-      { scope: "public_profile,email" }
-    );
-  };
-
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
     if (!loginIdentifier.trim() || !loginPassword) {
@@ -351,20 +633,28 @@ export default function Login() {
       return;
     }
 
-    let recaptchaToken = "";
+    let submittedRecaptchaToken = "";
     if (recaptchaEnabled) {
-      if (typeof window.grecaptcha !== "undefined" && window.grecaptcha.getResponse) {
+      if (recaptchaStatus === "error") {
+        setLoginFeedback({
+          message: "The 'I'm not a robot' verification could not be loaded. Please check your connection and reload the page.",
+          isError: true,
+        });
+        return;
+      }
+      // Only ever read the token of the widget rendered in THIS view.
+      const widgetId = recaptchaWidgetRef.current;
+      let widgetToken = "";
+      if (widgetId !== null && window.grecaptcha && typeof window.grecaptcha.getResponse === "function") {
         try {
-          recaptchaToken =
-            (recaptchaWidgetRef.current !== null
-              ? window.grecaptcha.getResponse(recaptchaWidgetRef.current)
-              : "") || window.grecaptcha.getResponse();
+          widgetToken = window.grecaptcha.getResponse(widgetId) || "";
         } catch {
-          recaptchaToken = window.grecaptcha.getResponse();
+          widgetToken = "";
         }
       }
-      if (!recaptchaToken) {
-        setLoginFeedback({ message: "Please check the 'I\'m not a robot' reCAPTCHA box.", isError: true });
+      submittedRecaptchaToken = widgetToken || recaptchaToken;
+      if (!submittedRecaptchaToken) {
+        setLoginFeedback({ message: "Please check the 'I'm not a robot' reCAPTCHA box.", isError: true });
         return;
       }
     }
@@ -373,22 +663,27 @@ export default function Login() {
     setLoginFeedback({ message: "Signing in...", isError: false });
 
     const trimmedIdentifier = loginIdentifier.trim();
-    const { ok, data } = await login(trimmedIdentifier, loginPassword, recaptchaToken, rememberMe);
+    const { ok, status, data } = await login(trimmedIdentifier, loginPassword, submittedRecaptchaToken, rememberMe);
     setIsLoggingIn(false);
 
+    // A reCAPTCHA token is single-use: always clear it after a submit attempt so the
+    // next attempt requires a fresh verification of the widget on screen.
     if (!ok) {
-      const errMsg = data.error || "Could not sign in.";
+      const errMsg =
+        data?.error ||
+        (status >= 500
+          ? "The server encountered a problem while signing you in. Please try again in a moment."
+          : "Could not sign in. Please check your credentials and try again.");
       const isWaiting = errMsg.toLowerCase().includes("waiting for verification");
       setLoginFeedback({
         message: isWaiting ? "waiting for verification" : errMsg,
         isWaitingVerification: isWaiting,
         isError: true,
       });
-      if (typeof window.grecaptcha !== "undefined" && window.grecaptcha.reset) {
-        window.grecaptcha.reset();
-      }
+      resetRecaptcha();
       return;
     }
+    setRecaptchaToken("");
 
     if (rememberMe) {
       localStorage.setItem("kimpc-remembered-identifier", trimmedIdentifier);
@@ -396,97 +691,167 @@ export default function Login() {
       localStorage.removeItem("kimpc-remembered-identifier");
     }
 
+    if (data?.mustChangePassword && data.token) {
+      setPasswordSetup({ token: data.token, password: loginPassword });
+      setLoginPassword("");
+      resetRecaptcha();
+      return;
+    }
+
     const signedInUser = completeSignIn(data, { rememberMe });
     navigate(getDashboardForRole(signedInUser.role));
   };
 
+  const regValues = {
+    firstName: regFirstName,
+    lastName: regLastName,
+    phone: regPhone,
+    address: regAddress,
+    username: regUsername,
+    email: regEmail,
+    password: regPassword,
+    confirmPassword: regConfirmPassword,
+  };
+  const regErrors = validateSignup(regValues);
+  const touch = (name) => setRegTouched((t) => (t[name] ? t : { ...t, [name]: true }));
+  const clearServerError = (name) =>
+    setRegServerErrors((s) => {
+      if (!s[name]) return s;
+      const { [name]: _removed, ...rest } = s;
+      return rest;
+    });
+  // Show a rule error once the field was left, or after a Next / Create attempt; server errors show at once.
+  const fieldError = (name) =>
+    regServerErrors[name] || (regTouched[name] || regAttempted ? regErrors[name] || "" : "");
+  const inputClass = (name, base) => `${base}${fieldError(name) ? " is-invalid" : ""}`;
+  const fieldA11y = (name, id) => ({
+    onBlur: () => touch(name),
+    "aria-invalid": Boolean(fieldError(name)),
+    "aria-describedby": fieldError(name) ? `${id}-error` : undefined,
+  });
+  const termsError = regAttempted && !regTerms ? "Required" : "";
+
+  const focusFirstInvalid = (errors, step) => {
+    const ids = {
+      firstName: "reg-first-name", lastName: "reg-last-name", phone: "reg-phone", address: "reg-address",
+      username: "reg-username", email: "reg-email", password: "reg-password", confirmPassword: "reg-confirm-password",
+    };
+    const first = STEP_FIELDS[step].find((f) => errors[f]);
+    if (first) setTimeout(() => document.getElementById(ids[first])?.focus(), 0);
+  };
+
+  const handleSignupNext = () => {
+    setRegAttempted(true);
+    const errors = validateSignup(regValues, 1);
+    if (Object.keys(errors).length) {
+      setSignupFeedback({ message: "", isError: false });
+      focusFirstInvalid(errors, 1);
+      return;
+    }
+    setSignupFeedback({ message: "", isError: false });
+    setRegAttempted(false);
+    setSignupStep(2);
+  };
+
   const handleRegisterSubmit = async (e) => {
     e.preventDefault();
-    if (!regFullName.trim()) {
-      setSignupFeedback({ message: "Please enter your full name.", isError: true });
+    if (signupStep === 1) {
+      handleSignupNext();
       return;
     }
-    if (!regCoopId.trim() || !/^M\d{2}\d{4}$/i.test(regCoopId.trim())) {
-      setSignupFeedback({
-        message: "Cooperative No ID must follow the format M(Year)(Sequence), for example M260001.",
-        isError: true,
-      });
+    setRegAttempted(true);
+    const stepOneErrors = validateSignup(regValues, 1);
+    if (Object.keys(stepOneErrors).length) {
+      setRegAttempted(false);
+      setSignupStep(1);
       return;
     }
-    if (!regEmail.trim()) {
-      setSignupFeedback({ message: "Please enter your email address.", isError: true });
+    const errors = validateSignup(regValues, 2);
+    if (Object.keys(errors).length || !regTerms) {
+      setSignupFeedback({ message: "", isError: false });
+      if (Object.keys(errors).length) focusFirstInvalid(errors, 2);
+      else document.getElementById("reg-terms")?.focus();
       return;
     }
-    if (regPassword.length < 6) {
-      setSignupFeedback({ message: "Password must be at least 6 characters.", isError: true });
+    if (!regTerms) {
+      setSignupFeedback({ message: "Please agree to the terms to create your account.", isError: true });
       return;
     }
-    if (regPassword !== regConfirmPassword) {
-      setSignupFeedback({ message: "Passwords do not match.", isError: true });
-      return;
+
+    let signupRecaptchaToken = "";
+    if (recaptchaEnabled) {
+      const widgetId = recaptchaWidgetRef.current;
+      try {
+        if (widgetId !== null && window.grecaptcha?.getResponse) signupRecaptchaToken = window.grecaptcha.getResponse(widgetId) || "";
+      } catch {
+        signupRecaptchaToken = "";
+      }
+      signupRecaptchaToken = signupRecaptchaToken || recaptchaToken;
+      if (!signupRecaptchaToken) {
+        setSignupFeedback({ message: "Please check the 'I'm not a robot' reCAPTCHA box.", isError: true });
+        return;
+      }
     }
 
     setIsRegistering(true);
     setSignupFeedback({ message: "Creating your member account...", isError: false });
 
-    const { ok, data } = await register({
-      fullName: regFullName.trim(),
-      cooperativeId: regCoopId.trim(),
+    const { ok, status, data } = await register({
+      firstName: regFirstName.trim().replace(/\s+/g, " "),
+      lastName: regLastName.trim().replace(/\s+/g, " "),
+      phone: normalizePhone(regPhone),
+      address: regAddress.trim().replace(/\s+/g, " "),
+      username: regUsername.trim().toLowerCase(),
       email: regEmail.trim().toLowerCase(),
       password: regPassword,
+      acceptTerms: true,
+      recaptchaToken: signupRecaptchaToken,
     });
 
     setIsRegistering(false);
+    // A reCAPTCHA token is single-use: get a fresh one before any retry.
+    if (!ok) resetRecaptcha();
 
     if (!ok) {
-      setSignupFeedback({ message: data.error || "Could not create account.", isError: true });
+      const message = data?.error || "Could not create account.";
+      const taken = /already|taken/i.test(message);
+      const field = !taken ? null : /username/i.test(message) ? "username" : /email/i.test(message) ? "email" : null;
+      if (field) {
+        setRegServerErrors((s) => ({ ...s, [field]: field === "username" ? "Already taken" : "Already registered" }));
+        setSignupFeedback({ message: "", isError: false });
+        focusFirstInvalid({ [field]: message }, 2);
+      } else {
+        setSignupFeedback({
+          message: status >= 500 && !data?.error
+            ? "The server encountered a problem while creating your account. Please try again in a moment."
+            : message,
+          isError: true,
+        });
+      }
       return;
     }
 
+    const assignedId = data?.cooperativeId || "";
+    // Clear every registration field so switching back to Register shows an empty form.
+    resetRegisterForm();
     setMode("login");
+    setSignupStep(1);
     setLoginIdentifier(localStorage.getItem("kimpc-remembered-identifier") || "");
     setLoginPassword("");
+    const idMessage = assignedId ? " Your cooperative ID is " + assignedId + "." : "";
     setLoginFeedback({
-      message: "waiting for verification",
-      isWaitingVerification: true,
-      isError: true,
+      message: "Account created." + idMessage + (data?.activationEmailSent
+        ? " Confirm the link sent to your email, then wait for administrator approval."
+        : " The activation email could not be sent. Request a new link below."),
+      isError: data?.activationEmailSent === false,
     });
-  };
-
-  const handleVerifySubmit = async () => {
-    if (!verifyTargetEmail) {
-      setVerifyFeedback({ message: "No email found to verify.", isError: true });
-      return;
-    }
-
-    setIsVerifying(true);
-    setVerifyFeedback({ message: "Verifying member account...", isError: false });
-
-    const { ok, data } = await verifyEmail(verifyTargetEmail);
-    setIsVerifying(false);
-
-    if (!ok) {
-      setVerifyFeedback({ message: data.error || "Could not verify account.", isError: true });
-      return;
-    }
-
-    setVerifyFeedback({ message: "Account verified! Redirecting to login...", isError: false });
-    setTimeout(() => {
-      setMode("login");
-      setLoginIdentifier("");
-      setLoginPassword("");
-      setLoginFeedback({
-        message: `Account activated! You can now log in using your Cooperative No. ID (${data.cooperativeId || verifyTargetEmail}) or Email.`,
-        isError: false,
-      });
-    }, 900);
   };
 
   const handleForgotSubmit = async (e) => {
     e.preventDefault();
     const cleanId = forgotIdentifier.trim();
     if (!cleanId) {
-      setForgotFeedback({ message: "Please enter your Cooperative No. ID or registered email.", isError: true });
+      setForgotFeedback({ message: "Enter your email, username, or cooperative ID.", isError: true });
       return;
     }
 
@@ -496,18 +861,26 @@ export default function Login() {
     try {
       const res = await api("/auth/forgot-password", {
         method: "POST",
-        body: { identifier: cleanId },
+        body: { identifier: cleanId, requestAdminPassword },
       });
       setIsSubmittingForgot(false);
 
       if (res.ok) {
-        setForgotFeedback({
-          message: res.data?.message || "If an eligible account exists for this Cooperative No. ID or email, we’ll send a password reset link to the registered email address.",
+        setRequestAdminPassword(false);
+        setForgotIdentifier("");
+        // Back to the login page, with the confirmation shown there.
+        goToMode("login");
+        setLoginFeedback({
+          message: res.data?.message || "A password reset link will be sent to your registered email.",
           isError: false,
         });
       } else {
         setForgotFeedback({
-          message: res.data?.error || "Could not process request. Please try again.",
+          message:
+            res.data?.error ||
+            (res.status >= 500
+              ? "We couldn't process your request because of a server problem. Please try again in a few minutes."
+              : "We couldn't process your request. Please check what you entered and try again."),
           isError: true,
         });
       }
@@ -517,26 +890,74 @@ export default function Login() {
     }
   };
 
+  const isWaitingFeedback = (fb) =>
+    Boolean(fb.isWaitingVerification) || (fb.message || "").toLowerCase().includes("waiting for verification");
+
+  // Social sign-in reports through loginFeedback; show it on the signup view too.
+  const signupBanner = signupFeedback.message ? signupFeedback : loginFeedback;
+  const pwdLevel = passwordLevel(regPassword);
+  const goToMode = (next) => {
+    setMode(next);
+    setSignupStep(1);
+    setRegAttempted(false);
+    setLoginFeedback({ message: "", isError: false });
+    setSignupFeedback({ message: "", isError: false });
+    setForgotFeedback({ message: "", isError: false });
+  };
+
+  const socialButtons = (verb) => (
+    <div className="coop-social-row">
+      {googleEnabled && (
+        <button type="button" className="coop-social-btn btn-google" onClick={handleQuickGoogle} aria-label={`${verb} with Google`}>
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.34 24 12 24z" />
+            <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.15z" />
+            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.34 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
+          </svg>
+          <span>Google</span>
+        </button>
+      )}
+    </div>
+  );
+
+  if (passwordSetup) {
+    return <TemporaryPasswordForm session={passwordSetup} onComplete={() => {
+      setPasswordSetup(null);
+      setLoginFeedback({ message: "Password changed. Sign in with your new password.", isError: false });
+    }} />;
+  }
+
   return (
-    <div className="coop-login-page" style={{ minHeight: "100vh" }}>
+    <div className="coop-login-page coop-premium" style={{ minHeight: "100vh" }}>
+      {/* Animated backdrop */}
+      <div className="coop-bg" aria-hidden="true" />
+
       {/* Top Navigation Header */}
       <header className="coop-top-header">
         <div className="coop-header-left">
           <a className="coop-brand-wrap" href="/">
-            <img src="/images/kimpc logo.png" alt="KIMPC Logo" className="coop-brand-logo" />
+            <img src="/api/public/system-logo" alt="" className="coop-brand-logo" />
             <div className="coop-brand-text">
-              <span className="coop-brand-name">KIMPC</span>
+              <span className="coop-brand-name">{organization.name || branding.systemName || "KIMPC"}</span>
               <span className="coop-brand-slash">/</span>
               <span className="coop-brand-dept">Machinery Rental</span>
             </div>
           </a>
         </div>
 
-        <nav className="coop-nav-links" aria-label="Main Navigation">
-          <a className="coop-nav-link" href="#machinery">Available Fleet</a>
-          <a className="coop-nav-link" href="#how-it-works">How It Works</a>
-          <a className="coop-nav-link" href="#cooperative">Cooperative Benefits</a>
-          <a className="coop-nav-link" href="#contact">Contact</a>
+        <nav className="coop-nav-pills" aria-label="About KIMPC">
+          {HUB_TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`coop-nav-pill ${infoTab === t.id ? "active" : ""}`}
+              aria-controls="hub-panel"
+              onClick={() => showInfoTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
         </nav>
       </header>
 
@@ -544,47 +965,9 @@ export default function Login() {
       <main className="coop-login-stage">
         {/* Left Column: Unified Auth Card */}
         <section className={`coop-login-card ${mode === "signup" ? "signup-mode" : ""}`} id="login">
-          {/* Top Segmented Mode Switcher (Seamless Navigation on Phone & Desktop) */}
-          {(mode === "login" || mode === "signup") && (
-            <div className="coop-auth-tabs-wrap" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === "login"}
-                className={`coop-auth-tab ${mode === "login" ? "active" : ""}`}
-                onClick={() => {
-                  setMode("login");
-                  setLoginFeedback({ message: "", isError: false });
-                }}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === "signup"}
-                className={`coop-auth-tab ${mode === "signup" ? "active" : ""}`}
-                onClick={() => {
-                  setMode("signup");
-                  setSignupFeedback({ message: "", isError: false });
-                }}
-              >
-                Register
-              </button>
-            </div>
-          )}
-
-          {(mode === "forgot" || mode === "verify") && (
-            <button
-              type="button"
-              className="coop-auth-back-btn"
-              onClick={() => {
-                setMode("login");
-                setForgotFeedback({ message: "", isError: false });
-                setVerifyFeedback({ message: "", isError: false });
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          {mode === "forgot" && (
+            <button type="button" className="coop-auth-back-btn" onClick={() => goToMode("login")}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <line x1="19" y1="12" x2="5" y2="12"></line>
                 <polyline points="12 19 5 12 12 5"></polyline>
               </svg>
@@ -592,71 +975,56 @@ export default function Login() {
             </button>
           )}
 
-          {/* VIEW 1: Log In Container */}
+          {/* VIEW 1: Log In */}
           {mode === "login" && (
             <div id="login-view" className="coop-auth-view active">
               <div>
-                <h1 className="coop-login-headline">Welcome to KIMPC</h1>
-                <p className="coop-auth-subtext">Access your cooperative machinery rental portal.</p>
+                <h1 className="coop-login-headline">{website.heroTitle || "Welcome back"}</h1>
+                <p className="coop-auth-subtext">Sign in to your cooperative machinery rental portal.</p>
 
                 <form id="member-login-form" className="coop-login-form" onSubmit={handleLoginSubmit} autoComplete="off">
                   {/* Hidden dummy fields to prevent aggressive browser autofill */}
                   <input type="text" name="prevent_autofill_user" style={{ display: "none" }} aria-hidden="true" tabIndex="-1" autoComplete="off" />
                   <input type="password" name="prevent_autofill_pwd" style={{ display: "none" }} aria-hidden="true" tabIndex="-1" autoComplete="new-password" />
 
-                  <div className="coop-pill-input-wrap">
+                  <RegField id="member-login-identifier" icon="user" label="Username, email or Cooperative ID">
                     <input
                       id="member-login-identifier"
                       name="loginIdentifier"
                       type="text"
-                      className="coop-pill-input"
-                      placeholder="Cooperative No. ID or Email"
+                      className="coop-pill-input has-icon"
+                      placeholder="juandelacruz@gmail.com"
                       value={loginIdentifier}
                       onChange={(e) => setLoginIdentifier(e.target.value)}
                       autoComplete="off"
                       required
-                      aria-label="Cooperative No. ID or Email"
                     />
-                  </div>
+                  </RegField>
 
-                  <div className="coop-pill-input-wrap">
+                  <RegField id="member-login-password" icon="lock" label="Password">
                     <input
                       id="member-login-password"
                       name="loginPassword"
                       type={showLoginPassword ? "text" : "password"}
-                      className="coop-pill-input coop-password-input"
-                      placeholder="Password"
+                      className="coop-pill-input has-icon coop-password-input"
+                      placeholder="Enter your password"
                       value={loginPassword}
                       onChange={(e) => setLoginPassword(e.target.value)}
                       autoComplete="new-password"
                       minLength={6}
                       required
-                      aria-label="Password"
                     />
                     <button
                       type="button"
                       id="toggle-password-btn"
                       className="coop-pwd-eye-btn"
                       title={showLoginPassword ? "Hide password" : "Show password"}
+                      aria-label={showLoginPassword ? "Hide password" : "Show password"}
                       onClick={() => setShowLoginPassword(!showLoginPassword)}
                     >
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        {showLoginPassword ? (
-                          <>
-                            <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"></path>
-                            <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"></path>
-                            <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"></path>
-                            <line x1="2" y1="2" x2="22" y2="22"></line>
-                          </>
-                        ) : (
-                          <>
-                            <path d="M1 12s4-8 11-8 8 8 8 8-4 8-11 8-11-8-11-8z"></path>
-                            <circle cx="12" cy="12" r="3"></circle>
-                          </>
-                        )}
-                      </svg>
+                      <EyeIcon open={showLoginPassword} />
                     </button>
-                  </div>
+                  </RegField>
 
                   <div className="coop-login-meta">
                     <label className="coop-remember-label">
@@ -673,51 +1041,56 @@ export default function Login() {
                       className="coop-forgot-link"
                       onClick={(e) => {
                         e.preventDefault();
-                        setMode("forgot");
-                        setForgotFeedback({ message: "", isError: false });
+                        goToMode("forgot");
                       }}
                     >
-                      Forgot Password?
+                      Forgot password?
                     </a>
                   </div>
 
                   {recaptchaEnabled && (
-                    <div className="coop-recaptcha-wrap" key={recaptchaSiteKey || "recaptcha"}>
-                      <div id="login-recaptcha" data-sitekey={recaptchaSiteKey}></div>
+                    <div className="coop-recaptcha-wrap">
+                      <div id="login-recaptcha" ref={recaptchaContainerRef}></div>
+                      {recaptchaStatus === "loading" && (
+                        <p className="form-feedback" role="status" style={{ margin: "4px 0 0" }}>
+                          Loading "I'm not a robot" verification...
+                        </p>
+                      )}
+                      {recaptchaStatus === "error" && (
+                        <p className="form-feedback error" role="alert" style={{ margin: "4px 0 0" }}>
+                          The "I'm not a robot" verification could not be loaded. Please check your connection and reload the page.
+                        </p>
+                      )}
                     </div>
                   )}
 
-                  <button className="btn-coop-harvest" type="submit" disabled={isLoggingIn} id="btn-login-submit">
-                    <span>{isLoggingIn ? "Logging in..." : "Log In"}</span>
+                  <button
+                    className="btn-coop-harvest"
+                    type="submit"
+                    disabled={isLoggingIn || (recaptchaEnabled && !recaptchaToken)}
+                    title={recaptchaEnabled && !recaptchaToken ? "Complete the 'I'm not a robot' verification first" : undefined}
+                    id="btn-login-submit"
+                  >
+                    {isLoggingIn && <span className="coop-spinner" aria-hidden="true" />}
+                    <span>{isLoggingIn ? "Signing in..." : "Log In"}</span>
                   </button>
 
                   {loginFeedback.message && (
                     <div
-                      className={`form-feedback ${loginFeedback.isError ? "error" : ""}`}
-                      style={
-                        loginFeedback.isWaitingVerification || loginFeedback.message.toLowerCase().includes("waiting for verification")
-                          ? {
-                              background: "#fef3c7",
-                              color: "#92400e",
-                              border: "1px solid #fde68a",
-                              padding: "10px 14px",
-                              borderRadius: "10px",
-                              fontWeight: 700,
-                              display: "flex",
-                              alignItems: "center",
-                              gap: "8px",
-                              justifyContent: "center",
-                              marginTop: "12px",
-                              fontSize: "0.86rem",
-                            }
-                          : {}
-                      }
+                      key={loginFeedback.message}
+                      className={`form-feedback ${loginFeedback.isError ? "error" : "is-success"} ${isWaitingFeedback(loginFeedback) ? "waiting" : ""}`}
                       role="status"
                     >
-                      {(loginFeedback.isWaitingVerification || loginFeedback.message.toLowerCase().includes("waiting for verification")) && (
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" style={{ flexShrink: 0 }}>
+                      {isWaitingFeedback(loginFeedback) && (
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" style={{ flexShrink: 0 }} aria-hidden="true">
                           <circle cx="12" cy="12" r="10" />
                           <polyline points="12 6 12 12 14 14" />
+                        </svg>
+                      )}
+                      {!loginFeedback.isError && !isWaitingFeedback(loginFeedback) && (
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">
+                          <circle cx="12" cy="12" r="10" />
+                          <polyline points="8 12 11 15 16 9" />
                         </svg>
                       )}
                       <span>{loginFeedback.message}</span>
@@ -725,32 +1098,18 @@ export default function Login() {
                   )}
                 </form>
 
-                {(googleEnabled || facebookEnabled) && (
+                {/activate your email|activation (email|link)/i.test(loginFeedback.message || "") && (
+                  <p className="coop-card-footer">
+                    <Link className="coop-join-link" to="/activate-account">Resend activation email</Link>
+                  </p>
+                )}
+
+                {googleEnabled && (
                   <div className="coop-auth-divider" id="login-google-divider">
                     <span>or continue with</span>
                   </div>
                 )}
-
-                <div className="coop-social-row">
-                  {googleEnabled && (
-                    <button type="button" className="coop-circle-btn btn-google" onClick={handleQuickGoogle} title="Sign in with Google">
-                      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-                        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.34 24 12 24z" />
-                        <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.15z" />
-                        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.34 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
-                      </svg>
-                    </button>
-                  )}
-
-                  {facebookEnabled && (
-                    <button type="button" className="coop-circle-btn btn-facebook" onClick={handleQuickFacebook} title="Sign in with Facebook">
-                      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-                        <path fill="#1877F2" d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />
-                      </svg>
-                    </button>
-                  )}
-                </div>
+                {socialButtons("Sign in")}
               </div>
 
               <p className="coop-card-footer">
@@ -760,7 +1119,7 @@ export default function Login() {
                   href="#signup"
                   onClick={(e) => {
                     e.preventDefault();
-                    setMode("signup");
+                    goToMode("signup");
                   }}
                 >
                   Set up your Member Account
@@ -769,156 +1128,322 @@ export default function Login() {
             </div>
           )}
 
-          {/* VIEW 2: Sign Up Container */}
+          {/* VIEW 2: Sign Up */}
           {mode === "signup" && (
             <div id="signup-view" className="coop-auth-view active">
               <div>
-                <h1 className="coop-login-headline">Register an Account</h1>
-                <p className="coop-auth-subtext">Register your account to access cooperative machinery.</p>
+                <h1 className="coop-login-headline">Create your account</h1>
+                <ol className="coop-stepper" aria-label="Sign-up progress">
+                  <li className={signupStep === 1 ? "is-current" : "is-done"} aria-current={signupStep === 1 ? "step" : undefined}><i>{signupStep > 1 ? "✓" : "1"}</i><span>Personal info</span></li>
+                  <li className={signupStep === 2 ? "is-current" : ""} aria-current={signupStep === 2 ? "step" : undefined}><i>2</i><span>Sign in details</span></li>
+                </ol>
 
-                <form id="coop-registration-form" className="coop-login-form" onSubmit={handleRegisterSubmit} autoComplete="off">
-                  <div className="coop-pill-input-wrap">
-                    <input
-                      id="reg-full-name"
-                      name="fullName"
-                      type="text"
-                      className="coop-pill-input"
-                      placeholder="Full Name"
-                      value={regFullName}
-                      onChange={(e) => setRegFullName(e.target.value)}
-                      required
-                      autoComplete="name"
-                    />
+                <form id="coop-registration-form" className="coop-login-form" onSubmit={handleRegisterSubmit} autoComplete="off" noValidate>
+                  {signupStep === 1 && (<>
+                  <div className="coop-input-row is-pair">
+                    <RegField id="reg-first-name" icon="user" label="First name" error={fieldError("firstName")}>
+                      <input
+                        id="reg-first-name"
+                        name="firstName"
+                        type="text"
+                        className={inputClass("firstName", "coop-pill-input has-icon")}
+                        placeholder="Juan"
+                        value={regFirstName}
+                        onChange={(e) => { setRegFirstName(e.target.value); clearServerError("firstName"); }}
+                        autoComplete="given-name"
+                        maxLength={40}
+                        aria-label="First Name"
+                        {...fieldA11y("firstName", "reg-first-name")}
+                      />
+                    </RegField>
+                    <RegField id="reg-last-name" icon="user" label="Last name" error={fieldError("lastName")}>
+                      <input
+                        id="reg-last-name"
+                        name="lastName"
+                        type="text"
+                        className={inputClass("lastName", "coop-pill-input has-icon")}
+                        placeholder="Dela Cruz"
+                        value={regLastName}
+                        onChange={(e) => { setRegLastName(e.target.value); clearServerError("lastName"); }}
+                        autoComplete="family-name"
+                        maxLength={40}
+                        aria-label="Last Name"
+                        {...fieldA11y("lastName", "reg-last-name")}
+                      />
+                    </RegField>
                   </div>
 
-                  <div className="coop-pill-input-wrap">
+                  <RegField id="reg-phone" icon="phone" label="Mobile number" error={fieldError("phone")}>
                     <input
-                      id="reg-coop-id"
-                      name="cooperativeId"
-                      type="text"
-                      className="coop-pill-input"
-                      placeholder="Cooperative No ID (e.g. M260001)"
-                      value={regCoopId}
-                      onChange={(e) => setRegCoopId(e.target.value)}
-                      pattern="^[Mm]\d{6}$"
-                      title="Format: M followed by 2-digit year and 4-digit sequence, e.g. M260001"
-                      required
+                      id="reg-phone"
+                      name="phone"
+                      type="tel"
+                      inputMode="tel"
+                      className={inputClass("phone", "coop-pill-input has-icon")}
+                      placeholder="09171234567"
+                      value={regPhone}
+                      onChange={(e) => { setRegPhone(e.target.value.replace(/[^\d+\s()-]/g, "")); clearServerError("phone"); }}
+                      autoComplete="tel"
+                      maxLength={20}
+                      aria-label="Mobile Number"
+                      {...fieldA11y("phone", "reg-phone")}
                     />
-                  </div>
+                  </RegField>
+                  <p className="coop-auth-subtext" style={{ margin: "0 0 4px", fontSize: "0.82rem" }}>
+                    Your Cooperative No. ID will be assigned automatically when your account is created.
+                  </p>
 
-                  <div className="coop-pill-input-wrap">
+                  <RegField id="reg-address" icon="pin" label="Address" error={fieldError("address")}>
+                    <input
+                      id="reg-address"
+                      name="address"
+                      type="text"
+                      className={inputClass("address", "coop-pill-input has-icon")}
+                      placeholder="Poblacion, Kalilangan, Bukidnon"
+                      value={regAddress}
+                      onChange={(e) => { setRegAddress(e.target.value); clearServerError("address"); }}
+                      autoComplete="street-address"
+                      maxLength={150}
+                      aria-label="Address"
+                      {...fieldA11y("address", "reg-address")}
+                    />
+                  </RegField>
+                  </>)}
+
+                  {signupStep === 2 && (<>
+                  <RegField id="reg-username" icon="user" label="Username" error={fieldError("username")}>
+                    <input
+                      id="reg-username"
+                      name="username"
+                      type="text"
+                      className={inputClass("username", "coop-pill-input has-icon")}
+                      placeholder="juandelacruz"
+                      value={regUsername}
+                      onChange={(e) => { setRegUsername(e.target.value.replace(/\s/g, "")); clearServerError("username"); }}
+                      autoComplete="username"
+                      maxLength={30}
+                      aria-label="Username"
+                      {...fieldA11y("username", "reg-username")}
+                    />
+                  </RegField>
+
+                  <RegField id="reg-email" icon="mail" label="Email address" error={fieldError("email")}>
                     <input
                       id="reg-email"
                       name="email"
                       type="email"
-                      className="coop-pill-input"
-                      placeholder="Email Address"
+                      className={inputClass("email", "coop-pill-input has-icon")}
+                      placeholder="juandelacruz@gmail.com"
                       value={regEmail}
-                      onChange={(e) => setRegEmail(e.target.value)}
-                      required
+                      onChange={(e) => { setRegEmail(e.target.value.replace(/\s/g, "")); clearServerError("email"); }}
                       autoComplete="email"
+                      maxLength={120}
+                      aria-label="Email Address"
+                      {...fieldA11y("email", "reg-email")}
                     />
-                  </div>
+                  </RegField>
 
-                  <div className="coop-input-row">
-                    <div className="coop-pill-input-wrap">
+                  <div className="coop-input-row is-pair">
+                    <RegField id="reg-password" icon="lock" label="Password" error={fieldError("password")}>
                       <input
                         id="reg-password"
                         name="password"
                         type={showRegPassword ? "text" : "password"}
-                        className="coop-pill-input coop-password-input"
-                        placeholder="Create Password"
+                        className={inputClass("password", "coop-pill-input has-icon coop-password-input")}
+                        placeholder="8+ characters"
                         value={regPassword}
-                        onChange={(e) => setRegPassword(e.target.value)}
-                        minLength={6}
-                        required
+                        onChange={(e) => { setRegPassword(e.target.value); clearServerError("password"); }}
+                        autoComplete="new-password"
+                        maxLength={72}
+                        aria-label="Create Password"
+                        {...fieldA11y("password", "reg-password")}
                       />
                       <button
                         type="button"
                         className="coop-pwd-eye-btn"
+                        aria-label={showRegPassword ? "Hide password" : "Show password"}
                         onClick={() => setShowRegPassword(!showRegPassword)}
                       >
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <path d="M1 12s4-8 11-8 8 8 8 8-4 8-11 8-11-8-11-8z"></path>
-                          <circle cx="12" cy="12" r="3"></circle>
-                        </svg>
+                        <EyeIcon open={showRegPassword} />
                       </button>
-                    </div>
+                    </RegField>
 
-                    <div className="coop-pill-input-wrap">
+                    <RegField id="reg-confirm-password" icon="lock" label="Confirm" error={fieldError("confirmPassword")}>
                       <input
                         id="reg-confirm-password"
                         name="confirmPassword"
                         type={showRegConfirmPassword ? "text" : "password"}
-                        className="coop-pill-input coop-password-input"
-                        placeholder="Confirm Password"
+                        className={inputClass("confirmPassword", "coop-pill-input has-icon coop-password-input")}
+                        placeholder="Repeat password"
                         value={regConfirmPassword}
                         onChange={(e) => setRegConfirmPassword(e.target.value)}
-                        minLength={6}
-                        required
+                        autoComplete="new-password"
+                        maxLength={72}
+                        aria-label="Confirm Password"
+                        {...fieldA11y("confirmPassword", "reg-confirm-password")}
                       />
                       <button
                         type="button"
                         className="coop-pwd-eye-btn"
+                        aria-label={showRegConfirmPassword ? "Hide password" : "Show password"}
                         onClick={() => setShowRegConfirmPassword(!showRegConfirmPassword)}
                       >
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <path d="M1 12s4-8 11-8 8 8 8 8-4 8-11 8-11-8-11-8z"></path>
-                          <circle cx="12" cy="12" r="3"></circle>
-                        </svg>
+                        <EyeIcon open={showRegConfirmPassword} />
                       </button>
-                    </div>
+                    </RegField>
                   </div>
 
-                  <div className="coop-login-meta" style={{ marginBottom: "12px" }}>
+                  {regPassword && (
+                    <div className="coop-pw" data-level={pwdLevel} aria-live="polite">
+                      <div className="coop-pw-head">
+                        <div className="coop-strength-bars" aria-hidden="true"><span /><span /><span /><span /></div>
+                        <span className="coop-pw-level">{PASSWORD_LEVEL_LABELS[pwdLevel]}</span>
+                      </div>
+                      <ul className="coop-pw-rules" aria-label="Password requirements">
+                        {PASSWORD_RULES.map((r) => {
+                          const met = r.test(regPassword);
+                          return (
+                            <li key={r.id} className={`${met ? "is-met" : ""}${r.required ? " is-required" : ""}`}>
+                              <i aria-hidden="true">{met ? "✓" : ""}</i>
+                              <span>{r.label}</span>
+                              <span className="sr-only">{met ? " (met)" : r.required ? " (required)" : " (optional)"}</span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="coop-login-meta coop-terms-row">
                     <label className="coop-remember-label">
                       <input
+                        id="reg-terms"
                         type="checkbox"
                         checked={regTerms}
-                        onChange={(e) => setRegTerms(e.target.checked)}
-                        required
+                        aria-invalid={Boolean(termsError)}
+                        aria-describedby={termsError ? "reg-terms-error" : undefined}
+                        onChange={(e) => {
+                          // Checking opens the By-laws; the box only stays checked after "I Agree".
+                          if (e.target.checked) setShowTermsModal(true);
+                          else setRegTerms(false);
+                        }}
                       />
-                      <span>I agree to the terms for creating a digital account</span>
+                      <span>
+                        I agree to the{" "}
+                        <button type="button" className="coop-terms-link" onClick={() => setShowTermsModal(true)}>
+                          By-laws and Rental Policies
+                        </button>
+                      </span>
                     </label>
+                    {termsError && <span className="coop-field-error" id="reg-terms-error" role="alert">{termsError}</span>}
                   </div>
 
-                  <button className="btn-coop-harvest" type="submit" disabled={isRegistering} id="btn-register-submit">
-                    <span>{isRegistering ? "Creating Account..." : "Create Member Account"}</span>
-                  </button>
+                  {recaptchaEnabled && (
+                    <div className="coop-recaptcha-wrap">
+                      <div id="signup-recaptcha" ref={recaptchaContainerRef}></div>
+                      {recaptchaStatus === "loading" && (
+                        <p className="form-feedback" role="status" style={{ margin: "4px 0 0" }}>
+                          Loading "I'm not a robot" verification...
+                        </p>
+                      )}
+                      {recaptchaStatus === "error" && (
+                        <p className="form-feedback error" role="alert" style={{ margin: "4px 0 0" }}>
+                          The "I'm not a robot" verification could not be loaded. Please check your connection and reload the page.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  </>)}
 
-                  {signupFeedback.message && (
-                    <p className={`form-feedback ${signupFeedback.isError ? "error" : ""}`} role="status">
-                      {signupFeedback.message}
+                  {signupStep === 1 ? (
+                    <button className="btn-coop-harvest" type="button" id="btn-register-next" onClick={handleSignupNext}>
+                      <span>Next</span>
+                    </button>
+                  ) : (
+                    <div className="coop-wizard-actions">
+                      <button className="coop-wizard-back" type="button" onClick={() => { setSignupStep(1); setRegAttempted(false); setSignupFeedback({ message: "", isError: false }); }}>
+                        Back
+                      </button>
+                      <button
+                        className="btn-coop-harvest"
+                        type="submit"
+                        disabled={isRegistering || (recaptchaEnabled && !recaptchaToken)}
+                        title={recaptchaEnabled && !recaptchaToken ? "Complete the 'I'm not a robot' verification first" : undefined}
+                        id="btn-register-submit"
+                      >
+                        {isRegistering && <span className="coop-spinner" aria-hidden="true" />}
+                        <span>{isRegistering ? "Creating..." : "Create Account"}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {signupBanner.message && (
+                    <p key={signupBanner.message} className={`form-feedback ${signupBanner.isError ? "error" : ""}`} role="status">
+                      {signupBanner.message}
                     </p>
                   )}
                 </form>
 
-                {(googleEnabled || facebookEnabled) && (
-                  <>
-                    <div className="coop-auth-divider">
-                      <span>or sign up with</span>
-                    </div>
-                    <div className="coop-social-row">
-                      {googleEnabled && (
-                        <button type="button" className="coop-circle-btn btn-google" onClick={handleQuickGoogle} title="Sign up with Google">
-                          <svg viewBox="0 0 24 24" width="22" height="22">
-                            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-                            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.34 24 12 24z" />
-                            <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.15z" />
-                            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.34 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z" />
-                          </svg>
-                        </button>
-                      )}
-                      {facebookEnabled && (
-                        <button type="button" className="coop-circle-btn btn-facebook" onClick={handleQuickFacebook} title="Sign up with Facebook">
-                          <svg viewBox="0 0 24 24" width="22" height="22">
-                            <path fill="#1877F2" d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />
-                          </svg>
-                        </button>
-                      )}
-                    </div>
-                  </>
+                {showTermsModal &&
+                  createPortal(
+                    <div
+                      className="coop-terms-overlay"
+                      role="presentation"
+                      onMouseDown={(e) => {
+                        if (e.target === e.currentTarget) setShowTermsModal(false);
+                      }}
+                    >
+                      <div className="coop-terms-dialog" role="dialog" aria-modal="true" aria-labelledby="coop-terms-title">
+                        <h2 id="coop-terms-title">By-laws and Rental Policies</h2>
+                        <div className="coop-terms-body" tabIndex={0}>
+                          <h3>Cooperative By-laws</h3>
+                          <ol>
+                            <li>Only verified cooperative members in good standing may reserve machinery.</li>
+                            <li>Each member keeps one account. Account details must be true and current.</li>
+                            <li>Members must follow decisions of the Board and the Machinery Manager.</li>
+                            <li>Accounts that break these by-laws may be suspended or archived.</li>
+                          </ol>
+                          <h3>Rental Policies</h3>
+                          <ol>
+                            <li>A booking is confirmed only after the manager approves it.</li>
+                            <li>Rental fees, fuel and operator charges follow the posted rate schedule and are paid as the cooperative requires.</li>
+                            <li>Use machinery only for the approved purpose, area and schedule. Subletting is not allowed.</li>
+                            <li>The member is responsible for damage, loss or misuse caused during the rental period.</li>
+                            <li>Cancel at least 24 hours before the schedule. Late cancellations and no-shows may be charged.</li>
+                            <li>Return machinery on time and in the condition received. Late returns may add charges.</li>
+                          </ol>
+                          <h3>Data privacy</h3>
+                          <p>Your personal information is used only for membership, booking and billing, and is handled under the Data Privacy Act of 2012.</p>
+                        </div>
+                        <div className="coop-terms-actions">
+                          <button type="button" className="coop-terms-btn is-secondary" onClick={() => setShowTermsModal(false)}>
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            className="coop-terms-btn"
+                            autoFocus
+                            onClick={() => {
+                              setRegTerms(true);
+                              setShowTermsModal(false);
+                            }}
+                          >
+                            I Agree
+                          </button>
+                        </div>
+                      </div>
+                    </div>,
+                    document.body
+                  )}
+
+                {signupStep === 1 && (<>
+                {googleEnabled && (
+                  <div className="coop-auth-divider">
+                    <span>or sign up with</span>
+                  </div>
                 )}
+                {socialButtons("Sign up")}
+                </>)}
               </div>
 
               <p className="coop-card-footer">
@@ -928,7 +1453,7 @@ export default function Login() {
                   href="#login"
                   onClick={(e) => {
                     e.preventDefault();
-                    setMode("login");
+                    goToMode("login");
                   }}
                 >
                   Log In
@@ -937,93 +1462,41 @@ export default function Login() {
             </div>
           )}
 
-          {/* VIEW 3: Email Verification */}
-          {mode === "verify" && (
-            <div id="verify-view" className="coop-auth-view active">
-              <div>
-                <div className="coop-verify-card">
-                  <div className="coop-verify-icon">
-                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
-                      <polyline points="22,6 12,13 2,6"></polyline>
-                    </svg>
-                  </div>
-                  <h2 className="coop-verify-title">Verify Your Email</h2>
-                  <p className="coop-verify-desc">
-                    Your member account was created. Please confirm your email address to activate your account:
-                  </p>
-                  <div className="coop-verify-email-badge">{verifyTargetEmail}</div>
-                </div>
-
-                <button
-                  className="btn-coop-harvest"
-                  type="button"
-                  onClick={handleVerifySubmit}
-                  disabled={isVerifying}
-                  id="btn-verify-submit"
-                >
-                  <span>{isVerifying ? "Verifying..." : "Confirm Email & Activate Account"}</span>
-                </button>
-
-                {verifyFeedback.message && (
-                  <p className={`form-feedback ${verifyFeedback.isError ? "error" : ""}`} role="status">
-                    {verifyFeedback.message}
-                  </p>
-                )}
-              </div>
-
-              <p className="coop-card-footer">
-                <a
-                  className="coop-join-link"
-                  href="#login"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    setMode("login");
-                  }}
-                >
-                  &larr; Return to Sign In
-                </a>
-              </p>
-            </div>
-          )}
-
-          {/* VIEW 4: Forgot Password Container */}
+          {/* VIEW 3: Forgot Password */}
           {mode === "forgot" && (
             <div id="forgot-view" className="coop-auth-view active">
               <div>
-                <h1 className="coop-login-headline">Account Recovery</h1>
+                <h1 className="coop-login-headline">Account recovery</h1>
                 <p className="coop-auth-subtext">
-                  Enter your Cooperative No. ID or registered email address. We will send a secure link to reset your password.
+                  Enter your email, username, or cooperative ID. We’ll send a reset link to the email on your account.
                 </p>
 
                 <form className="coop-login-form" onSubmit={handleForgotSubmit} autoComplete="off">
-                  <div className="coop-pill-input-wrap">
+                  <RegField id="forgot-login-identifier" icon="mail" label="Username, email or Cooperative ID">
                     <input
                       id="forgot-login-identifier"
                       name="forgotIdentifier"
                       type="text"
-                      className="coop-pill-input"
-                      placeholder="Cooperative No. ID or Email"
+                      className="coop-pill-input has-icon"
+                      placeholder="juandelacruz@gmail.com"
                       value={forgotIdentifier}
                       onChange={(e) => setForgotIdentifier(e.target.value)}
                       required
                       autoFocus
-                      aria-label="Cooperative No. ID or Email"
                     />
-                  </div>
+                  </RegField>
 
-                  <button
-                    className="btn-coop-harvest"
-                    type="submit"
-                    disabled={isSubmittingForgot}
-                    id="btn-forgot-submit"
-                    style={{ marginTop: "12px" }}
-                  >
+                  <AdminPasswordOption checked={requestAdminPassword} disabled={isSubmittingForgot}
+                    onChange={setRequestAdminPassword} />
+
+                  <button className="btn-coop-harvest" type="submit" disabled={isSubmittingForgot} id="btn-forgot-submit">
+                    {isSubmittingForgot && <span className="coop-spinner" aria-hidden="true" />}
                     <span>{isSubmittingForgot ? "Sending Reset Link..." : "Send Reset Link"}</span>
                   </button>
 
                   {forgotFeedback.message && (
                     <p
+                      key={forgotFeedback.message}
                       className={`form-feedback ${forgotFeedback.isError ? "is-error" : "is-success"}`}
                       role="status"
                     >
@@ -1040,8 +1513,7 @@ export default function Login() {
                   href="#login"
                   onClick={(e) => {
                     e.preventDefault();
-                    setMode("login");
-                    setForgotFeedback({ message: "", isError: false });
+                    goToMode("login");
                   }}
                 >
                   &larr; Return to Sign In
@@ -1051,60 +1523,26 @@ export default function Login() {
           )}
         </section>
 
-        {/* Right Column: Floating Active Fleet Stats Card (Glassmorphism) */}
-        <div className="coop-floating-widget-wrap">
-          <aside className="coop-floating-card">
-            <div className="coop-float-header">
-              <span className="coop-float-title">Active Fleet This Week</span>
-              <div className="coop-float-nav">
-                <span className="coop-nav-dot active"></span>
-                <span className="coop-nav-dot"></span>
-                <span className="coop-nav-dot"></span>
-                <span style={{ marginLeft: "2px", fontWeight: "700", cursor: "pointer" }}>&rsaquo;</span>
-              </div>
-            </div>
-
-            <div className="coop-stats-grid">
-              <div className="coop-stat-cell">
-                <strong className="coop-stat-num">14</strong>
-                <span className="coop-stat-lbl">Tractors<br />Available</span>
-              </div>
-              <div className="coop-stat-cell">
-                <strong className="coop-stat-num">6</strong>
-                <span className="coop-stat-lbl">Harvesters</span>
-              </div>
-              <div className="coop-stat-cell">
-                <strong className="coop-stat-num">20+</strong>
-                <span className="coop-stat-lbl">Implements</span>
-              </div>
-              <div className="coop-stat-cell">
-                <strong className="coop-stat-num">24/7</strong>
-                <span className="coop-stat-lbl">Happy<br />Farmers</span>
-              </div>
-            </div>
-
-            <p className="coop-floating-quote">
-              Fast, reliable, and<br />
-              shared by our<br />
-              community.
-            </p>
-          </aside>
+        {/* Right Column: Info Hub Card */}
+        <div className="coop-right-col">
+          <LoginInfoHub tab={infoTab} onTabChange={setInfoTab} fleet={fleet} website={website}
+            support={{ ...organization, phone: organization.phone || support.phone, email: organization.email || support.email }} />
+          {(website.announcement || organization.name || organization.description || website.bylaws || website.policy) && (
+            <section className="coop-portal-information" aria-label="Cooperative information">
+              {website.announcement && <p>{website.announcement}</p>}
+              {organization.name && <h2>{organization.name}</h2>}
+              {organization.description && <p>{organization.description}</p>}
+              {website.bylaws && <details><summary>Cooperative bylaws</summary><p>{website.bylaws}</p></details>}
+              {website.policy && <details><summary>Cooperative policies</summary><p>{website.policy}</p></details>}
+            </section>
+          )}
         </div>
       </main>
 
-      {/* Mobile-Friendly Navigation & Copyright Footer */}
+      {/* Mobile Copyright Footer */}
       <footer className="coop-mobile-footer">
-        <div className="coop-mobile-links">
-          <a href="#machinery" className="coop-mobile-link">Fleet</a>
-          <span className="coop-dot-sep">•</span>
-          <a href="#how-it-works" className="coop-mobile-link">How It Works</a>
-          <span className="coop-dot-sep">•</span>
-          <a href="#cooperative" className="coop-mobile-link">Benefits</a>
-          <span className="coop-dot-sep">•</span>
-          <a href="#contact" className="coop-mobile-link">Contact</a>
-        </div>
         <p className="coop-mobile-copy">
-          © {new Date().getFullYear()} KIMPC Cooperative Machinery Rental • All rights reserved
+          {website.footer || `© ${new Date().getFullYear()} KIMPC Cooperative Machinery Rental • All rights reserved`}
         </p>
       </footer>
     </div>

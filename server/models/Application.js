@@ -36,6 +36,7 @@ const applicationSchema = new mongoose.Schema(
     paymentMethod: { type: String, default: "Cash" },
     cashPaymentOption: { type: String, default: "" },
     gcashProof: { type: String, default: "" },
+    verifiedGcashReference: { type: String, unique: true, sparse: true },
     gcashOcr: {
       referenceNumber: { type: String, default: "" },
       amount: { type: Number, default: null },
@@ -48,13 +49,27 @@ const applicationSchema = new mongoose.Schema(
       scannedAt: { type: Date, default: null },
       source: { type: String, default: "" },
     },
+    // Manager override recorded when approving despite failed GCash receipt verification (BUG-031)
+    paymentVerificationOverride: {
+      overridden: { type: Boolean, default: false },
+      reason: { type: String, default: "" },
+      flags: { type: [String], default: undefined },
+      referenceNumber: { type: String, default: "" },
+      detectedAmount: { type: Number, default: null },
+      expectedAmount: { type: Number, default: null },
+      overriddenBy: { type: String, default: "" },
+      overriddenByEmail: { type: String, default: "" },
+      overriddenAt: { type: Date, default: null },
+    },
     receiptNo: { type: String, default: "" },
     paymentReference: { type: String, default: "" },
     paymentDateTime: { type: String, default: "" },
     receivedBy: { type: String, default: "" },
+    paymentTerms: { type: mongoose.Schema.Types.Mixed, default: undefined },
     paymentHistory: [
       {
         receiptNo: { type: String, default: "" },
+        receiptDetails: { type: mongoose.Schema.Types.Mixed, default: undefined },
         amount: { type: Number, default: 0 },
         paymentMethod: { type: String, default: "Cash" },
         paymentType: { type: String, default: "Rental Payment" },
@@ -84,6 +99,8 @@ const applicationSchema = new mongoose.Schema(
     refunds: [
       {
         refundNo: { type: String, default: "" },
+        approvedBy: { type: String, default: "" },
+        approvedAt: { type: Date, default: null },
         linkedPaymentId: { type: String, default: "" },
         linkedReceiptNo: { type: String, default: "" },
         amount: { type: Number, default: 0 },
@@ -181,6 +198,8 @@ const applicationSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    versionKey: "version",
+    optimisticConcurrency: true,
     toJSON: {
       transform(doc, ret) {
         ret.id = String(ret._id);

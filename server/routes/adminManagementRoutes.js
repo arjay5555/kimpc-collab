@@ -5,9 +5,11 @@ const Transaction = require("../models/Transaction");
 const MachineryUnit = require("../models/MachineryUnit");
 const SystemSetting = require("../models/SystemSetting");
 const authenticate = require("../middleware/authenticate");
+const authManager = require("../middleware/authManager");
 const AuditLog = require("../models/AuditLog");
 const { logAudit, deriveModule, deriveAffectedRecord } = require("../services/auditLogger");
 const { fail, clean, cleanEmail, requireAdmin } = require("./routeHelpers");
+const { sanitizePermissions } = require("../config/managerCoverAccess");
 
 const router = express.Router();
 
@@ -27,6 +29,79 @@ router.use(
 const getAdminEmail = (req) => req.admin?.email || req.user?.email || cleanEmail(req.headers["x-admin-email"]) || "admin";
 
 // ============================================================================
+// 0. MANAGER COVER: let a member act as manager while the manager is on leave
+// ============================================================================
+
+router.put("/admin/accounts/:email/manager-cover", async (req, res) => {
+  try {
+    const targetEmail = cleanEmail(req.params.email);
+    const until = new Date(req.body?.until);
+    if (Number.isNaN(until.getTime()) || until <= new Date()) {
+      return fail(res, 400, "Choose an end date and time in the future.");
+    }
+    const permissions = sanitizePermissions(req.body?.permissions);
+    if (Object.keys(permissions).length === 0) {
+      return fail(res, 400, "Give access to at least one feature.");
+    }
+    const adminEmail = getAdminEmail(req);
+
+    const account = await Account.findOneAndUpdate(
+      { email: targetEmail, role: "member", isSuspended: false, isArchived: { $ne: true } },
+      {
+        $set: { managerCover: { until, permissions, assignedBy: adminEmail, assignedAt: new Date() } },
+        $inc: { version: 1 },
+      },
+      { new: true }
+    );
+    if (!account) return fail(res, 404, "Only active member accounts can be assigned manager access.");
+
+    await logAudit({
+      action: "MANAGER_COVER_ASSIGNED",
+      actorEmail: adminEmail,
+      actorRole: "admin",
+      targetEmail: account.email,
+      targetName: account.fullName,
+      targetRole: account.role,
+      details: `Administrator granted "${account.fullName}" (${account.email}) temporary manager access until ${until.toISOString()}: ${Object.entries(permissions).map(([f, l]) => `${f}=${l}`).join(", ")}.`,
+      req,
+    });
+    res.json({ ok: true, account });
+  } catch (error) {
+    console.error("Manager cover assign error:", error);
+    res.status(500).json({ error: "Failed to assign manager access." });
+  }
+});
+
+router.delete("/admin/accounts/:email/manager-cover", async (req, res) => {
+  try {
+    const targetEmail = cleanEmail(req.params.email);
+    const adminEmail = getAdminEmail(req);
+
+    const account = await Account.findOneAndUpdate(
+      { email: targetEmail, role: "member" },
+      { $set: { "managerCover.until": null }, $inc: { version: 1 } },
+      { new: true }
+    );
+    if (!account) return fail(res, 404, "Member account not found.");
+
+    await logAudit({
+      action: "MANAGER_COVER_REVOKED",
+      actorEmail: adminEmail,
+      actorRole: "admin",
+      targetEmail: account.email,
+      targetName: account.fullName,
+      targetRole: account.role,
+      details: `Administrator revoked temporary manager access for "${account.fullName}" (${account.email}).`,
+      req,
+    });
+    res.json({ ok: true, account });
+  } catch (error) {
+    console.error("Manager cover revoke error:", error);
+    res.status(500).json({ error: "Failed to revoke manager access." });
+  }
+});
+
+// ============================================================================
 // 1. ACCOUNT VERIFICATION & ACTIVATION MANAGEMENT
 // ============================================================================
 
@@ -38,6 +113,11 @@ const findAccountQuery = (email) => ({
   ],
 });
 
+async function statusChangeFailed(email, res) {
+  if (!await Account.exists(findAccountQuery(email))) return fail(res, 404, "Account not found in cooperative database.");
+  return fail(res, 409, "The account holder must activate their email before the status can be changed.");
+}
+
 // Verify & Activate a newly registered or suspended account
 router.all(["/admin/accounts/:email/activate", "/accounts/:email/activate"], async (req, res) => {
   try {
@@ -45,18 +125,18 @@ router.all(["/admin/accounts/:email/activate", "/accounts/:email/activate"], asy
     const adminEmail = getAdminEmail(req);
 
     const account = await Account.findOneAndUpdate(
-      findAccountQuery(targetEmail),
+      { ...findAccountQuery(targetEmail), emailVerified: true },
       {
-        emailVerified: true,
         verificationStatus: "verified",
         isSuspended: false,
         verifiedAt: new Date(),
         suspensionReason: "",
+        $inc: { version: 1 },
       },
       { new: true }
     );
 
-    if (!account) return fail(res, 404, "Account not found in cooperative database.");
+    if (!account) return statusChangeFailed(targetEmail, res);
 
     await logAudit({
       action: "ACCOUNT_ACTIVATED",
@@ -89,16 +169,17 @@ router.all(["/admin/accounts/:email/deactivate", "/accounts/:email/deactivate"],
     const reason = clean(req.body?.reason || "Deactivated by administrator");
 
     const account = await Account.findOneAndUpdate(
-      findAccountQuery(targetEmail),
+      { ...findAccountQuery(targetEmail), emailVerified: true },
       {
         isSuspended: true,
         suspendedAt: new Date(),
         suspensionReason: reason,
+        $inc: { version: 1 },
       },
       { new: true }
     );
 
-    if (!account) return fail(res, 404, "Account not found in cooperative database.");
+    if (!account) return statusChangeFailed(targetEmail, res);
 
     await logAudit({
       action: "ACCOUNT_DEACTIVATED",
@@ -125,18 +206,18 @@ router.all(["/admin/accounts/:email/verify", "/accounts/:email/verify"], async (
     const adminEmail = getAdminEmail(req);
 
     const account = await Account.findOneAndUpdate(
-      findAccountQuery(targetEmail),
+      { ...findAccountQuery(targetEmail), emailVerified: true },
       {
-        emailVerified: true,
         verificationStatus: "verified",
         isSuspended: false,
         verifiedAt: new Date(),
         suspensionReason: "",
+        $inc: { version: 1 },
       },
       { new: true }
     );
 
-    if (!account) return fail(res, 404, "Account not found in cooperative database.");
+    if (!account) return statusChangeFailed(targetEmail, res);
 
     await logAudit({
       action: "ACCOUNT_VERIFIED_AND_ACTIVATED",
@@ -164,17 +245,17 @@ router.all(["/admin/accounts/:email/decline", "/accounts/:email/decline"], async
     const reason = clean(req.body?.reason || "Application declined by administrator");
 
     const account = await Account.findOneAndUpdate(
-      findAccountQuery(targetEmail),
+      { ...findAccountQuery(targetEmail), emailVerified: true },
       {
-        emailVerified: false,
         verificationStatus: "declined",
         isSuspended: true,
         suspensionReason: reason,
+        $inc: { version: 1 },
       },
       { new: true }
     );
 
-    if (!account) return fail(res, 404, "Account not found in cooperative database.");
+    if (!account) return statusChangeFailed(targetEmail, res);
 
     await logAudit({
       action: "ACCOUNT_REGISTRATION_DECLINED",
@@ -205,22 +286,25 @@ router.all(["/admin/accounts/:email/toggle-active", "/accounts/:email/toggle-act
     }
 
     const existing = await Account.findOne(findAccountQuery(targetEmail));
-    if (!existing) return fail(res, 404, "Account not found in cooperative database.");
+    if (!existing || !existing.emailVerified) return statusChangeFailed(targetEmail, res);
 
     // Toggle suspended state (deactivated = isSuspended: true)
     const newSuspendedState = !existing.isSuspended;
     const reason = clean(req.body?.reason || (newSuspendedState ? "Deactivated by administrator" : ""));
 
     const account = await Account.findOneAndUpdate(
-      { _id: existing._id },
+      { _id: existing._id, emailVerified: true },
       {
         isSuspended: newSuspendedState,
         suspendedAt: newSuspendedState ? new Date() : null,
         suspensionReason: newSuspendedState ? reason : "",
-        ...(newSuspendedState ? {} : { verificationStatus: "verified", emailVerified: true }),
+        ...(newSuspendedState ? {} : { verificationStatus: "verified" }),
+        $inc: { version: 1 },
       },
       { new: true }
     );
+
+    if (!account) return statusChangeFailed(targetEmail, res);
 
     await logAudit({
       action: newSuspendedState ? "ACCOUNT_DEACTIVATED" : "ACCOUNT_ACTIVATED",
@@ -243,342 +327,6 @@ router.all(["/admin/accounts/:email/toggle-active", "/accounts/:email/toggle-act
   } catch (error) {
     console.error("Toggle active error:", error);
     res.status(500).json({ error: error.message || "Failed to update account status." });
-  }
-});
-
-// ============================================================================
-// 2. ROLE PERMISSIONS MANAGEMENT
-// ============================================================================
-
-const DEFAULT_PERMISSIONS = {
-  member: {
-    canViewCatalog: true,
-    canBookEquipment: true,
-    canViewOwnApplications: true,
-    canCancelPendingBookings: true,
-    canManageFleet: false,
-    canApproveBookings: false,
-    canManageAccounts: false,
-    canViewFinancialReports: false,
-    canManagePolicies: false,
-    canManageBackups: false,
-  },
-  manager: {
-    canViewCatalog: true,
-    canBookEquipment: true,
-    canViewOwnApplications: true,
-    canCancelPendingBookings: true,
-    canManageFleet: true,
-    canApproveBookings: true,
-    canManageAccounts: false,
-    canViewFinancialReports: true,
-    canManagePolicies: false,
-    canManageBackups: false,
-  },
-  admin: {
-    canViewCatalog: true,
-    canBookEquipment: true,
-    canViewOwnApplications: true,
-    canCancelPendingBookings: true,
-    canManageFleet: true,
-    canApproveBookings: true,
-    canManageAccounts: true,
-    canViewFinancialReports: true,
-    canManagePolicies: true,
-    canManageBackups: true,
-  },
-};
-
-// Get current role permissions matrix
-router.get("/admin/permissions", async (req, res) => {
-  try {
-    const setting = await SystemSetting.findOne({ key: "role_permissions" });
-    res.json(setting ? setting.value : DEFAULT_PERMISSIONS);
-  } catch (error) {
-    console.error("Fetch permissions error:", error);
-    res.status(500).json({ error: "Failed to fetch role permissions." });
-  }
-});
-
-// Update role permissions matrix
-router.post("/admin/permissions", async (req, res) => {
-  try {
-    const newPermissions = req.body.permissions;
-    if (!newPermissions || typeof newPermissions !== "object") {
-      return fail(res, 400, "Valid permissions object is required.");
-    }
-
-    await SystemSetting.findOneAndUpdate(
-      { key: "role_permissions" },
-      {
-        key: "role_permissions",
-        value: newPermissions,
-        description: "Role-based access control permissions matrix",
-        updatedBy: getAdminEmail(req),
-      },
-      { upsert: true, new: true }
-    );
-
-    await logAudit({
-      action: "ROLE_PERMISSIONS_UPDATED",
-      actorEmail: getAdminEmail(req),
-      actorRole: "admin",
-      details: "Administrator updated role-based access control (RBAC) permissions matrix for Member, Manager, and Admin roles.",
-      req,
-    });
-
-    res.json({ ok: true, permissions: newPermissions, message: "Role permissions saved successfully." });
-  } catch (error) {
-    console.error("Save permissions error:", error);
-    res.status(500).json({ error: "Failed to save role permissions." });
-  }
-});
-
-// ============================================================================
-// 3. DEPOSIT REQUIREMENTS & CANCELLATION POLICIES
-// ============================================================================
-
-const DEFAULT_DEPOSIT_POLICIES = {
-  depositRequirementType: "percentage", // "percentage" | "flat"
-  depositPercentage: 20,
-  depositFlatAmount: 1000,
-  depositPaymentWindowHours: 24,
-  depositRefundWindowDays: 3,
-  freeCancellationHours: 48,
-  lateCancellationFeePercent: 15,
-  sameDayCancellationFeePercent: 50,
-  allowWeatherEmergencyCancellation: true,
-  inspectionCheckRequiredForDepositRefund: true,
-  policyNotes: "Security deposits are held until equipment return inspection verifies operational condition without damage.",
-};
-
-// Get deposit and cancellation policies
-router.get("/admin/deposit-cancellation-policies", async (req, res) => {
-  try {
-    const setting = await SystemSetting.findOne({ key: "deposit_cancellation_policies" });
-    res.json(setting ? setting.value : DEFAULT_DEPOSIT_POLICIES);
-  } catch (error) {
-    console.error("Fetch policies error:", error);
-    res.status(500).json({ error: "Failed to fetch deposit and cancellation policies." });
-  }
-});
-
-// Update deposit and cancellation policies
-router.post("/admin/deposit-cancellation-policies", async (req, res) => {
-  try {
-    const policies = req.body.policies;
-    if (!policies || typeof policies !== "object") {
-      return fail(res, 400, "Valid policies object is required.");
-    }
-
-    await SystemSetting.findOneAndUpdate(
-      { key: "deposit_cancellation_policies" },
-      {
-        key: "deposit_cancellation_policies",
-        value: policies,
-        description: "Cooperative machinery deposit requirements and booking cancellation rules",
-        updatedBy: getAdminEmail(req),
-      },
-      { upsert: true, new: true }
-    );
-
-    await logAudit({
-      action: "DEPOSIT_CANCELLATION_POLICY_UPDATED",
-      module: "Financial Policies",
-      affectedRecord: "Deposit and Cancellation Policies",
-      actorEmail: getAdminEmail(req),
-      actorRole: "admin",
-      details: `Administrator updated deposit requirements (${policies.depositPercentage}%) and cancellation policies (${policies.freeCancellationHours}h notice).`,
-      req,
-    });
-
-    res.json({ ok: true, policies, message: "Deposit requirements and cancellation policies updated." });
-  } catch (error) {
-    console.error("Save policies error:", error);
-    res.status(500).json({ error: "Failed to update deposit and cancellation policies." });
-  }
-});
-
-// ============================================================================
-// 4. ACCEPTED PAYMENT METHODS & PAYMENT INSTRUCTIONS
-// ============================================================================
-
-const DEFAULT_PAYMENT_METHODS = {
-  methods: [
-    {
-      id: "gcash",
-      name: "GCash",
-      enabled: true,
-      accountName: "KIMPC Operations",
-      accountNumber: "0917-889-1234",
-      qrCodeUrl: "",
-      instructions: "Send payment via GCash Express Send. Take a screenshot of the receipt and submit reference number.",
-    },
-    {
-      id: "maya",
-      name: "Maya",
-      enabled: true,
-      accountName: "KIMPC Official",
-      accountNumber: "0918-990-5678",
-      qrCodeUrl: "",
-      instructions: "Transfer to Maya Wallet. Keep the confirmation SMS or reference ID for verification.",
-    },
-    {
-      id: "bank_bdo",
-      name: "BDO Bank Transfer",
-      enabled: true,
-      accountName: "Kalilangan Irrigators Multi-Purpose Cooperative",
-      accountNumber: "0012-3456-7890",
-      branch: "Malaybalay Branch",
-      instructions: "Perform bank transfer or cash deposit. Upload transaction slip with your Cooperative ID.",
-    },
-    {
-      id: "bank_landbank",
-      name: "Landbank of the Philippines",
-      enabled: true,
-      accountName: "Kalilangan Irrigators MPC",
-      accountNumber: "0871-2345-67",
-      branch: "Kalilangan Field Branch",
-      instructions: "Direct deposit or Landbank iAccess transfer. Mention member ID in transaction remarks.",
-    },
-    {
-      id: "cash_office",
-      name: "Cash / Over-The-Counter (Coop Office)",
-      enabled: true,
-      accountName: "Cooperative Treasury Office",
-      accountNumber: "Front Desk Cashier",
-      instructions: "Pay in person at the KIMPC Main Office, Kalilangan, Bukidnon (Mon-Fri 8:00 AM - 5:00 PM).",
-    },
-  ],
-  generalInstructions: "All equipment rental deposits and final rental fees must be cleared prior to dispatch. Reference numbers must match the amount specified on the official booking invoice.",
-};
-
-// Get accepted payment methods and instructions
-router.get("/admin/payment-methods", async (req, res) => {
-  try {
-    const setting = await SystemSetting.findOne({ key: "payment_methods_instructions" });
-    res.json(setting ? setting.value : DEFAULT_PAYMENT_METHODS);
-  } catch (error) {
-    console.error("Fetch payment methods error:", error);
-    res.status(500).json({ error: "Failed to fetch payment methods." });
-  }
-});
-
-// Update accepted payment methods and instructions
-router.post("/admin/payment-methods", async (req, res) => {
-  try {
-    const data = req.body.paymentData;
-    if (!data || !Array.isArray(data.methods)) {
-      return fail(res, 400, "Valid payment data with methods array is required.");
-    }
-
-    await SystemSetting.findOneAndUpdate(
-      { key: "payment_methods_instructions" },
-      {
-        key: "payment_methods_instructions",
-        value: data,
-        description: "Accepted payment channels, accounts, and member checkout instructions",
-        updatedBy: getAdminEmail(req),
-      },
-      { upsert: true, new: true }
-    );
-
-    await logAudit({
-      action: "PAYMENT_METHODS_UPDATED",
-      actorEmail: getAdminEmail(req),
-      actorRole: "admin",
-      details: "Administrator updated accepted payment methods and payment instructions.",
-      req,
-    });
-
-    res.json({ ok: true, paymentData: data, message: "Payment methods and instructions saved successfully." });
-  } catch (error) {
-    console.error("Save payment methods error:", error);
-    res.status(500).json({ error: "Failed to save payment methods." });
-  }
-});
-
-// ============================================================================
-// 5. REFUNDS REVIEW & AUTHORIZED PAYMENT CORRECTIONS
-// ============================================================================
-
-// Get list of refunds and authorized payment corrections
-router.get("/admin/refunds", async (req, res) => {
-  try {
-    // Fetch transactions that are refunds or corrections
-    const refundTransactions = await Transaction.find({
-      type: { $in: ["Deposit Refund", "Refund", "Credit Adjustment", "Payment Correction", "Fee Waiver"] },
-    })
-      .sort({ createdAt: -1 })
-      .lean();
-
-    // Fetch applications with pending cancellation or refund requested
-    const applicationsWithRefunds = await Application.find({
-      status: { $in: ["Cancelled", "Rejected"] },
-    })
-      .sort({ updatedAt: -1 })
-      .limit(30)
-      .lean();
-
-    res.json({
-      transactions: refundTransactions,
-      cancellations: applicationsWithRefunds,
-    });
-  } catch (error) {
-    console.error("Fetch refunds error:", error);
-    res.status(500).json({ error: "Failed to fetch refunds." });
-  }
-});
-
-// Record an authorized payment correction or manual refund with a mandatory reason
-router.post("/admin/payment-corrections", async (req, res) => {
-  try {
-    const farmer = clean(req.body.farmer);
-    const equipment = clean(req.body.equipment || "Cooperative Account");
-    const amount = Number(req.body.amount);
-    const type = clean(req.body.type || "Payment Correction");
-    const paymentMethod = clean(req.body.paymentMethod || "Bank Transfer");
-    const reason = clean(req.body.reason);
-
-    if (!farmer) return fail(res, 400, "Member name or account is required.");
-    if (isNaN(amount) || amount <= 0) return fail(res, 400, "A valid positive correction amount is required.");
-    if (!reason || reason.trim().length < 5) {
-      return fail(res, 400, "A detailed authorized reason is required for all payment corrections.");
-    }
-
-    const txId = `CORR-${Date.now().toString().slice(-6)}`;
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-
-    const newTx = await Transaction.create({
-      txId,
-      time: timeStr,
-      farmer,
-      equipment,
-      type,
-      amount,
-      paymentMethod,
-      status: "Completed",
-      notes: `Authorized by ${getAdminEmail(req)}. Reason: ${reason}`,
-    });
-
-    await logAudit({
-      action: "PAYMENT_CORRECTION_RECORDED",
-      actorEmail: getAdminEmail(req),
-      actorRole: "admin",
-      targetName: farmer,
-      details: `Administrator recorded authorized ${type} of ₱${amount.toLocaleString()} for ${farmer}. Reason: ${reason} (TxID: ${txId})`,
-      req,
-    });
-
-    res.status(201).json({
-      ok: true,
-      transaction: newTx,
-      message: `Authorized ${type} of ₱${amount.toLocaleString()} recorded successfully.`,
-    });
-  } catch (error) {
-    console.error("Record payment correction error:", error);
-    res.status(500).json({ error: "Failed to record payment correction." });
   }
 });
 
@@ -793,6 +541,9 @@ router.get("/admin/reports", async (req, res) => {
     let dateFilter = {};
     const now = new Date();
 
+    if ((startDate && Number.isNaN(new Date(startDate).getTime())) || (endDate && Number.isNaN(new Date(endDate).getTime()))) {
+      return res.status(400).json({ error: "Invalid startDate or endDate." });
+    }
     if (startDate && endDate) {
       dateFilter = {
         createdAt: {
@@ -897,19 +648,35 @@ router.get("/admin/reports", async (req, res) => {
 // 7. SYSTEM AUDIT LOGS ENDPOINTS (ADMIN ONLY)
 // ============================================================================
 
-router.get("/admin/audit-logs", async (req, res) => {
+router.get("/admin/audit-logs", (req, res) => listAuditLogs(req, res));
+router.get("/manager/audit-logs", authManager, (req, res) => {
+  if (req.user.role !== "manager" || !req.user._id || !req.user.email) {
+    return fail(res, 403, "Manager account required.");
+  }
+  const actorScope = {
+    $or: [
+      { "actor.userId": req.user._id },
+      { "actor.userId": null,
+        $or: [{ actorEmail: cleanEmail(req.user.email) }, { "actor.email": cleanEmail(req.user.email) }] },
+    ],
+  };
+  return listAuditLogs(req, res, actorScope);
+});
+
+async function listAuditLogs(req, res, actorScope) {
+  res.set("Cache-Control", "no-store");
   try {
     const search = clean(req.query.search);
     const moduleFilter = clean(req.query.module);
     const actionFilter = clean(req.query.action);
     const statusFilter = clean(req.query.status);
-    const limit = Math.min(Number(req.query.limit) || 200, 1000);
+    const limit = Math.max(1, Math.min(Math.trunc(Number(req.query.limit) || 200), 1000));
 
-    const query = { isArchived: { $ne: true } };
-    const andClauses = [];
+    const query = { isArchived: req.query.archive === "archived" ? true : { $ne: true } };
+    const andClauses = actorScope ? [actorScope] : [];
 
     if (actionFilter && actionFilter !== "ALL" && actionFilter !== "all") {
-      query.action = { $regex: new RegExp(actionFilter, "i") };
+      query.action = { $regex: new RegExp(String(actionFilter).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") };
     }
     if (statusFilter && statusFilter !== "ALL" && statusFilter !== "all") {
       query.status = statusFilter;
@@ -918,13 +685,13 @@ router.get("/admin/audit-logs", async (req, res) => {
       andClauses.push({
         $or: [
           { module: moduleFilter },
-          { action: { $regex: new RegExp(moduleFilter.split(" ")[0], "i") } },
+          { action: { $regex: new RegExp(String(moduleFilter).split(" ")[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") } },
         ],
       });
     }
 
     if (search) {
-      const searchRegex = { $regex: search, $options: "i" };
+      const searchRegex = { $regex: String(search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" };
       andClauses.push({
         $or: [
           { actorEmail: searchRegex },
@@ -1004,9 +771,12 @@ router.get("/admin/audit-logs", async (req, res) => {
       };
     });
 
-    const total = await AuditLog.countDocuments({ isArchived: { $ne: true } });
-    const successCount = await AuditLog.countDocuments({ isArchived: { $ne: true }, status: "Success" });
-    const failedCount = await AuditLog.countDocuments({ isArchived: { $ne: true }, status: { $in: ["Failed", "Denied"] } });
+    const activeScope = { isArchived: { $ne: true }, ...actorScope };
+    const [total, successCount, failedCount] = await Promise.all([
+      AuditLog.countDocuments(activeScope),
+      AuditLog.countDocuments({ ...activeScope, status: "Success" }),
+      AuditLog.countDocuments({ ...activeScope, status: { $in: ["Failed", "Denied"] } }),
+    ]);
 
     res.json({
       ok: true,
@@ -1022,24 +792,23 @@ router.get("/admin/audit-logs", async (req, res) => {
     console.error("Audit logs query error:", error);
     res.status(500).json({ error: "Failed to fetch audit logs." });
   }
-});
+}
 
 router.delete("/admin/audit-logs", async (req, res) => {
   try {
     const adminEmail = getAdminEmail(req);
-    const count = await AuditLog.countDocuments();
-    await AuditLog.deleteMany({});
+    const { modifiedCount: count } = await AuditLog.updateMany({ isArchived: { $ne: true } }, { $set: { isArchived: true, archivedAt: new Date() } });
     await logAudit({
-      action: "AUDIT_LOGS_PURGED",
+      action: "AUDIT_LOGS_ARCHIVED",
       module: "Security Settings",
       actorEmail: adminEmail,
       actorRole: "admin",
       affectedRecord: `All System Audit Logs (${count} records)`,
-      details: `Administrator purged all ${count} audit trail records from the database.`,
+      details: `Administrator archived ${count} audit trail records from the database.`,
       status: "Success",
       req,
     });
-    res.json({ ok: true, message: `Successfully purged ${count} audit log records.` });
+    res.json({ ok: true, message: `Successfully archived ${count} audit log records.` });
   } catch (error) {
     console.error("Purge audit logs error:", error);
     res.status(500).json({ error: "Failed to purge audit logs." });

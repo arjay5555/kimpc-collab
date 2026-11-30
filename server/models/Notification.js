@@ -9,6 +9,8 @@ const notificationSchema = new mongoose.Schema(
     relatedApplicationId: { type: mongoose.Schema.Types.ObjectId, ref: "Application", default: null },
     dedupeKey: { type: String, default: undefined, unique: true, sparse: true },
     readAt: { type: Date, default: null, index: true },
+    reminderDueAt: { type: Date },
+    reminderAlertAt: { type: Date },
   },
   { timestamps: true }
 );

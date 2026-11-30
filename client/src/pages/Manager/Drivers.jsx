@@ -1,10 +1,14 @@
+import ManagerHistoryButton from "../../components/ManagerHistoryButton";
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import AdminTablePagination from "../../components/AdminTablePagination";
+import { ADMIN_PAGE_SIZE } from "../../utils/adminTablePagination";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
-import { api, getCachedApiData } from "../../services/api";
+import { api, getCachedApiData, onReloadLatest } from "../../services/api";
 import ManagerSidebar from "../../components/ManagerSidebar";
 import ManagerSearchBar from "../../components/ManagerSearchBar";
 import ManagerTopbar from "../../components/ManagerTopbar";
+import { validatePhone, sanitizePhoneInput, PHONE_PLACEHOLDER, PHONE_MAX_LENGTH } from "../../utils/phone";
 import "../../styles/admin-kimpc.css";
 
 // Initial drivers list modeled for KIMPC
@@ -13,7 +17,7 @@ const INITIAL_DRIVERS = [
     id: "d1",
     name: "John Adams",
     email: "john.adams@example.com",
-    phone: "111-222-3333",
+    phone: "09171230001",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=150&q=80",
     address: "742 Evergreen Terrace",
@@ -31,7 +35,7 @@ const INITIAL_DRIVERS = [
     id: "d2",
     name: "Emily Brown",
     email: "emily.brown@example.com",
-    phone: "222-333-4444",
+    phone: "09171230002",
     status: "Sick Leave",
     avatar: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=150&q=80",
     address: "512 Pinecrest Blvd",
@@ -47,7 +51,7 @@ const INITIAL_DRIVERS = [
     id: "d3",
     name: "Michael Clark",
     email: "michael.clark@example.com",
-    phone: "333-444-5555",
+    phone: "09171230003",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=150&q=80",
     address: "88 Market St, Suite 4B",
@@ -64,7 +68,7 @@ const INITIAL_DRIVERS = [
     id: "d4",
     name: "Sarah Davis",
     email: "sarah.davis@example.com",
-    phone: "444-555-6666",
+    phone: "09171230004",
     status: "Half-Day Leave",
     avatar: "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=150&q=80",
     address: "204 Oak Ridge Way",
@@ -80,7 +84,7 @@ const INITIAL_DRIVERS = [
     id: "d5",
     name: "James Evans",
     email: "james.evans@example.com",
-    phone: "555-666-7777",
+    phone: "09171230005",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=crop&w=150&q=80",
     address: "310 Meadow Lane",
@@ -96,7 +100,7 @@ const INITIAL_DRIVERS = [
     id: "d6",
     name: "Laura Fisher",
     email: "laura.fisher@example.com",
-    phone: "666-777-8888",
+    phone: "09171230006",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80",
     address: "95 Westwood Blvd",
@@ -112,7 +116,7 @@ const INITIAL_DRIVERS = [
     id: "d7",
     name: "Robert Gray",
     email: "robert.gray@example.com",
-    phone: "777-888-9999",
+    phone: "09171230007",
     status: "Sick Leave",
     avatar: "https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=150&q=80",
     address: "109 Lakeview Court",
@@ -128,7 +132,7 @@ const INITIAL_DRIVERS = [
     id: "d8",
     name: "Jessica Harris",
     email: "jessica.harris@example.com",
-    phone: "888-999-0000",
+    phone: "09171230008",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=150&q=80",
     address: "420 Maple Drive",
@@ -144,7 +148,7 @@ const INITIAL_DRIVERS = [
     id: "d9",
     name: "Daniel Jackson", // DEFAULT SELECTED IN SCREENSHOT
     email: "daniel.jackson@example.com",
-    phone: "999-000-1111",
+    phone: "09171230009",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=150&q=80",
     address: "123 Elm Street",
@@ -163,7 +167,7 @@ const INITIAL_DRIVERS = [
     id: "d10",
     name: "Olivia King",
     email: "olivia.king@example.com",
-    phone: "000-111-2222",
+    phone: "09171230010",
     status: "On Duty",
     avatar: "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=150&q=80",
     address: "67 Beacon Street",
@@ -179,7 +183,7 @@ const INITIAL_DRIVERS = [
     id: "d11",
     name: "David Lee",
     email: "david.lee@example.com",
-    phone: "111-222-3334",
+    phone: "09171230011",
     status: "Half-Day Leave",
     avatar: "https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?auto=format&fit=crop&w=150&q=80",
     address: "802 Highland Ave",
@@ -416,6 +420,9 @@ export default function Drivers() {
     return Array.isArray(cached) ? cached : (cached?.data || []);
   });
   // Selected driver detail panel (Default: null until selected/clicked)
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [archivedDrivers, setArchivedDrivers] = useState([]);
+  const [driverHistoryMessage, setDriverHistoryMessage] = useState("");
   const [selectedDriver, setSelectedDriver] = useState(null);
   // Live applications / bookings
   const [liveBookings, setLiveBookings] = useState(() => {
@@ -467,6 +474,20 @@ export default function Drivers() {
     };
     fetchData();
   }, []);
+
+  // "Reload latest" after a 409: swap in the server copy (and its version); the open form keeps the user's input.
+  useEffect(
+    () =>
+      onReloadLatest(({ current }) => {
+        const id = String(current?._id || current?.id || "");
+        if (!id) return;
+        const merge = (d) => (d && String(d._id || d.id) === id ? { ...d, ...current, id: d.id, _id: d._id } : d);
+        setDrivers((prev) => prev.map(merge));
+        setEditingDriver(merge);
+        setSelectedDriver(merge);
+      }),
+    []
+  );
 
   // Merge live applications with default mock machinery bookings
   const allBookings = useMemo(() => {
@@ -591,11 +612,13 @@ export default function Drivers() {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterStatus, setFilterStatus] = useState("All");
   const [sortBy, setSortBy] = useState("name_asc");
-  const [pageSize, setPageSize] = useState(() => {
+  const adminPagination = user?.role === "admin";
+  const [preferredPageSize, setPageSize] = useState(() => {
     const saved = localStorage.getItem("kimpc_manager_pageSize");
     return saved ? Number(saved) : 8;
   });
-  const [currentPage, setCurrentPage] = useState(1);
+  const pageSize = adminPagination ? ADMIN_PAGE_SIZE : preferredPageSize;
+  const [requestedPage, setCurrentPage] = useState(1);
   const [financialsOpen, setFinancialsOpen] = useState(false);
 
   // Add / Edit Modal State
@@ -603,6 +626,7 @@ export default function Drivers() {
   const [editingDriver, setEditingDriver] = useState(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const avatarInputRef = useRef(null);
+  const [phoneError, setPhoneError] = useState("");
   const [driverForm, setDriverForm] = useState({
     name: "",
     email: "",
@@ -650,8 +674,21 @@ export default function Drivers() {
   };
 
   // Filtered list
+  useEffect(() => {
+    if (!historyOpen) return;
+    let active = true;
+    api("/drivers?archived=true", { skipCache: true }).then(({ ok, data }) => {
+      if (!active) return;
+      if (ok && Array.isArray(data?.data)) {
+        setArchivedDrivers(data.data.map((driver) => ({ ...driver, id: driver._id })));
+        setDriverHistoryMessage("");
+      } else setDriverHistoryMessage("Could not load archived drivers.");
+    }).catch(() => { if (active) setDriverHistoryMessage("Could not load archived drivers."); });
+    return () => { active = false; };
+  }, [historyOpen]);
+
   const filteredDrivers = useMemo(() => {
-    let result = drivers.filter((d) => {
+    let result = (historyOpen ? archivedDrivers : drivers).filter((d) => {
       const matchesSearch =
         !searchQuery.trim() ||
         d.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -661,7 +698,7 @@ export default function Drivers() {
       const matchesStatus =
         filterStatus === "All" || d.status.toLowerCase() === filterStatus.toLowerCase();
 
-      return matchesSearch && matchesStatus;
+      return matchesSearch && (historyOpen || matchesStatus);
     });
 
     result.sort((a, b) => {
@@ -672,8 +709,9 @@ export default function Drivers() {
     });
 
     return result;
-  }, [drivers, searchQuery, filterStatus, sortBy]);
+  }, [drivers, archivedDrivers, historyOpen, searchQuery, filterStatus, sortBy]);
 
+  const currentPage = adminPagination ? Math.min(requestedPage, Math.max(1, Math.ceil(filteredDrivers.length / pageSize))) : requestedPage;
   const totalPages = Math.ceil(filteredDrivers.length / pageSize) || 1;
   const paginatedDrivers = useMemo(() => {
     return filteredDrivers.slice((currentPage - 1) * pageSize, currentPage * pageSize);
@@ -691,6 +729,21 @@ export default function Drivers() {
       return;
     }
 
+    // Validate PH mobile number (required on create; on edit only when it was changed,
+    // so legacy records with old-format numbers can still be edited).
+    const rawPhone = driverForm.phone.trim();
+    const phoneUnchanged = Boolean(editingDriver) && rawPhone === String(editingDriver.phone || "").trim();
+    let phoneToSave = rawPhone;
+    if (!phoneUnchanged) {
+      const phoneCheck = validatePhone(rawPhone, { required: true });
+      if (!phoneCheck.ok) {
+        setPhoneError(phoneCheck.error);
+        return;
+      }
+      phoneToSave = phoneCheck.value;
+    }
+    setPhoneError("");
+
     if (editingDriver) {
       const targetId = editingDriver._id || editingDriver.id;
       try {
@@ -699,10 +752,11 @@ export default function Drivers() {
           body: {
             name: driverForm.name.trim(),
             email: driverForm.email.trim(),
-            phone: driverForm.phone.trim(),
+            phone: phoneToSave,
             status: driverForm.status,
             address: driverForm.address.trim(),
             avatar: driverForm.avatar.trim() || editingDriver.avatar || "",
+            version: editingDriver.version,
           },
         });
         const saved = res && res.ok ? (res.data?.data || res.data) : null;
@@ -719,7 +773,8 @@ export default function Drivers() {
           setSelectedDriver(normalizedSaved);
           setEditingDriver(null);
           setShowAddModal(false);
-        } else {
+        } else if (!res?.conflict) {
+          // 409 conflicts are shown by the global VersionConflictBanner; keep the form open with the user's input.
           alert(res?.data?.error || "Failed to update driver in database.");
         }
       } catch (err) {
@@ -730,7 +785,7 @@ export default function Drivers() {
       const newD = {
         name: driverForm.name.trim(),
         email: driverForm.email.trim(),
-        phone: driverForm.phone.trim() || "555-000-1234",
+        phone: phoneToSave,
         status: driverForm.status,
         avatar: driverForm.avatar.trim() || "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80",
         address: driverForm.address.trim() || "Kalilangan, Bukidnon",
@@ -776,7 +831,7 @@ export default function Drivers() {
   const handleDeleteDriver = async (driver) => {
     if (!driver) return;
     const targetId = driver._id || driver.id;
-    if (!window.confirm(`Are you sure you want to delete driver "${driver.name}" from the database?`)) return;
+    if (!window.confirm(`Are you sure you want to archive driver "${driver.name}"?`)) return;
     try {
       const res = await api(`/drivers/${targetId}`, { method: "DELETE" });
       if (res && res.ok) {
@@ -785,10 +840,10 @@ export default function Drivers() {
           setSelectedDriver(null);
         }
       } else {
-        alert(res?.data?.error || "Failed to delete driver.");
+        alert(res?.data?.error || "Failed to archive driver.");
       }
     } catch (err) {
-      console.error("Error deleting driver:", err);
+      console.error("Error archiving driver:", err);
     }
   };
 
@@ -842,6 +897,7 @@ export default function Drivers() {
             />
           </div>
 
+          <ManagerHistoryButton subject="Drivers" active={historyOpen} onClick={() => { setHistoryOpen(!historyOpen); setCurrentPage(1); setSelectedDriver(null); }} />
           <button
             className="wz-btn-add-driver"
             onClick={() => {
@@ -854,6 +910,7 @@ export default function Drivers() {
                 address: "Kalilangan, Bukidnon",
                 avatar: "",
               });
+              setPhoneError("");
               setShowAddModal(true);
             }}
           >
@@ -861,6 +918,7 @@ export default function Drivers() {
           </button>
         </div>
 
+        {historyOpen && driverHistoryMessage && <p role="status">{driverHistoryMessage}</p>}
         {/* ================= Body Layout: Driver Directory Table + Driver Detail Panel ================= */}
         <div className="wz-drivers-body-layout">
           {/* Driver Directory Table Card */}
@@ -899,10 +957,10 @@ export default function Drivers() {
                         </td>
 
                         {/* Email */}
-                        <td style={{ color: "#64748b" }}>{d.email}</td>
+                        <td style={{ color: "var(--wz-text-muted, #64748b)" }}>{d.email}</td>
 
                         {/* Phone */}
-                        <td style={{ color: "#64748b" }}>{d.phone}</td>
+                        <td style={{ color: "var(--wz-text-muted, #64748b)" }}>{d.phone}</td>
 
                         {/* Status */}
                         <td>
@@ -927,60 +985,64 @@ export default function Drivers() {
             </div>
 
             {/* Pagination Footer */}
-            <div className="wz-table-footer" style={{ padding: "14px 18px", borderTop: "1px solid var(--wz-border)", background: "#ffffff" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "#64748b" }}>
-                <span>Results per page:</span>
-                <select
-                  className="wz-dropdown-select"
-                  value={pageSize}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    setPageSize(val);
-                    setCurrentPage(1);
-                    localStorage.setItem("kimpc_manager_pageSize", String(val));
-                  }}
-                >
-                  <option value="8">8</option>
-                  <option value="16">16</option>
-                  <option value="24">24</option>
-                  <option value="50">50</option>
-                </select>
-                <span style={{ marginLeft: "12px" }}>
-                  Showing {filteredDrivers.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
-                  {Math.min(currentPage * pageSize, filteredDrivers.length)} of {filteredDrivers.length} drivers
-                </span>
-              </div>
-
-              <div className="wz-pagination-btns">
-                <button
-                  className="wz-page-btn"
-                  disabled={currentPage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  title="Previous Page"
-                >
-                  &lt;
-                </button>
-
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-                  <button
-                    key={p}
-                    className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
-                    onClick={() => setCurrentPage(p)}
+            {adminPagination ? (
+              <AdminTablePagination label="Drivers" page={currentPage} total={filteredDrivers.length} onPageChange={setCurrentPage} />
+            ) : (
+              <div className="wz-table-footer" style={{ padding: "14px 18px", borderTop: "1px solid var(--wz-border)", background: "#ffffff" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", color: "var(--wz-text-muted, #64748b)" }}>
+                  <span>Results per page:</span>
+                  <select
+                    className="wz-dropdown-select"
+                    value={pageSize}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setPageSize(val);
+                      setCurrentPage(1);
+                      localStorage.setItem("kimpc_manager_pageSize", String(val));
+                    }}
                   >
-                    {p}
-                  </button>
-                ))}
+                    <option value="8">8</option>
+                    <option value="16">16</option>
+                    <option value="24">24</option>
+                    <option value="50">50</option>
+                  </select>
+                  <span style={{ marginLeft: "12px" }}>
+                    Showing {filteredDrivers.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
+                    {Math.min(currentPage * pageSize, filteredDrivers.length)} of {filteredDrivers.length} drivers
+                  </span>
+                </div>
 
-                <button
-                  className="wz-page-btn"
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  title="Next Page"
-                >
-                  &gt;
-                </button>
+                <div className="wz-pagination-btns">
+                  <button
+                    className="wz-page-btn"
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    title="Previous Page"
+                  >
+                    &lt;
+                  </button>
+
+                  {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+                    <button
+                      key={p}
+                      className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
+                      onClick={() => setCurrentPage(p)}
+                    >
+                      {p}
+                    </button>
+                  ))}
+
+                  <button
+                    className="wz-page-btn"
+                    disabled={currentPage >= totalPages}
+onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    title="Next Page"
+                  >
+                    &gt;
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           {/* ================= Right Sidebar: Driver Detail Profile & Schedule ================= */}
@@ -1013,13 +1075,15 @@ export default function Drivers() {
 
                 <div className="wz-driver-profile-actions">
                   <button
+                    disabled={historyOpen}
                     className="wz-btn-driver-ban"
-                    title="Delete Driver"
+                    title="Archive driver"
                     onClick={() => handleDeleteDriver(selectedDriver)}
                   >
-                    🗑
+                    Archive
                   </button>
                   <button
+                    disabled={historyOpen}
                     className="wz-btn-driver-edit"
                     title="Edit Driver Profile"
                     onClick={() => {
@@ -1032,6 +1096,7 @@ export default function Drivers() {
                         address: selectedDriver.address || "Kalilangan, Bukidnon",
                         avatar: selectedDriver.avatar || "",
                       });
+                      setPhoneError("");
                       setShowAddModal(true);
                     }}
                   >
@@ -1248,7 +1313,7 @@ export default function Drivers() {
         >
           <div className="wz-modal-content" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
-              <h3 style={{ margin: 0, fontSize: "1.2rem", fontWeight: "800", color: "#0f172a" }}>
+              <h3 style={{ margin: 0, fontSize: "1.2rem", fontWeight: "800", color: "var(--wz-text-main, #0f172a)" }}>
                 {editingDriver ? "Edit Driver Profile" : "Add New Driver"}
               </h3>
               <button
@@ -1256,7 +1321,7 @@ export default function Drivers() {
                   setShowAddModal(false);
                   setEditingDriver(null);
                 }}
-                style={{ background: "none", border: "none", fontSize: "1.3rem", cursor: "pointer", color: "#94a3b8" }}
+                style={{ background: "none", border: "none", fontSize: "1.3rem", cursor: "pointer", color: "var(--wz-text-muted, #94a3b8)" }}
               >
                 &times;
               </button>
@@ -1362,7 +1427,7 @@ export default function Drivers() {
                     >
                       {uploadingAvatar ? "Uploading..." : driverForm.avatar ? "Change Photo" : "Upload Photo"}
                     </button>
-                    <span style={{ fontSize: "0.72rem", color: "#64748b" }}>JPG, PNG, WebP (Max 5MB)</span>
+                    <span style={{ fontSize: "0.72rem", color: "var(--wz-text-muted, #64748b)" }}>JPG, PNG, WebP (Max 5MB)</span>
                   </div>
                   <input
                     type="text"
@@ -1381,7 +1446,7 @@ export default function Drivers() {
               </div>
 
               <div style={{ marginBottom: "12px" }}>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: "600", color: "#475569", marginBottom: "5px" }}>
+                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: "600", color: "var(--wz-text-muted, #475569)", marginBottom: "5px" }}>
                   Driver Full Name
                 </label>
                 <input
@@ -1396,7 +1461,7 @@ export default function Drivers() {
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", marginBottom: "12px" }}>
                 <div>
-                  <label style={{ display: "block", fontSize: "0.82rem", fontWeight: "600", color: "#475569", marginBottom: "5px" }}>
+                  <label style={{ display: "block", fontSize: "0.82rem", fontWeight: "600", color: "var(--wz-text-muted, #475569)", marginBottom: "5px" }}>
                     Email Address
                   </label>
                   <input
@@ -1409,22 +1474,32 @@ export default function Drivers() {
                   />
                 </div>
                 <div>
-                  <label style={{ display: "block", fontSize: "0.82rem", fontWeight: "600", color: "#475569", marginBottom: "5px" }}>
+                  <label style={{ display: "block", fontSize: "0.82rem", fontWeight: "600", color: "var(--wz-text-muted, #475569)", marginBottom: "5px" }}>
                     Phone Number
                   </label>
                   <input
-                    type="text"
-                    placeholder="999-000-1111"
+                    type="tel"
+                    inputMode="tel"
+                    required
+                    maxLength={PHONE_MAX_LENGTH}
+                    placeholder={PHONE_PLACEHOLDER}
                     value={driverForm.phone}
-                    onChange={(e) => setDriverForm({ ...driverForm, phone: e.target.value })}
-                    style={{ width: "100%", padding: "9px 12px", border: "1px solid #cbd5e1", borderRadius: "8px", fontSize: "0.86rem" }}
+                    onChange={(e) => {
+                      setDriverForm({ ...driverForm, phone: sanitizePhoneInput(e.target.value) });
+                      if (phoneError) setPhoneError("");
+                    }}
+                    aria-invalid={Boolean(phoneError)}
+                    style={{ width: "100%", padding: "9px 12px", border: `1px solid ${phoneError ? "#dc2626" : "#cbd5e1"}`, borderRadius: "8px", fontSize: "0.86rem" }}
                   />
+                  {phoneError && (
+                    <div style={{ marginTop: "4px", fontSize: "0.75rem", color: "#dc2626" }}>{phoneError}</div>
+                  )}
                 </div>
               </div>
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", marginBottom: "16px" }}>
                 <div>
-                  <label style={{ display: "block", fontSize: "0.82rem", fontWeight: "600", color: "#475569", marginBottom: "5px" }}>
+                  <label style={{ display: "block", fontSize: "0.82rem", fontWeight: "600", color: "var(--wz-text-muted, #475569)", marginBottom: "5px" }}>
                     Duty Status
                   </label>
                   <select
@@ -1438,7 +1513,7 @@ export default function Drivers() {
                   </select>
                 </div>
                 <div>
-                  <label style={{ display: "block", fontSize: "0.82rem", fontWeight: "600", color: "#475569", marginBottom: "5px" }}>
+                  <label style={{ display: "block", fontSize: "0.82rem", fontWeight: "600", color: "var(--wz-text-muted, #475569)", marginBottom: "5px" }}>
                     Address
                   </label>
                   <input
@@ -1463,7 +1538,7 @@ export default function Drivers() {
                     borderRadius: "8px",
                     border: "1px solid #cbd5e1",
                     background: "#fff",
-                    color: "#475569",
+                    color: "var(--wz-text-muted, #475569)",
                     fontWeight: "600",
                     cursor: "pointer",
                   }}

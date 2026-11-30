@@ -1,9 +1,11 @@
 import React from "react";
 import { Link, useLocation } from "react-router-dom";
+import { useSidebarDrawerBehavior, SidebarDrawerBackdrop, setSidebarDrawerOpen, SIDEBAR_DRAWER_ID } from "./SidebarDrawer";
 
 export default function MemberSidebar() {
   const location = useLocation();
   const currentPath = location.pathname;
+  const drawerOpen = useSidebarDrawerBehavior();
 
   const isDashboardActive = currentPath === "/member";
   const isBookActive = currentPath === "/member/book" || currentPath.startsWith("/member/book/");
@@ -15,7 +17,24 @@ export default function MemberSidebar() {
   return (
     <>
       {/* Desktop Sidebar (hidden on phone screen <= 768px via CSS) */}
-      <aside className="wz-sidebar member-desktop-sidebar">
+      <SidebarDrawerBackdrop open={drawerOpen} />
+      <aside
+        id={SIDEBAR_DRAWER_ID}
+        className={`wz-sidebar member-desktop-sidebar ${drawerOpen ? "is-open" : ""}`}
+        aria-label="Main navigation"
+        onClick={(e) => { if (e.target.closest("a")) setSidebarDrawerOpen(false); }}
+      >
+        <button
+          type="button"
+          className="wz-sidebar-close"
+          aria-label="Close navigation menu"
+          onClick={() => setSidebarDrawerOpen(false)}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
         {/* Brand Header */}
         <Link
           to="/member"
@@ -23,7 +42,7 @@ export default function MemberSidebar() {
           style={{ display: "flex", alignItems: "center", gap: "8px", textDecoration: "none" }}
         >
           <img
-            src="/images/kimpc logo.png"
+            src="/api/public/system-logo"
             alt="KIMPC Logo"
             style={{ width: "28px", height: "28px", objectFit: "contain", borderRadius: "6px" }}
           />

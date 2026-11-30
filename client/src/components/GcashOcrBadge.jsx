@@ -4,6 +4,7 @@ export default function GcashOcrBadge({
   ocr,
   scanning = false,
   error = "",
+  unavailable = false,
   expectedAmount = null,
   onScanClick = null,
   onApplyToForm = null,
@@ -30,15 +31,18 @@ export default function GcashOcrBadge({
   }
 
   if (error) {
+    // Scanner unavailable (not configured / provider down) is informational: manual entry still works.
+    const isUnavailable = unavailable || /scanning is unavailable/i.test(String(error));
     return (
       <div
+        role="status"
         style={{
           marginTop: "8px",
           padding: "8px 12px",
           borderRadius: "8px",
-          background: "#fef2f2",
-          border: "1px solid #fecaca",
-          color: "#b91c1c",
+          background: isUnavailable ? "#f8fafc" : "#fffbeb",
+          border: `1px solid ${isUnavailable ? "#cbd5e1" : "#fde68a"}`,
+          color: isUnavailable ? "#334155" : "#92400e",
           fontSize: "0.78rem",
           display: "flex",
           justifyContent: "space-between",
@@ -47,8 +51,8 @@ export default function GcashOcrBadge({
           flexWrap: "wrap",
         }}
       >
-        <span>OCR scan note: {error}</span>
-        {onScanClick && (
+        <span>{error}</span>
+        {onScanClick && !isUnavailable && (
           <button
             type="button"
             onClick={onScanClick}
@@ -154,7 +158,7 @@ export default function GcashOcrBadge({
         </span>
         {ocr.dateTime && (
           <span>
-            <strong>Date:</strong> {ocr.dateTime}
+            <strong>Date and time:</strong> {ocr.dateTime}
           </span>
         )}
       </div>

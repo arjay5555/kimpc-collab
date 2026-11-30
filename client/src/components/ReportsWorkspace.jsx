@@ -1,5 +1,12 @@
+import ReportPaperView, { ReportPaperSize, ReportViewToggle } from "./ReportPaperPreview";
+import { readStoredExpenses } from "../utils/expenseStorage";
+import { getCoverPermissions } from "../services/coverAccess";
 import React, { useState, useEffect, useMemo } from "react";
+import { useAuth } from "../context/AuthContext";
+import AdminTablePagination from "./AdminTablePagination";
+import { ADMIN_PAGE_SIZE } from "../utils/adminTablePagination";
 import { api, getAuthToken } from "../services/api";
+import { downloadReportCsv } from "../utils/adminReportExport";
 import "../styles/admin-kimpc.css";
 
 const REPORT_TYPES = [
@@ -7,6 +14,25 @@ const REPORT_TYPES = [
   { value: "machinery_usage", label: "Machinery Usage" },
   { value: "financial_summary", label: "Financial Summary" },
 ];
+
+const CSV_COLUMNS = {
+  booking: [["Booking ID", "bookingId"], ["Member", "memberName"], ["Machinery", "equipment"],
+    ["Rental period", "rentalDates"], ["Days", "daysCount"], ["Total fee (PHP)", "totalAmount"], ["Status", "status"], ["Return", "returnStatus"]],
+  machinery_usage: [["Asset code", "unitId"], ["Machinery", "unitName"], ["Category", "category"], ["Rental days", "rentalDays"],
+    ["Meter reading", "engineHours"], ["Completed maintenance", "completedMaintenanceCount"], ["Maintenance cost (PHP)", "maintenanceCost"], ["Unavailable days", "daysUnavailable"], ["Current condition", "fleetStatus"], ["Income (PHP)", "unitIncome"], ["Expenses (PHP)", "unitExpenses"], ["Net (PHP)", "netIncome"]],
+  collections: [["Reference", "id"], ["Date (PHT)", "date"], ["Member", "client"], ["Machinery", "unit"], ["Method", "method"], ["Amount (PHP)", "amount"]],
+  refunds: [["Reference", "id"], ["Date (PHT)", "date"], ["Member", "client"], ["Machinery", "unit"], ["Method", "method"], ["Reason", "reason"], ["Amount (PHP)", "amount"]],
+  expenses: [["Expense ID", "id"], ["Date (PHT)", "date"], ["Category", "category"], ["Machinery", "unit"], ["Notes", "notes"], ["Amount (PHP)", "amount"]],
+  outstanding: [["Booking ID", "bookingId"], ["Member", "client"], ["Machinery", "unit"], ["Due date", "dueDate"],
+    ["Total fee (PHP)", "totalFee"], ["Paid (PHP)", "amountPaid"], ["Balance (PHP)", "balance"], ["Status", "status"]],
+};
+
+function reportRequest(reportType) {
+  if (reportType === "booking" || getCoverPermissions()) return {};
+  const browserExpenses = (readStoredExpenses() || []).map(({id, date, amount, title, category, unitId}) =>
+    ({id, date, amount, title, category, unitId}));
+  return browserExpenses.length ? { method: "POST", body: { browserExpenses } } : {};
+}
 
 const DATE_PRESETS = [
   { id: "this_month", label: "This Month" },
@@ -16,12 +42,12 @@ const DATE_PRESETS = [
 ];
 
 const STATUS_TONES = {
-  Completed: { bg: "#dcfce7", color: "#166534", dot: "#16a34a" },
-  Approved: { bg: "#e0f2fe", color: "#0369a1", dot: "#0284c7" },
-  "Checked-Out": { bg: "#e0e7ff", color: "#3730a3", dot: "#4f46e5" },
-  Pending: { bg: "#fef3c7", color: "#92400e", dot: "#d97706" },
-  Cancelled: { bg: "#fee2e2", color: "#991b1b", dot: "#dc2626" },
-  Rejected: { bg: "#fee2e2", color: "#991b1b", dot: "#dc2626" },
+  Completed: { bg: "#dcfce7", color: "var(--wz-text-muted, #166534)", dot: "#16a34a" },
+  Approved: { bg: "#e0f2fe", color: "var(--wz-text-muted, #0369a1)", dot: "#0284c7" },
+  "Checked-Out": { bg: "#e0e7ff", color: "var(--wz-text-muted, #3730a3)", dot: "#4f46e5" },
+  Pending: { bg: "#fef3c7", color: "var(--wz-text-muted, #92400e)", dot: "#d97706" },
+  Cancelled: { bg: "#fee2e2", color: "var(--wz-text-muted, #991b1b)", dot: "#dc2626" },
+  Rejected: { bg: "#fee2e2", color: "var(--wz-text-muted, #991b1b)", dot: "#dc2626" },
 };
 
 function getPHTNow() {
@@ -84,28 +110,19 @@ function buildKpiCards(reportData) {
   const { metrics = {}, reportType } = reportData;
 
   if (reportType === "booking") {
-    const overdue = metrics.overdueReturns || 0;
     return [
-      { label: "Total Bookings", value: metrics.totalBookings || 0, sub: "In selected period" },
-      { label: "Completed", value: metrics.completed || 0, sub: "Successfully returned" },
-      { label: "Active / Ongoing", value: metrics.ongoing || 0, sub: "Approved & in-field" },
-      {
-        label: "Overdue Returns",
-        value: overdue,
-        sub: overdue > 0 ? "Requires action" : "On schedule",
-        tone: overdue > 0 ? "danger" : "default",
-      },
-      { label: "Rental Volume", value: formatPeso(metrics.totalRentalValue), sub: "Gross booking value" },
+      { label: "Bookings", value: metrics.filteredRowsCount ?? 0, sub: "Matching the selected status" },
     ];
   }
 
   if (reportType === "machinery" || reportType === "machinery_usage") {
     return [
-      { label: "Units Tracked", value: metrics.totalUnitsTracked || 0, sub: "Active fleet size" },
-      { label: "Units Utilized", value: metrics.unitsUtilized || 0, sub: "With rentals in period" },
-      { label: "Total Rental Days", value: metrics.totalRentalDays || 0, sub: "Days in service" },
-      { label: "Maintenances", value: metrics.completedMaintenances || 0, sub: "Completed jobs" },
-      { label: "Maintenance Cost", value: formatPeso(metrics.totalMaintenanceCost), sub: "Repairs & servicing" },
+      { label: "Units tracked", value: metrics.totalUnits || 0, sub: "Selected machinery" },
+      { label: "Available", value: metrics.availableCount || 0, sub: "Current fleet status" },
+      { label: "Under maintenance", value: metrics.maintenanceCount || 0, sub: "Current fleet status" },
+      { label: "Retired", value: metrics.retiredCount || 0, sub: "Current fleet status" },
+      { label: "Income", value: formatPeso(metrics.totalIncome), sub: "Payments less refunds" },
+      { label: "Expenses", value: formatPeso(metrics.totalExpenses), sub: "Maintenance and recorded expenses" },
     ];
   }
 
@@ -164,18 +181,24 @@ function rowMatchesSearch(row, needle) {
 }
 
 export default function ReportsWorkspace({ sidebar, topbar }) {
+  const { user } = useAuth();
   const [filters, setFilters] = useState(createInitialFilters);
   const [reportData, setReportData] = useState(null);
   const [unitsOptions, setUnitsOptions] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [paperSize, setPaperSize] = useState("A4");
+  const [view, setView] = useState("paper");
+  const [orientation, setOrientation] = useState(null);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
   const [financialTab, setFinancialTab] = useState("collections");
   const [searchQuery, setSearchQuery] = useState("");
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [requestedPage, setCurrentPage] = useState(1);
+  const adminPagination = user?.role === "admin";
+  const [preferredPageSize, setPageSize] = useState(10);
+  const pageSize = adminPagination ? ADMIN_PAGE_SIZE : preferredPageSize;
 
   const hasInvalidDates = Boolean(
     filters.startDate && filters.endDate && filters.startDate > filters.endDate
@@ -224,7 +247,7 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
       setLoading(true);
       setError(null);
       try {
-        const res = await api(`/manager/reports/preview?${query}`);
+        const res = await api(`/manager/reports/preview?${query}`, { ...reportRequest(filters.reportType), skipCache: true });
         if (cancelled) return;
         if (res.ok && res.data?.report) {
           setReportData(res.data.report);
@@ -271,6 +294,7 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
     setError(null);
 
     const query = new URLSearchParams({
+      paperSize,
       reportType: filters.reportType,
       startDate: filters.startDate,
       endDate: filters.endDate,
@@ -281,8 +305,11 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
 
     try {
       const token = getAuthToken();
+      const request = reportRequest(filters.reportType);
       const res = await fetch(`/api/manager/reports/pdf?${query}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        method: request.method,
+        headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(request.body && { "Content-Type": "application/json" }) },
+        body: request.body && JSON.stringify(request.body),
       });
 
       if (!res.ok) {
@@ -333,6 +360,7 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
     return activeRows.filter((row) => rowMatchesSearch(row, needle));
   }, [activeRows, searchQuery]);
 
+  const currentPage = adminPagination ? Math.min(requestedPage, Math.max(1, Math.ceil(filteredRows.length / pageSize))) : requestedPage;
   const paginatedRows = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
     return filteredRows.slice(start, start + pageSize);
@@ -342,6 +370,22 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
   const kpiCards = useMemo(() => buildKpiCards(reportData), [reportData]);
   const isFinancialReport =
     reportData?.reportType === "financial" || reportData?.reportType === "financial_summary";
+
+  const columns = reportData && CSV_COLUMNS[isFinancialReport ? financialTab : reportData.reportType];
+  const exportTitle = reportData && "KIMPC " + getSectionHeading(reportData.reportType, financialTab);
+  const exportScope = reportData ? [reportData.period?.label, "Machinery: " + (reportData.appliedFilters?.unitLabel || "All Units"),
+    ...(filters.status !== "all" ? ["Status: " + filters.status] : []),
+    ...(filters.paymentMethod !== "all" ? ["Payment method: " + filters.paymentMethod] : []),
+    ...(searchQuery.trim() ? ["Search: " + searchQuery.trim()] : [])].filter(Boolean) : [];
+
+  function handleDownloadCsv() {
+    downloadReportCsv({
+      title: exportTitle,
+      scope: exportScope,
+      headers: columns.map(([label]) => label),
+      rows: filteredRows.map((row) => columns.map(([, key]) => row[key])),
+    });
+  }
 
   return (
     <div className="wz-dashboard-container">
@@ -373,6 +417,11 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
             })}
           </div>
 
+          <div className="wz-admin-report-downloads">
+          <ReportViewToggle value={view} onChange={setView} />
+          <ReportPaperSize value={paperSize} onChange={setPaperSize} />
+          {adminPagination && <button type="button" className="wz-rpt-export-btn"
+            disabled={loading || hasInvalidDates || Boolean(error) || !reportData} onClick={handleDownloadCsv}>Download CSV</button>}
           <button
             type="button"
             className="wz-rpt-export-btn"
@@ -385,8 +434,9 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
               <polyline points="7 10 12 15 17 10" />
               <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
-            <span>{downloading ? "Exporting..." : "Export PDF"}</span>
+            <span>{downloading ? "Exporting..." : "Download PDF"}</span>
           </button>
+          </div>
         </div>
 
         {/* Compact Filter Strip */}
@@ -445,7 +495,10 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                 onChange={(e) => updateFilter({ status: e.target.value })}
               >
                 <option value="all">All Statuses</option>
+                <option value="Returned">Returned</option>
                 <option value="Completed">Completed</option>
+                <option value="Cancellation Requested">Cancellation Requested</option>
+                <option value="overdue">Overdue</option>
                 <option value="Approved">Approved</option>
                 <option value="Checked-Out">Checked-Out</option>
                 <option value="Pending">Pending</option>
@@ -548,10 +601,10 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
 
           <div className="wz-rpt-table-toolbar">
             <div>
-              <div style={{ fontSize: "0.98rem", fontWeight: 700, color: "#0f172a" }}>
+              <div style={{ fontSize: "0.98rem", fontWeight: 700, color: "var(--wz-text-main, #0f172a)" }}>
                 {getSectionHeading(reportData?.reportType || filters.reportType, financialTab)}
               </div>
-              <div style={{ fontSize: "0.78rem", color: "#64748b", marginTop: "2px" }}>
+              <div style={{ fontSize: "0.78rem", color: "var(--wz-text-muted, #64748b)", marginTop: "2px" }}>
                 {financialTab === "outstanding" && isFinancialReport && reportData?.extraSections?.snapshotDate
                   ? `Snapshot as of ${reportData.extraSections.snapshotDate} PHT · ${filteredRows.length} entries`
                   : `${filters.startDate} to ${filters.endDate} (PHT) · ${filteredRows.length} entries`}
@@ -575,14 +628,31 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
             </div>
           </div>
 
+          {view === "paper" && !loading && columns ? (
+            <ReportPaperView
+              title={exportTitle}
+              scope={exportScope}
+              headers={columns.map(([label]) => label)}
+              rows={filteredRows.map((row) => columns.map(([label, key]) =>
+                label.includes("(PHP)") ? formatPeso(row[key]) : String(row[key] ?? "")))}
+              numeric={columns.map(([label]) => label.includes("(PHP)"))}
+              totals={kpiCards.map((card) => [card.label, String(card.value)])}
+              paperSize={paperSize}
+              orientation={orientation}
+              onOrientationChange={setOrientation}
+              preparedBy={user?.fullName}
+              preparedRole={user?.role === "admin" ? "System Administrator" : "Operations Manager"}
+              emptyText={searchQuery ? `No entries match "${searchQuery}".` : `No records found for ${filters.startDate} to ${filters.endDate}.`}
+            />
+          ) : <>
           <div className="wz-table-responsive">
             {loading ? (
-              <div style={{ padding: "48px 20px", textAlign: "center", color: "#64748b", fontSize: "0.88rem" }}>
+              <div style={{ padding: "48px 20px", textAlign: "center", color: "var(--wz-text-muted, #64748b)", fontSize: "0.88rem" }}>
                 Loading report...
               </div>
             ) : filteredRows.length === 0 ? (
-              <div style={{ padding: "48px 20px", textAlign: "center", color: "#64748b" }}>
-                <div style={{ fontSize: "0.96rem", fontWeight: 600, color: "#1e293b", marginBottom: "4px" }}>
+              <div style={{ padding: "48px 20px", textAlign: "center", color: "var(--wz-text-muted, #64748b)" }}>
+                <div style={{ fontSize: "0.96rem", fontWeight: 600, color: "var(--wz-text-main, #1e293b)", marginBottom: "4px" }}>
                   No matching records
                 </div>
                 <p style={{ fontSize: "0.82rem", margin: "0 auto 14px auto", maxWidth: "360px" }}>
@@ -620,22 +690,22 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                       {paginatedRows.map((row) => {
                         const tone = STATUS_TONES[row.status] || {
                           bg: "#f1f5f9",
-                          color: "#475569",
+                          color: "var(--wz-text-muted, #475569)",
                           dot: "#64748b",
                         };
                         return (
                           <tr key={row.bookingId}>
-                            <td style={{ fontWeight: 700, color: "#0284c7" }}>{row.bookingId}</td>
+                            <td style={{ fontWeight: 700, color: "var(--wz-text-muted, #0284c7)" }}>{row.bookingId}</td>
                             <td>
-                              <div style={{ fontWeight: 600, color: "#1e293b" }}>{row.memberName}</div>
+                              <div style={{ fontWeight: 600, color: "var(--wz-text-main, #1e293b)" }}>{row.memberName}</div>
                               {row.memberEmail && (
-                                <div style={{ fontSize: "0.75rem", color: "#64748b" }}>{row.memberEmail}</div>
+                                <div style={{ fontSize: "0.75rem", color: "var(--wz-text-muted, #64748b)" }}>{row.memberEmail}</div>
                               )}
                             </td>
                             <td>
                               <div style={{ fontWeight: 600 }}>{row.machineryUnit}</div>
                               {row.unitCode && row.unitCode !== "-" && (
-                                <span style={{ fontSize: "0.72rem", color: "#64748b" }}>Code: {row.unitCode}</span>
+                                <span style={{ fontSize: "0.72rem", color: "var(--wz-text-muted, #64748b)" }}>Code: {row.unitCode}</span>
                               )}
                             </td>
                             <td style={{ fontSize: "0.85rem" }}>
@@ -661,7 +731,7 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                                     padding: "3px 8px",
                                     borderRadius: "6px",
                                     background: "#fee2e2",
-                                    color: "#991b1b",
+                                    color: "var(--wz-text-muted, #991b1b)",
                                     fontSize: "0.75rem",
                                     fontWeight: 700,
                                   }}
@@ -669,9 +739,9 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                                   {row.daysOverdue}d Overdue
                                 </span>
                               ) : row.status === "Completed" ? (
-                                <span style={{ color: "#16a34a", fontSize: "0.8rem", fontWeight: 600 }}>Returned</span>
+                                <span style={{ color: "var(--wz-text-muted, #16a34a)", fontSize: "0.8rem", fontWeight: 600 }}>Returned</span>
                               ) : (
-                                <span style={{ color: "#64748b", fontSize: "0.8rem" }}>On Schedule</span>
+                                <span style={{ color: "var(--wz-text-muted, #64748b)", fontSize: "0.8rem" }}>On Schedule</span>
                               )}
                             </td>
                           </tr>
@@ -693,26 +763,30 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                         <th>Meter Reading</th>
                         <th>Maintenances</th>
                         <th>Maint. Cost</th>
-                        <th>Unavailable</th>
+                        <th>Unavailable Days</th>
+                        <th>Current Condition</th>
+                        <th>Income</th>
+                        <th>Expenses</th>
+                        <th>Net</th>
                       </tr>
                     </thead>
                     <tbody>
                       {paginatedRows.map((row) => (
                         <tr key={row.unitId}>
-                          <td style={{ fontWeight: 700, color: "#0284c7" }}>{row.unitId}</td>
+                          <td style={{ fontWeight: 700, color: "var(--wz-text-muted, #0284c7)" }}>{row.unitId}</td>
                           <td>
-                            <div style={{ fontWeight: 600, color: "#1e293b" }}>{row.name}</div>
+                            <div style={{ fontWeight: 600, color: "var(--wz-text-main, #1e293b)" }}>{row.unitName || row.name}</div>
                             {row.model && (
-                              <div style={{ fontSize: "0.75rem", color: "#64748b" }}>{row.model}</div>
+                              <div style={{ fontSize: "0.75rem", color: "var(--wz-text-muted, #64748b)" }}>{row.model}</div>
                             )}
                           </td>
                           <td>{row.category}</td>
                           <td style={{ fontWeight: 600 }}>{row.rentalDays} days</td>
                           <td>
-                            {row.meterReading === "Unavailable" ? (
-                              <span style={{ color: "#94a3b8", fontSize: "0.8rem" }}>Unavailable</span>
+                            {row.engineHours === "Unavailable" ? (
+                              <span style={{ color: "var(--wz-text-muted, #94a3b8)", fontSize: "0.8rem" }}>Unavailable</span>
                             ) : (
-                              <span style={{ fontWeight: 600 }}>{row.meterReading}</span>
+                              <span style={{ fontWeight: 600 }}>{row.engineHours}</span>
                             )}
                           </td>
                           <td>
@@ -721,11 +795,15 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                           <td style={{ fontWeight: 600 }}>{formatPeso(row.maintenanceCost)}</td>
                           <td>
                             {row.daysUnavailable > 0 ? (
-                              <span style={{ color: "#d97706", fontWeight: 600 }}>{row.daysUnavailable} days</span>
+                              <span style={{ color: "var(--wz-text-muted, #d97706)", fontWeight: 600 }}>{row.daysUnavailable} days</span>
                             ) : (
-                              <span style={{ color: "#16a34a" }}>Available</span>
+                              <span style={{ color: "var(--wz-text-muted, #16a34a)" }}>0 days</span>
                             )}
                           </td>
+                          <td>{row.fleetStatus}</td>
+                          <td>{formatPeso(row.unitIncome)}</td>
+                          <td>{formatPeso(row.unitExpenses)}</td>
+                          <td>{formatPeso(row.netIncome)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -747,7 +825,7 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                     <tbody>
                       {paginatedRows.map((row, idx) => (
                         <tr key={`${row.id}-${idx}`}>
-                          <td style={{ fontWeight: 700, color: "#0284c7" }}>{row.id}</td>
+                          <td style={{ fontWeight: 700, color: "var(--wz-text-muted, #0284c7)" }}>{row.id}</td>
                           <td>{row.date}</td>
                           <td>{row.client}</td>
                           <td>{row.unit}</td>
@@ -764,7 +842,7 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                               {row.method}
                             </span>
                           </td>
-                          <td style={{ fontWeight: 700, color: "#15803d" }}>{formatPeso(row.amount)}</td>
+                          <td style={{ fontWeight: 700, color: "var(--wz-text-muted, #15803d)" }}>{formatPeso(row.amount)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -787,13 +865,13 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                     <tbody>
                       {paginatedRows.map((row, idx) => (
                         <tr key={`${row.id}-${idx}`}>
-                          <td style={{ fontWeight: 700, color: "#0284c7" }}>{row.id}</td>
+                          <td style={{ fontWeight: 700, color: "var(--wz-text-muted, #0284c7)" }}>{row.id}</td>
                           <td>{row.date}</td>
                           <td>{row.client}</td>
                           <td>{row.unit}</td>
                           <td>{row.method}</td>
-                          <td style={{ color: "#64748b" }}>{row.reason}</td>
-                          <td style={{ fontWeight: 700, color: "#b91c1c" }}>-{formatPeso(row.amount)}</td>
+                          <td style={{ color: "var(--wz-text-muted, #64748b)" }}>{row.reason}</td>
+                          <td style={{ fontWeight: 700, color: "var(--wz-text-muted, #b91c1c)" }}>-{formatPeso(row.amount)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -815,12 +893,12 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                     <tbody>
                       {paginatedRows.map((row, idx) => (
                         <tr key={`${row.id}-${idx}`}>
-                          <td style={{ fontWeight: 700, color: "#0284c7" }}>{row.id}</td>
+                          <td style={{ fontWeight: 700, color: "var(--wz-text-muted, #0284c7)" }}>{row.id}</td>
                           <td>{row.date}</td>
                           <td style={{ fontWeight: 600 }}>{row.category}</td>
                           <td>{row.unit}</td>
-                          <td style={{ color: "#64748b" }}>{row.notes}</td>
-                          <td style={{ fontWeight: 700, color: "#b91c1c" }}>-{formatPeso(row.amount)}</td>
+                          <td style={{ color: "var(--wz-text-muted, #64748b)" }}>{row.notes}</td>
+                          <td style={{ fontWeight: 700, color: "var(--wz-text-muted, #b91c1c)" }}>-{formatPeso(row.amount)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -844,15 +922,15 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
                     <tbody>
                       {paginatedRows.map((row, idx) => (
                         <tr key={`${row.bookingId}-${idx}`}>
-                          <td style={{ fontWeight: 700, color: "#0284c7" }}>{row.bookingId}</td>
+                          <td style={{ fontWeight: 700, color: "var(--wz-text-muted, #0284c7)" }}>{row.bookingId}</td>
                           <td>{row.client}</td>
                           <td>{row.unit}</td>
                           <td>{row.dueDate}</td>
                           <td>{formatPeso(row.totalFee)}</td>
                           <td>{formatPeso(row.amountPaid)}</td>
-                          <td style={{ fontWeight: 700, color: "#d97706" }}>{formatPeso(row.balance)}</td>
+                          <td style={{ fontWeight: 700, color: "var(--wz-text-muted, #d97706)" }}>{formatPeso(row.balance)}</td>
                           <td>
-                            <span className="wz-status-pill" style={{ background: "#fef3c7", color: "#92400e" }}>
+                            <span className="wz-status-pill" style={{ background: "#fef3c7", color: "var(--wz-text-muted, #92400e)" }}>
                               {row.status}
                             </span>
                           </td>
@@ -866,67 +944,72 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
           </div>
 
           {!loading && filteredRows.length > 0 && (
-            <div className="wz-table-footer" style={{ padding: "12px 18px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.82rem", color: "#64748b" }}>
-                <span>Rows:</span>
-                <select
-                  className="wz-dropdown-select"
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    setCurrentPage(1);
-                  }}
-                >
-                  <option value="5">5</option>
-                  <option value="10">10</option>
-                  <option value="20">20</option>
-                  <option value="50">50</option>
-                </select>
-                <span style={{ marginLeft: "8px" }}>
-                  {(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, filteredRows.length)} of{" "}
-                  {filteredRows.length}
-                </span>
+            adminPagination ? (
+              <AdminTablePagination label="Reports" page={currentPage} total={filteredRows.length} onPageChange={setCurrentPage} />
+            ) : (
+              <div className="wz-table-footer" style={{ padding: "12px 18px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.82rem", color: "var(--wz-text-muted, #64748b)" }}>
+                  <span>Rows:</span>
+                  <select
+                    className="wz-dropdown-select"
+                    value={pageSize}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value));
+                      setCurrentPage(1);
+                    }}
+                  >
+                    <option value="5">5</option>
+                    <option value="10">10</option>
+                    <option value="20">20</option>
+                    <option value="50">50</option>
+                  </select>
+                  <span style={{ marginLeft: "8px" }}>
+                    {(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, filteredRows.length)} of{" "}
+                    {filteredRows.length}
+                  </span>
+                </div>
+
+                <div className="wz-pagination-btns">
+                  <button
+                    type="button"
+                    className="wz-page-btn"
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    title="Previous Page"
+                  >
+                    &lt;
+                  </button>
+
+                  {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => {
+                    if (totalPages > 7 && Math.abs(p - currentPage) > 3 && p !== 1 && p !== totalPages) {
+                      return null;
+                    }
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
+                        onClick={() => setCurrentPage(p)}
+                      >
+                        {p}
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    className="wz-page-btn"
+                    disabled={currentPage >= totalPages}
+onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    title="Next Page"
+                  >
+                    &gt;
+                  </button>
+                </div>
               </div>
-
-              <div className="wz-pagination-btns">
-                <button
-                  type="button"
-                  className="wz-page-btn"
-                  disabled={currentPage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  title="Previous Page"
-                >
-                  &lt;
-                </button>
-
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => {
-                  if (totalPages > 7 && Math.abs(p - currentPage) > 3 && p !== 1 && p !== totalPages) {
-                    return null;
-                  }
-                  return (
-                    <button
-                      key={p}
-                      type="button"
-                      className={`wz-page-btn ${p === currentPage ? "active" : ""}`}
-                      onClick={() => setCurrentPage(p)}
-                    >
-                      {p}
-                    </button>
-                  );
-                })}
-
-                <button
-                  type="button"
-                  className="wz-page-btn"
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  title="Next Page"
-                >
-                  &gt;
-                </button>
-              </div>
-            </div>
+            )
           )}
+          </>}
         </section>
       </main>
     </div>

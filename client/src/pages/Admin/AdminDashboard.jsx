@@ -1,25 +1,43 @@
 import React, { useState, useEffect } from "react";
+import AdminTablePagination from "../../components/AdminTablePagination";
+import { useAdminTablePage } from "../../utils/adminTablePagination";
 import { Link } from "react-router-dom";
+import { useAuth } from "../../context/AuthContext";
 import { api, getCachedApiData } from "../../services/api";
+import AdminDashboardAnalytics from "./AdminDashboardAnalytics";
+import { readStoredExpenses } from "../../utils/expenseStorage";
 import AdminSidebar from "../../components/AdminSidebar";
 import AdminTopbar from "../../components/AdminTopbar";
+import PremiumIcon from "../../components/PremiumIcon";
 import "../../styles/admin-kimpc.css";
+import "./admin-dashboard.css";
+
+const integrations = [
+  { key: "googleLoginEnabled", label: "Google Sign-In", icon: "badge" },
+  { key: "recaptchaEnabled", label: "Google reCAPTCHA", icon: "ready" },
+  { key: "weatherEnabled", label: "Weather API", icon: "live" },
+  { key: "oneSignalEnabled", label: "OneSignal Alerts", icon: "bell" },
+  { key: "cloudinaryEnabled", label: "Cloudinary CDN", icon: "layers" },
+];
 
 export default function AdminDashboard() {
+  const { user } = useAuth();
   const [stats, setStats] = useState(() => {
-    const acc = getCachedApiData("/accounts");
+    const fleet = getCachedApiData("/machinery-units");
     const app = getCachedApiData("/applications");
+    const accounts = getCachedApiData("/accounts");
     return {
-      accounts: Array.isArray(acc) ? acc.length : 0,
-      bookings: Array.isArray(app) ? app.length : 0,
+      units: Array.isArray(fleet?.data) ? fleet.data : null,
+      bookings: Array.isArray(app) ? app : null,
+      accounts: Array.isArray(accounts) ? accounts : null,
     };
   });
+  const [expenses, setExpenses] = useState(readStoredExpenses);
   const [settings, setSettings] = useState(() => {
     const cachedCfg = getCachedApiData("/config");
     if (cachedCfg) {
       return {
         googleLoginEnabled: cachedCfg.googleLoginEnabled !== false,
-        facebookLoginEnabled: cachedCfg.facebookLoginEnabled !== false,
         recaptchaEnabled: cachedCfg.recaptchaEnabled !== false,
         weatherEnabled: cachedCfg.weatherEnabled !== false,
         oneSignalEnabled: cachedCfg.oneSignalEnabled !== false,
@@ -28,14 +46,13 @@ export default function AdminDashboard() {
     }
     return {
       googleLoginEnabled: true,
-      facebookLoginEnabled: true,
       recaptchaEnabled: true,
       weatherEnabled: true,
       oneSignalEnabled: true,
       cloudinaryEnabled: true,
     };
   });
-  const [loading, setLoading] = useState(() => !getCachedApiData("/accounts"));
+  const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState({ message: "", isError: false });
   const [recentLogs, setRecentLogs] = useState(() => {
     const cachedLogs = getCachedApiData("/admin/audit-logs?limit=50");
@@ -82,7 +99,6 @@ export default function AdminDashboard() {
       if (ok && data) {
         setSettings({
           googleLoginEnabled: data.googleLoginEnabled !== false,
-          facebookLoginEnabled: data.facebookLoginEnabled !== false,
           recaptchaEnabled: data.recaptchaEnabled !== false,
           weatherEnabled: data.weatherEnabled !== false,
           oneSignalEnabled: data.oneSignalEnabled !== false,
@@ -91,19 +107,13 @@ export default function AdminDashboard() {
       }
     });
 
-    // Load accounts
-    api("/accounts").then(({ ok, data }) => {
-      if (ok && Array.isArray(data)) {
-        setStats((prev) => ({ ...prev, accounts: data.length }));
-      }
+    Promise.all([api("/machinery-units"), api("/applications"), api("/accounts")]).then(([fleet, bookings, accounts]) => {
+      setStats((previous) => ({
+        units: fleet.ok && Array.isArray(fleet.data?.data) ? fleet.data.data : previous.units,
+        bookings: bookings.ok && Array.isArray(bookings.data) ? bookings.data : previous.bookings,
+        accounts: accounts.ok && Array.isArray(accounts.data) ? accounts.data : previous.accounts,
+      }));
       setLoading(false);
-    });
-
-    // Load bookings
-    api("/applications").then(({ ok, data }) => {
-      if (ok && Array.isArray(data)) {
-        setStats((prev) => ({ ...prev, bookings: data.length }));
-      }
     });
 
     // Load recent audit logs preview
@@ -131,21 +141,7 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleToggleFacebook = async () => {
-    const nextState = !settings.facebookLoginEnabled;
-    setSettings((prev) => ({ ...prev, facebookLoginEnabled: nextState }));
-    const res = await api("/admin/settings/facebook-login", {
-      method: "POST",
-      body: { enabled: nextState },
-    });
-    if (!res.ok) {
-      setFeedback({ message: "Failed to update Facebook login setting.", isError: true });
-      setSettings((prev) => ({ ...prev, facebookLoginEnabled: !nextState }));
-    } else {
-      setFeedback({ message: `Facebook login is now ${nextState ? "enabled" : "disabled"}.`, isError: false });
-      setTimeout(() => setFeedback({ message: "", isError: false }), 4000);
-    }
-  };
+
 
   const handleToggleRecaptcha = async () => {
     const nextState = !settings.recaptchaEnabled;
@@ -225,26 +221,54 @@ export default function AdminDashboard() {
 
   const refreshAll = () => {
     setLoading(true);
+    setExpenses(readStoredExpenses());
     Promise.all([
-      api("/accounts"),
-      api("/applications"),
-      api("/admin/audit-logs?limit=50"),
-    ]).then(([accRes, appRes, logRes]) => {
-      if (accRes.ok && Array.isArray(accRes.data)) {
-        setStats((p) => ({ ...p, accounts: accRes.data.length }));
+      api("/machinery-units", { skipCache: true }),
+      api("/applications", { skipCache: true }),
+      api("/accounts", { skipCache: true }),
+      api("/admin/audit-logs?limit=50", { skipCache: true }),
+    ]).then(([fleetRes, appRes, accountRes, logRes]) => {
+      if (fleetRes.ok && Array.isArray(fleetRes.data?.data)) {
+        setStats((p) => ({ ...p, units: fleetRes.data.data }));
       }
       if (appRes.ok && Array.isArray(appRes.data)) {
-        setStats((p) => ({ ...p, bookings: appRes.data.length }));
+        setStats((p) => ({ ...p, bookings: appRes.data }));
+      }
+      if (accountRes.ok && Array.isArray(accountRes.data)) {
+        setStats((p) => ({ ...p, accounts: accountRes.data }));
       }
       if (logRes.ok && logRes.data) {
         const list = logRes.data.logs || (Array.isArray(logRes.data) ? logRes.data : []);
         setRecentLogs(list);
       }
       setLoading(false);
-      setFeedback({ message: "Dashboard metrics refreshed successfully.", isError: false });
+      const refreshed = fleetRes.ok && appRes.ok && accountRes.ok && logRes.ok;
+      setFeedback({
+        message: refreshed ? "Dashboard refreshed." : "Some dashboard data could not be refreshed.",
+        isError: !refreshed,
+      });
       setTimeout(() => setFeedback({ message: "", isError: false }), 3000);
     });
   };
+
+  const filtered = recentLogs.filter((log) => {
+    if (logFilterModule !== "all") {
+      const mod = (log.module || "").toLowerCase();
+      if (!mod.includes(logFilterModule.toLowerCase().split(" ")[0])) return false;
+    }
+    if (logSearchQuery.trim()) {
+      const q = logSearchQuery.toLowerCase();
+      const matchActor = (log.actorEmail || log.actorName || log.performedBy?.name || "").toLowerCase().includes(q);
+      const matchAction = (log.action || "").toLowerCase().includes(q);
+      const matchModule = (log.module || "").toLowerCase().includes(q);
+      const matchRecord = (log.affectedRecord || "").toLowerCase().includes(q);
+      const matchDetails = (log.details || "").toLowerCase().includes(q);
+      if (!matchActor && !matchAction && !matchModule && !matchRecord && !matchDetails) return false;
+    }
+    return true;
+  });
+
+  const auditPage = useAdminTablePage(filtered, JSON.stringify([logFilterModule, logSearchQuery]));
 
   return (
     <div className="wz-dashboard-container">
@@ -252,14 +276,13 @@ export default function AdminDashboard() {
       <AdminSidebar />
 
       {/* ================= Center Content Area ================= */}
-      <main className="wz-content-wrapper">
+      <main className="wz-content-wrapper admin-overview">
         {/* Top Header Bar with Settings, Notifications & Profile */}
         <AdminTopbar
-          title="Administrative Dashboard"
-          subtitle="Configure security policies, audit cooperative transactions, and oversee access."
+          title="Admin dashboard"
+          subtitle="KIMPC Machinery Portal"
           settings={settings}
           onToggleGoogle={handleToggleGoogle}
-          onToggleFacebook={handleToggleFacebook}
           onToggleRecaptcha={handleToggleRecaptcha}
           onToggleWeather={handleToggleWeather}
           onToggleOneSignal={handleToggleOneSignal}
@@ -286,6 +309,8 @@ export default function AdminDashboard() {
             <span>{feedback.message}</span>
             <button
               onClick={() => setFeedback({ message: "", isError: false })}
+              type="button"
+              aria-label="Dismiss dashboard message"
               style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", fontWeight: 700 }}
             >
               ✕
@@ -293,630 +318,108 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* 4 KPI Top Cards */}
-        <div className="wz-kpi-grid">
-          {/* Card 1: Registered Accounts */}
-          <div className="wz-kpi-card">
-            <div className="wz-kpi-left">
-              <div className="wz-kpi-icon-wrap" style={{ background: "#ecfdf5", color: "#166534" }}>
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                  <circle cx="9" cy="7" r="4" />
-                  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                </svg>
-              </div>
-              <div>
-                <div className="wz-kpi-label">Registered Accounts</div>
-                <div className="wz-kpi-value">{loading ? "..." : stats.accounts}</div>
-              </div>
-            </div>
-            <div className="wz-kpi-badge-wrap">
-              <span className="wz-trend-badge wz-trend-positive">Active</span>
-              <span className="wz-trend-subtitle">Members & Staff</span>
-            </div>
-          </div>
+        <AdminDashboardAnalytics
+          name={user?.fullName}
+          units={stats.units}
+          bookings={stats.bookings}
+          accounts={stats.accounts}
+          expenses={expenses}
+          loading={loading}
+          onRefresh={refreshAll}
+        />
 
-          {/* Card 2: Total Bookings */}
-          <div className="wz-kpi-card">
-            <div className="wz-kpi-left">
-              <div className="wz-kpi-icon-wrap" style={{ background: "#f0fdfa", color: "#0d9488" }}>
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-                  <line x1="16" y1="2" x2="16" y2="6" />
-                  <line x1="8" y1="2" x2="8" y2="6" />
-                  <line x1="3" y1="10" x2="21" y2="10" />
-                </svg>
-              </div>
+        <div className="admin-overview-grid">
+          <section className="admin-overview-panel" aria-labelledby="integrations-title">
+            <div className="admin-overview-heading">
               <div>
-                <div className="wz-kpi-label">Machinery Bookings</div>
-                <div className="wz-kpi-value">{loading ? "..." : stats.bookings}</div>
+                <h2 id="integrations-title">Security &amp; integrations</h2>
+                <p>Sign-in, protection, and connected services.</p>
               </div>
-            </div>
-            <div className="wz-kpi-badge-wrap">
-              <span className="wz-trend-badge wz-trend-positive">Cooperative</span>
-              <span className="wz-trend-subtitle">Reservations</span>
-            </div>
-          </div>
-
-          {/* Card 3: System Status */}
-          <div className="wz-kpi-card">
-            <div className="wz-kpi-left">
-              <div className="wz-kpi-icon-wrap" style={{ background: "#ecfdf5", color: "#10b981" }}>
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                  <polyline points="9 12 11 14 15 10" />
-                </svg>
-              </div>
-              <div>
-                <div className="wz-kpi-label">System Security</div>
-                <div className="wz-kpi-value" style={{ fontSize: "1.15rem", display: "flex", alignItems: "center", gap: "6px" }}>
-                  <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: "#10b981", display: "inline-block" }}></span>
-                  Operational
-                </div>
-              </div>
-            </div>
-            <div className="wz-kpi-badge-wrap">
-              <span className="wz-trend-badge wz-trend-positive">100% Uptime</span>
-              <span className="wz-trend-subtitle">All Services</span>
-            </div>
-          </div>
-
-          {/* Card 4: OAuth Protocols */}
-          <div className="wz-kpi-card">
-            <div className="wz-kpi-left">
-              <div className="wz-kpi-icon-wrap" style={{ background: "#eff6ff", color: "#2563eb" }}>
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                </svg>
-              </div>
-              <div>
-                <div className="wz-kpi-label">OAuth Providers</div>
-                <div className="wz-kpi-value">
-                  {settings.googleLoginEnabled && settings.facebookLoginEnabled ? "2 Active" : settings.googleLoginEnabled || settings.facebookLoginEnabled ? "1 Active" : "Disabled"}
-                </div>
-              </div>
-            </div>
-            <div className="wz-kpi-badge-wrap">
-              <span className="wz-trend-badge wz-trend-positive">Verified</span>
-              <span className="wz-trend-subtitle">Sign-in Gateways</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Main Content Grid: 2 Columns */}
-        <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: "20px", marginBottom: "24px" }}>
-          {/* Left Column: Authentication & Security Overview */}
-          <div className="wz-card" style={{ padding: "24px" }}>
-            <div className="wz-card-header" style={{ marginBottom: "16px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "10px" }}>
-              <div>
-                <h2 className="wz-card-title" style={{ fontSize: "1.15rem" }}>Authentication &amp; Security Overview</h2>
-                <p style={{ margin: "2px 0 0", fontSize: "0.8rem", color: "#64748b" }}>
-                  Global single sign-on (SSO), bot defense, and external API integrations for KIMPC cooperative operations.
-                </p>
-              </div>
-              <Link
-                to="/admin/integrations"
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  padding: "7px 14px",
-                  background: "#0f172a",
-                  color: "#ffffff",
-                  borderRadius: "8px",
-                  fontSize: "0.78rem",
-                  fontWeight: 700,
-                  textDecoration: "none",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                <span>Manage Integrations</span>
-                <span>→</span>
+              <Link className="admin-overview-link" to="/admin/integrations">
+                Manage integrations <PremiumIcon name="arrow" size={16} />
               </Link>
             </div>
+            <ul className="admin-overview-integrations">
+              {integrations.map(({ key, label, icon }) => (
+                <li key={key}>
+                  <span className="admin-overview-item">
+                    <span className="admin-overview-icon"><PremiumIcon name={icon} size={17} /></span>
+                    {label}
+                  </span>
+                  <span className="admin-overview-status" data-enabled={settings[key] === true}>
+                    {settings[key] ? "Enabled" : "Disabled"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginBottom: "16px" }}>
-              {/* Google */}
-              <div style={{ background: "#f8fafc", padding: "12px 14px", borderRadius: "10px", border: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <div style={{ width: "28px", height: "28px", borderRadius: "7px", background: "#ffffff", border: "1px solid #e2e8f0", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, color: "#ea4335", fontSize: "0.85rem" }}>
-                    G
-                  </div>
-                  <span style={{ fontSize: "0.85rem", fontWeight: 700, color: "#0f172a" }}>Google Sign-In</span>
-                </div>
-                <span style={{ fontSize: "0.75rem", fontWeight: 700, color: settings.googleLoginEnabled ? "#16a34a" : "#64748b", background: settings.googleLoginEnabled ? "#dcfce7" : "#f1f5f9", padding: "2px 8px", borderRadius: "6px" }}>
-                  {settings.googleLoginEnabled ? "Enabled" : "Disabled"}
-                </span>
-              </div>
-
-              {/* Facebook */}
-              <div style={{ background: "#f8fafc", padding: "12px 14px", borderRadius: "10px", border: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <div style={{ width: "28px", height: "28px", borderRadius: "7px", background: "#ffffff", border: "1px solid #e2e8f0", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, color: "#1877f2", fontSize: "0.85rem" }}>
-                    f
-                  </div>
-                  <span style={{ fontSize: "0.85rem", fontWeight: 700, color: "#0f172a" }}>Facebook Sign-In</span>
-                </div>
-                <span style={{ fontSize: "0.75rem", fontWeight: 700, color: settings.facebookLoginEnabled ? "#16a34a" : "#64748b", background: settings.facebookLoginEnabled ? "#dcfce7" : "#f1f5f9", padding: "2px 8px", borderRadius: "6px" }}>
-                  {settings.facebookLoginEnabled ? "Enabled" : "Disabled"}
-                </span>
-              </div>
-
-              {/* reCAPTCHA */}
-              <div style={{ background: "#f8fafc", padding: "12px 14px", borderRadius: "10px", border: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <div style={{ width: "28px", height: "28px", borderRadius: "7px", background: "#e0f2fe", display: "flex", alignItems: "center", justifyContent: "center", color: "#0284c7" }}>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="m9 12 2 2 4-4" /></svg>
-                  </div>
-                  <span style={{ fontSize: "0.85rem", fontWeight: 700, color: "#0f172a" }}>Google reCAPTCHA</span>
-                </div>
-                <span style={{ fontSize: "0.75rem", fontWeight: 700, color: settings.recaptchaEnabled ? "#16a34a" : "#64748b", background: settings.recaptchaEnabled ? "#dcfce7" : "#f1f5f9", padding: "2px 8px", borderRadius: "6px" }}>
-                  {settings.recaptchaEnabled ? "Enabled" : "Disabled"}
-                </span>
-              </div>
-
-              {/* Weather API */}
-              <div style={{ background: "#f8fafc", padding: "12px 14px", borderRadius: "10px", border: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <div style={{ width: "28px", height: "28px", borderRadius: "7px", background: "#fef3c7", display: "flex", alignItems: "center", justifyContent: "center", color: "#d97706" }}>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /></svg>
-                  </div>
-                  <span style={{ fontSize: "0.85rem", fontWeight: 700, color: "#0f172a" }}>Weather API</span>
-                </div>
-                <span style={{ fontSize: "0.75rem", fontWeight: 700, color: settings.weatherEnabled !== false ? "#16a34a" : "#64748b", background: settings.weatherEnabled !== false ? "#dcfce7" : "#f1f5f9", padding: "2px 8px", borderRadius: "6px" }}>
-                  {settings.weatherEnabled !== false ? "Enabled" : "Disabled"}
-                </span>
-              </div>
-
-              {/* OneSignal */}
-              <div style={{ background: "#f8fafc", padding: "12px 14px", borderRadius: "10px", border: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <div style={{ width: "28px", height: "28px", borderRadius: "7px", background: "#fef2f2", display: "flex", alignItems: "center", justifyContent: "center", color: "#e11d48" }}>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></svg>
-                  </div>
-                  <span style={{ fontSize: "0.85rem", fontWeight: 700, color: "#0f172a" }}>OneSignal Alerts</span>
-                </div>
-                <span style={{ fontSize: "0.75rem", fontWeight: 700, color: settings.oneSignalEnabled !== false ? "#16a34a" : "#64748b", background: settings.oneSignalEnabled !== false ? "#dcfce7" : "#f1f5f9", padding: "2px 8px", borderRadius: "6px" }}>
-                  {settings.oneSignalEnabled !== false ? "Enabled" : "Disabled"}
-                </span>
-              </div>
-
-              {/* Cloudinary */}
-              <div style={{ background: "#f8fafc", padding: "12px 14px", borderRadius: "10px", border: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                  <div style={{ width: "28px", height: "28px", borderRadius: "7px", background: "#eff6ff", display: "flex", alignItems: "center", justifyContent: "center", color: "#2563eb" }}>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" /></svg>
-                  </div>
-                  <span style={{ fontSize: "0.85rem", fontWeight: 700, color: "#0f172a" }}>Cloudinary CDN</span>
-                </div>
-                <span style={{ fontSize: "0.75rem", fontWeight: 700, color: settings.cloudinaryEnabled !== false ? "#16a34a" : "#64748b", background: settings.cloudinaryEnabled !== false ? "#dcfce7" : "#f1f5f9", padding: "2px 8px", borderRadius: "6px" }}>
-                  {settings.cloudinaryEnabled !== false ? "Enabled" : "Disabled"}
-                </span>
-              </div>
-            </div>
-
-            {/* Cooperative Security Box */}
-            <div
-              style={{
-                padding: "16px",
-                background: "#f0fdf4",
-                borderRadius: "12px",
-                border: "1px solid #bbf7d0",
-                display: "flex",
-                alignItems: "flex-start",
-                gap: "12px",
-              }}
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="2" style={{ flexShrink: 0, marginTop: "2px" }}>
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                <polyline points="9 12 11 14 15 10" />
-              </svg>
-              <div style={{ fontSize: "0.82rem", color: "#166534", lineHeight: 1.45 }}>
-                <strong>Cooperative Security Standard:</strong> Multi-factor password verification and audit
-                logging are active across all KIMPC accounts. All 3rd-party API credentials, keys, and operational toggles
-                are managed in the new <Link to="/admin/integrations" style={{ color: "#15803d", fontWeight: 700, textDecoration: "underline" }}>Integrations Portal</Link>.
-              </div>
-            </div>
-          </div>
-
-          {/* Right Column: Quick Administration Actions & Info */}
-          <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
-            {/* Quick Actions Card */}
-            <div className="wz-card" style={{ padding: "24px" }}>
-              <div className="wz-card-header" style={{ marginBottom: "16px" }}>
-                <h2 className="wz-card-title" style={{ fontSize: "1.15rem" }}>Quick Actions</h2>
-              </div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                <Link
-                  to="/admin/integrations"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "11px 13px",
-                    background: "#f0fdf4",
-                    border: "1px solid #bbf7d0",
-                    borderRadius: "10px",
-                    textDecoration: "none",
-                    color: "#166534",
-                    fontWeight: 700,
-                    fontSize: "0.85rem",
-                    transition: "all 0.15s ease",
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "#dcfce7")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "#f0fdf4")}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <div style={{ width: "28px", height: "28px", borderRadius: "8px", background: "#dcfce7", color: "#15803d", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <path d="M12 22v-5" />
-                        <path d="M9 8V2" />
-                        <path d="M15 2v6" />
-                        <path d="M18 8v5a6 6 0 0 1-12 0V8z" />
-                      </svg>
-                    </div>
-                    <span>API &amp; Service Integrations</span>
-                  </div>
-                  <span style={{ color: "#166534", fontSize: "0.82rem" }}>→</span>
-                </Link>
-                <Link
-                  to="/account-management"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "11px 13px",
-                    background: "#f8fafc",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "10px",
-                    textDecoration: "none",
-                    color: "#0f172a",
-                    fontWeight: 600,
-                    fontSize: "0.85rem",
-                    transition: "all 0.15s ease",
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "#f1f5f9")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "#f8fafc")}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <div style={{ width: "28px", height: "28px", borderRadius: "8px", background: "#e0f2fe", color: "#0284c7", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                        <circle cx="9" cy="7" r="4" />
-                      </svg>
-                    </div>
-                    <span>Accounts &amp; Role Permissions</span>
-                  </div>
-                  <span style={{ color: "#64748b", fontSize: "0.82rem" }}>→</span>
-                </Link>
-
-                <Link
-                  to="/admin/financial-policies"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "11px 13px",
-                    background: "#f8fafc",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "10px",
-                    textDecoration: "none",
-                    color: "#0f172a",
-                    fontWeight: 600,
-                    fontSize: "0.85rem",
-                    transition: "all 0.15s ease",
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "#f1f5f9")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "#f8fafc")}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <div style={{ width: "28px", height: "28px", borderRadius: "8px", background: "#fef3c7", color: "#d97706", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <rect x="2" y="5" width="20" height="14" rx="2" />
-                        <line x1="2" y1="10" x2="22" y2="10" />
-                      </svg>
-                    </div>
-                    <span>Deposits, Payments &amp; Refunds</span>
-                  </div>
-                  <span style={{ color: "#64748b", fontSize: "0.82rem" }}>→</span>
-                </Link>
-
-                <Link
-                  to="/admin/reports"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "11px 13px",
-                    background: "#f8fafc",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "10px",
-                    textDecoration: "none",
-                    color: "#0f172a",
-                    fontWeight: 600,
-                    fontSize: "0.85rem",
-                    transition: "all 0.15s ease",
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "#f1f5f9")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "#f8fafc")}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <div style={{ width: "28px", height: "28px", borderRadius: "8px", background: "#ecfdf5", color: "#166534", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <line x1="18" y1="20" x2="18" y2="10" />
-                        <line x1="12" y1="20" x2="12" y2="4" />
-                        <line x1="6" y1="20" x2="6" y2="14" />
-                      </svg>
-                    </div>
-                    <span>Rental &amp; Financial Reports (CSV)</span>
-                  </div>
-                  <span style={{ color: "#64748b", fontSize: "0.82rem" }}>→</span>
-                </Link>
-
-                <Link
-                  to="/admin/backups"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "11px 13px",
-                    background: "#f8fafc",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "10px",
-                    textDecoration: "none",
-                    color: "#0f172a",
-                    fontWeight: 600,
-                    fontSize: "0.85rem",
-                    transition: "all 0.15s ease",
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "#f1f5f9")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "#f8fafc")}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <div style={{ width: "28px", height: "28px", borderRadius: "8px", background: "#ede9fe", color: "#7c3aed", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <ellipse cx="12" cy="5" rx="9" ry="3" />
-                        <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
-                        <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
-                      </svg>
-                    </div>
-                    <span>Backups &amp; Sandbox Restore</span>
-                  </div>
-                  <span style={{ color: "#64748b", fontSize: "0.82rem" }}>→</span>
-                </Link>
-
-                <Link
-                  to="/audit-logs"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "11px 13px",
-                    background: "#f8fafc",
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "10px",
-                    textDecoration: "none",
-                    color: "#0f172a",
-                    fontWeight: 600,
-                    fontSize: "0.85rem",
-                    transition: "all 0.15s ease",
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = "#f1f5f9")}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = "#f8fafc")}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <div style={{ width: "28px", height: "28px", borderRadius: "8px", background: "#fef3c7", color: "#d97706", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                      </svg>
-                    </div>
-                    <span>System Audit Trail</span>
-                  </div>
-                  <span style={{ color: "#64748b", fontSize: "0.82rem" }}>→</span>
-                </Link>
-
-                <button
-                  type="button"
-                  onClick={refreshAll}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: "8px",
-                    padding: "11px 14px",
-                    background: "#ffffff",
-                    border: "1px solid #cbd5e1",
-                    borderRadius: "10px",
-                    color: "#334155",
-                    fontWeight: 600,
-                    fontSize: "0.85rem",
-                    cursor: "pointer",
-                    marginTop: "4px",
-                  }}
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <polyline points="23 4 23 10 17 10" />
-                    <polyline points="1 20 1 14 7 14" />
-                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-                  </svg>
-                  <span>Refresh Metrics</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Cooperative Organization Profile Card */}
-            <div className="wz-card" style={{ padding: "20px 24px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "10px" }}>
-                <img
-                  src="/images/kimpc logo.png"
-                  alt="KIMPC Logo"
-                  style={{ width: "36px", height: "36px", objectFit: "contain", borderRadius: "8px" }}
-                />
-                <div>
-                  <div style={{ fontSize: "0.95rem", fontWeight: 800, color: "#0f172a" }}>KIMPC</div>
-                  <div style={{ fontSize: "0.72rem", color: "#64748b", fontWeight: 600 }}>Kalilangan Irrigators Multi-Purpose Coop</div>
-                </div>
-              </div>
-              <p style={{ margin: 0, fontSize: "0.78rem", color: "#64748b", lineHeight: 1.4 }}>
-                Admin Portal v2.0 • Serving cooperative members with modern machinery fleet management, bookings, and transparent operations.
-              </p>
-            </div>
-          </div>
         </div>
 
-        {/* Functional System Audit Logs Table with all 7 columns */}
-        <div className="wz-table-card">
-          <div className="wz-table-toolbar" style={{ flexWrap: "wrap", gap: "12px" }}>
+        <section className="admin-overview-audit" aria-labelledby="dashboard-audit-title">
+          <div className="admin-overview-heading">
             <div>
-              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                <h3 className="wz-table-title" style={{ margin: 0 }}>System Audit Logs</h3>
-                <span style={{ fontSize: "0.74rem", background: "#f1f5f9", padding: "2px 8px", borderRadius: "12px", color: "#475569", fontWeight: 700 }}>
-                  Live Trail
-                </span>
-              </div>
-              <p style={{ margin: "3px 0 0", fontSize: "0.78rem", color: "#64748b" }}>
-                Complete verifiable audit trail recording Date &amp; Time, Performed By, Module, Action, Affected Record, Result, and Details.
-              </p>
+              <h2 id="dashboard-audit-title">System audit logs</h2>
+              <p>Recent activity across the cooperative portal.</p>
             </div>
-
-            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-              {/* Search within Audit Logs */}
-              <input
-                type="text"
-                placeholder="Search audit trail..."
-                value={logSearchQuery}
-                onChange={(e) => setLogSearchQuery(e.target.value)}
-                style={{
-                  padding: "6px 12px",
-                  fontSize: "0.8rem",
-                  borderRadius: "8px",
-                  border: "1px solid #cbd5e1",
-                  background: "#ffffff",
-                  color: "#0f172a",
-                  outline: "none",
-                  width: "180px",
-                }}
-              />
-
-              {/* Module Filter Select */}
-              <select
-                value={logFilterModule}
-                onChange={(e) => setLogFilterModule(e.target.value)}
-                style={{
-                  padding: "6px 10px",
-                  fontSize: "0.8rem",
-                  borderRadius: "8px",
-                  border: "1px solid #cbd5e1",
-                  background: "#ffffff",
-                  color: "#0f172a",
-                  outline: "none",
-                  fontWeight: 600,
-                }}
-              >
-                <option value="all">All Modules</option>
-                <option value="Accounts & Roles">Accounts &amp; Roles</option>
-                <option value="Bookings">Bookings</option>
-                <option value="Authentication">Authentication</option>
-                <option value="Security Settings">Security Settings</option>
-                <option value="Financial Policies">Financial Policies</option>
-                <option value="Database Backups">Database Backups</option>
-                <option value="Machinery Fleet">Machinery Fleet</option>
-                <option value="Member Messages">Member Messages</option>
-              </select>
-
-              <button
-                type="button"
-                onClick={handleRefreshAuditDashboard}
-                disabled={isRefreshingAudit}
-                className={`wz-icon-btn ${isRefreshingAudit ? "spinning" : ""}`}
-                style={{
-                  background: "var(--wz-card-bg, #ffffff)",
-                  border: "1px solid var(--wz-border, #cbd5e1)",
-                  color: isRefreshingAudit ? "#166534" : "var(--wz-text, #334155)",
-                  cursor: isRefreshingAudit ? "wait" : "pointer",
-                }}
-                title="Refresh audit logs"
-                aria-label="Refresh audit logs"
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.3"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <polyline points="23 4 23 10 17 10" />
-                  <polyline points="1 20 1 14 7 14" />
-                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-                </svg>
-              </button>
-
-              <Link
-                to="/audit-logs"
-                style={{
-                  fontSize: "0.8rem",
-                  fontWeight: 700,
-                  color: "#166534",
-                  textDecoration: "none",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "4px",
-                }}
-              >
-                View Full Audit Logs →
-              </Link>
-            </div>
+            <Link className="admin-overview-link" to="/audit-logs">
+              View full audit logs <PremiumIcon name="arrow" size={16} />
+            </Link>
+          </div>
+          <div className="admin-overview-filters">
+            <input
+              type="search"
+              aria-label="Search audit logs"
+              placeholder="Search audit logs"
+              value={logSearchQuery}
+              onChange={(e) => setLogSearchQuery(e.target.value)}
+            />
+            <select
+              aria-label="Filter audit logs by module"
+              value={logFilterModule}
+              onChange={(e) => setLogFilterModule(e.target.value)}
+            >
+              <option value="all">All modules</option>
+              <option value="Accounts & Roles">Accounts &amp; Roles</option>
+              <option value="Bookings">Bookings</option>
+              <option value="Authentication">Authentication</option>
+              <option value="Security Settings">Security Settings</option>
+              <option value="Financial Policies">Financial Policies</option>
+              <option value="Database Backups">Database Backups</option>
+              <option value="Machinery Fleet">Machinery Fleet</option>
+              <option value="Member Messages">Member Messages</option>
+            </select>
+            <button type="button" onClick={handleRefreshAuditDashboard} disabled={isRefreshingAudit}>
+              {isRefreshingAudit ? "Refreshing…" : "Refresh logs"}
+            </button>
           </div>
 
-          <div className="wz-table-responsive" style={{ overflowX: "hidden", width: "100%" }}>
+          <div className="wz-table-responsive admin-overview-table" role="region" aria-label="Recent audit events" tabIndex={0}>
             <table className="wz-table" style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse" }}>
               <thead>
-                <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
-                  <th style={{ width: "13%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Date &amp; Time</th>
-                  <th style={{ width: "21%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Performed By</th>
-                  <th style={{ width: "15%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Module</th>
-                  <th style={{ width: "18%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Action</th>
-                  <th style={{ width: "19%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Affected Record</th>
-                  <th style={{ width: "8%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 4px", textAlign: "center", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Result</th>
-                  <th style={{ width: "6%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 4px", textAlign: "center", color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>Details</th>
+                <tr style={{ background: "var(--admin-inset)", borderBottom: "1px solid var(--admin-rule)" }}>
+                  <th style={{ width: "13%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "var(--admin-muted)", textTransform: "uppercase", letterSpacing: "0.02em" }}>Date &amp; Time</th>
+                  <th style={{ width: "21%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "var(--admin-muted)", textTransform: "uppercase", letterSpacing: "0.02em" }}>Performed By</th>
+                  <th style={{ width: "15%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "var(--admin-muted)", textTransform: "uppercase", letterSpacing: "0.02em" }}>Module</th>
+                  <th style={{ width: "18%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "var(--admin-muted)", textTransform: "uppercase", letterSpacing: "0.02em" }}>Action</th>
+                  <th style={{ width: "19%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 8px", color: "var(--admin-muted)", textTransform: "uppercase", letterSpacing: "0.02em" }}>Affected Record</th>
+                  <th style={{ width: "8%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 4px", textAlign: "center", color: "var(--admin-muted)", textTransform: "uppercase", letterSpacing: "0.02em" }}>Result</th>
+                  <th style={{ width: "6%", fontSize: "0.68rem", fontWeight: 700, padding: "8px 4px", textAlign: "center", color: "var(--admin-muted)", textTransform: "uppercase", letterSpacing: "0.02em" }}>Details</th>
                 </tr>
               </thead>
               <tbody>
                 {(() => {
-                  const filtered = recentLogs.filter((log) => {
-                    if (logFilterModule !== "all") {
-                      const mod = (log.module || "").toLowerCase();
-                      if (!mod.includes(logFilterModule.toLowerCase().split(" ")[0])) return false;
-                    }
-                    if (logSearchQuery.trim()) {
-                      const q = logSearchQuery.toLowerCase();
-                      const matchActor = (log.actorEmail || log.actorName || log.performedBy?.name || "").toLowerCase().includes(q);
-                      const matchAction = (log.action || "").toLowerCase().includes(q);
-                      const matchModule = (log.module || "").toLowerCase().includes(q);
-                      const matchRecord = (log.affectedRecord || "").toLowerCase().includes(q);
-                      const matchDetails = (log.details || "").toLowerCase().includes(q);
-                      if (!matchActor && !matchAction && !matchModule && !matchRecord && !matchDetails) return false;
-                    }
-                    return true;
-                  });
-
                   if (filtered.length === 0) {
                     return (
                       <tr>
-                        <td colSpan="7" style={{ textAlign: "center", padding: "28px", color: "#64748b", fontSize: "0.78rem" }}>
+                        <td colSpan="7" style={{ textAlign: "center", padding: "28px", color: "var(--admin-muted)", fontSize: "0.78rem" }}>
                           No audit log records found matching your filters.
                         </td>
                       </tr>
                     );
                   }
 
-                  return filtered.slice(0, 15).map((log, index) => {
+                  return auditPage.rows.map((log, index) => {
                     const modBadge = getModuleBadgeStyle(log.module);
                     const resBadge = getResultBadgeStyle(log.result || log.status);
                     const actorName = log.performedBy?.name || log.actorName || (log.actorEmail ? log.actorEmail.split("@")[0] : "System");
@@ -935,15 +438,15 @@ export default function AdminDashboard() {
                     return (
                       <tr
                         key={log._id || log.id || index}
-                        style={{ borderBottom: "1px solid #f1f5f9", transition: "background 0.15s ease" }}
+                        style={{ borderBottom: "1px solid var(--admin-rule)", transition: "background 0.15s ease" }}
                       >
                         {/* 1. Date & Time (2 lines) */}
                         <td style={{ padding: "8px 8px", lineHeight: 1.2 }}>
-                          <div style={{ color: "#0f172a", fontWeight: 700, fontSize: "0.72rem", whiteSpace: "nowrap" }}>
+                          <div style={{ color: "var(--admin-text)", fontWeight: 700, fontSize: "0.72rem", whiteSpace: "nowrap" }}>
                             {datePart}
                           </div>
                           {timePart && (
-                            <div style={{ color: "#64748b", fontSize: "0.66rem", fontWeight: 500, marginTop: "1px", whiteSpace: "nowrap" }}>
+                            <div style={{ color: "var(--admin-muted)", fontSize: "0.66rem", fontWeight: 500, marginTop: "1px", whiteSpace: "nowrap" }}>
                               {timePart}
                             </div>
                           )}
@@ -970,10 +473,10 @@ export default function AdminDashboard() {
                               {(actorName || "S")[0].toUpperCase()}
                             </div>
                             <div style={{ lineHeight: 1.15, minWidth: 0, overflow: "hidden" }}>
-                              <div style={{ fontWeight: 700, fontSize: "0.74rem", color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={actorName}>
+                              <div style={{ fontWeight: 700, fontSize: "0.74rem", color: "var(--admin-text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={actorName}>
                                 {actorName}
                               </div>
-                              <div style={{ fontSize: "0.66rem", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={actorEmail}>
+                              <div style={{ fontSize: "0.66rem", color: "var(--admin-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={actorEmail}>
                                 <span style={{ textTransform: "capitalize", fontWeight: 600, color: actorRole === "admin" ? "#166534" : "#0284c7" }}>
                                   {actorRole}
                                 </span>{" "}
@@ -1018,7 +521,7 @@ export default function AdminDashboard() {
                               fontWeight: 700,
                               background: "#f1f5f9",
                               color: "#1e293b",
-                              border: "1px solid #e2e8f0",
+                              border: "1px solid var(--admin-rule)",
                               overflow: "hidden",
                               textOverflow: "ellipsis",
                               whiteSpace: "nowrap",
@@ -1036,7 +539,7 @@ export default function AdminDashboard() {
                             style={{
                               fontWeight: 600,
                               fontSize: "0.74rem",
-                              color: "#0f172a",
+                              color: "var(--admin-text)",
                               overflow: "hidden",
                               textOverflow: "ellipsis",
                               whiteSpace: "nowrap",
@@ -1082,7 +585,7 @@ export default function AdminDashboard() {
                               height: "24px",
                               borderRadius: "5px",
                               border: "1px solid #cbd5e1",
-                              background: "#ffffff",
+                              background: "var(--admin-panel)",
                               color: "#0284c7",
                               cursor: "pointer",
                               padding: 0,
@@ -1104,7 +607,8 @@ export default function AdminDashboard() {
               </tbody>
             </table>
           </div>
-        </div>
+          <AdminTablePagination label="Recent audit logs" {...auditPage} />
+        </section>
 
         {/* Audit Log Record Detail Modal */}
         {selectedAuditLog && (
@@ -1127,7 +631,7 @@ export default function AdminDashboard() {
           >
             <div
               style={{
-                background: "#ffffff",
+                background: "var(--admin-panel)",
                 borderRadius: "14px",
                 maxWidth: "600px",
                 width: "100%",
@@ -1151,7 +655,7 @@ export default function AdminDashboard() {
                   >
                     {selectedAuditLog.module || "System"}
                   </span>
-                  <h3 style={{ margin: "8px 0 0", fontSize: "1.2rem", fontWeight: 800, color: "#0f172a" }}>
+                  <h3 style={{ margin: "8px 0 0", fontSize: "1.2rem", fontWeight: 800, color: "var(--admin-text)" }}>
                     Audit Event Details
                   </h3>
                 </div>
@@ -1165,47 +669,47 @@ export default function AdminDashboard() {
               </div>
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginBottom: "16px" }}>
-                <div style={{ padding: "10px", background: "#f8fafc", borderRadius: "8px" }}>
-                  <div style={{ fontSize: "0.72rem", color: "#64748b", fontWeight: 600 }}>DATE &amp; TIME</div>
-                  <div style={{ fontSize: "0.86rem", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
+                <div style={{ padding: "10px", background: "var(--admin-inset)", borderRadius: "8px" }}>
+                  <div style={{ fontSize: "0.72rem", color: "var(--admin-muted)", fontWeight: 600 }}>DATE &amp; TIME</div>
+                  <div style={{ fontSize: "0.86rem", fontWeight: 700, color: "var(--admin-text)", marginTop: "2px" }}>
                     {selectedAuditLog.date || new Date(selectedAuditLog.createdAt).toLocaleString()}
                   </div>
                 </div>
 
-                <div style={{ padding: "10px", background: "#f8fafc", borderRadius: "8px" }}>
-                  <div style={{ fontSize: "0.72rem", color: "#64748b", fontWeight: 600 }}>RESULT / STATUS</div>
+                <div style={{ padding: "10px", background: "var(--admin-inset)", borderRadius: "8px" }}>
+                  <div style={{ fontSize: "0.72rem", color: "var(--admin-muted)", fontWeight: 600 }}>RESULT / STATUS</div>
                   <div style={{ fontSize: "0.86rem", fontWeight: 700, color: selectedAuditLog.result === "Success" ? "#166534" : "#dc2626", marginTop: "2px" }}>
                     {selectedAuditLog.result || selectedAuditLog.status || "Success"}
                   </div>
                 </div>
 
-                <div style={{ padding: "10px", background: "#f8fafc", borderRadius: "8px" }}>
-                  <div style={{ fontSize: "0.72rem", color: "#64748b", fontWeight: 600 }}>PERFORMED BY</div>
-                  <div style={{ fontSize: "0.86rem", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
+                <div style={{ padding: "10px", background: "var(--admin-inset)", borderRadius: "8px" }}>
+                  <div style={{ fontSize: "0.72rem", color: "var(--admin-muted)", fontWeight: 600 }}>PERFORMED BY</div>
+                  <div style={{ fontSize: "0.86rem", fontWeight: 700, color: "var(--admin-text)", marginTop: "2px" }}>
                     {selectedAuditLog.performedBy?.name || selectedAuditLog.actorName || selectedAuditLog.actorEmail || "System"}
                   </div>
-                  <div style={{ fontSize: "0.74rem", color: "#64748b" }}>
+                  <div style={{ fontSize: "0.74rem", color: "var(--admin-muted)" }}>
                     Role: {selectedAuditLog.performedBy?.role || selectedAuditLog.actorRole || "admin"}
                   </div>
                 </div>
 
-                <div style={{ padding: "10px", background: "#f8fafc", borderRadius: "8px" }}>
-                  <div style={{ fontSize: "0.72rem", color: "#64748b", fontWeight: 600 }}>AFFECTED RECORD</div>
-                  <div style={{ fontSize: "0.86rem", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
+                <div style={{ padding: "10px", background: "var(--admin-inset)", borderRadius: "8px" }}>
+                  <div style={{ fontSize: "0.72rem", color: "var(--admin-muted)", fontWeight: 600 }}>AFFECTED RECORD</div>
+                  <div style={{ fontSize: "0.86rem", fontWeight: 700, color: "var(--admin-text)", marginTop: "2px" }}>
                     {selectedAuditLog.affectedRecord || "—"}
                   </div>
                 </div>
               </div>
 
               <div style={{ marginBottom: "16px" }}>
-                <div style={{ fontSize: "0.75rem", color: "#64748b", fontWeight: 700, marginBottom: "6px" }}>
+                <div style={{ fontSize: "0.75rem", color: "var(--admin-muted)", fontWeight: 700, marginBottom: "6px" }}>
                   ACTION &amp; HUMAN DETAILS
                 </div>
                 <div style={{ padding: "12px", background: "#f1f5f9", borderRadius: "8px", fontSize: "0.86rem", color: "#1e293b", lineHeight: 1.4 }}>
                   <strong>Action:</strong> <code style={{ fontFamily: "monospace", color: "#0284c7" }}>{selectedAuditLog.action}</code>
                   <div style={{ marginTop: "6px" }}>{selectedAuditLog.details}</div>
                   {selectedAuditLog.ip && (
-                    <div style={{ fontSize: "0.74rem", color: "#64748b", marginTop: "6px" }}>
+                    <div style={{ fontSize: "0.74rem", color: "var(--admin-muted)", marginTop: "6px" }}>
                       Origin IP: {selectedAuditLog.ip}
                     </div>
                   )}
@@ -1214,7 +718,7 @@ export default function AdminDashboard() {
 
               {selectedAuditLog.rawDetails && typeof selectedAuditLog.rawDetails === "object" && (
                 <div style={{ marginBottom: "16px" }}>
-                  <div style={{ fontSize: "0.75rem", color: "#64748b", fontWeight: 700, marginBottom: "6px" }}>
+                  <div style={{ fontSize: "0.75rem", color: "var(--admin-muted)", fontWeight: 700, marginBottom: "6px" }}>
                     RAW PAYLOAD (JSON)
                   </div>
                   <pre
@@ -1241,7 +745,7 @@ export default function AdminDashboard() {
                     padding: "8px 16px",
                     borderRadius: "8px",
                     border: "1px solid #cbd5e1",
-                    background: "#ffffff",
+                    background: "var(--admin-panel)",
                     color: "#334155",
                     fontWeight: 600,
                     fontSize: "0.82rem",

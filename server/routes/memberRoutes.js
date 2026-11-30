@@ -19,6 +19,7 @@ function requireMember(req, res, next) {
   return next();
 }
 
+// POST /api/notifications/announce - Send an in-app announcement to opted-in members.
 router.post("/notifications/announce", authManager, async (req, res) => {
   const title = clean(req.body.title);
   const message = clean(req.body.message);
@@ -74,6 +75,7 @@ router.post("/notifications/announce", authManager, async (req, res) => {
 
 router.use(["/member", "/notifications"], authenticate, requireMember);
 
+// GET /api/member/preferences - Read the signed-in member's preferences and support contacts.
 router.get("/member/preferences", async (req, res) => {
   res.json({
     theme: req.user.memberSettings?.theme || "light",
@@ -94,6 +96,7 @@ router.get("/member/preferences", async (req, res) => {
   });
 });
 
+// PATCH /api/member/preferences - Update the signed-in member's preferences.
 router.patch("/member/preferences", async (req, res) => {
   const settings = req.user.memberSettings || {};
   if (req.body.theme !== undefined) {
@@ -119,6 +122,10 @@ router.patch("/member/preferences", async (req, res) => {
     }
   }
   if (req.body.notifications !== undefined) {
+    const incoming = req.body.notifications;
+    if (incoming === null || typeof incoming !== "object" || Array.isArray(incoming)) {
+      return fail(res, 400, "Notification preferences must be an object of true/false settings.");
+    }
     const allowed = ["email", "inApp", "bookingReminders", "systemUpdates", "push"];
     settings.notifications = { ...(settings.notifications || {}) };
     for (const key of allowed) {
@@ -166,6 +173,7 @@ router.patch("/member/preferences", async (req, res) => {
   });
 });
 
+// POST /api/member/push/test - Send a test web push notification.
 router.post("/member/push/test", async (req, res) => {
   try {
     const pushEnabled = req.user.memberSettings?.notifications?.push !== false;
@@ -254,15 +262,47 @@ router.post("/member/push/test", async (req, res) => {
   }
 });
 
+// PATCH /api/member/profile - Update the signed-in member's contact profile.
 router.patch(["/member/profile", "/member/update-profile"], async (req, res) => {
+  const { validatePhone } = require("../utils/phone");
+  const { validateAddressField } = require("../utils/address");
   const fields = ["fullName", "phone", "address", "address2", "city", "region", "postalCode", "country"];
+  // req.user is loaded without these fields, so compare against the stored record (bug #8:
+  // otherwise "" / null looked "unchanged" and an optional field could never be cleared).
+  const storedProfile = (await Account.findById(req.user._id).select(fields.join(" ")).lean()) || {};
   for (const field of fields) {
-    if (req.body[field] !== undefined) req.user[field] = clean(req.body[field]);
+    if (req.body[field] === undefined) continue;
+    const incoming = clean(req.body[field]);
+    // Skip re-validating values that are unchanged so legacy data does not block
+    // unrelated updates (e.g. avatar changes that echo the whole profile back).
+    if (incoming === String(storedProfile[field] ?? "")) continue;
+    if (field === "phone") {
+      const phoneCheck = validatePhone(incoming);
+      if (!phoneCheck.ok) return fail(res, 400, phoneCheck.error);
+      req.user.phone = phoneCheck.value;
+    } else if (field === "address" || field === "city" || field === "region") {
+      const check = validateAddressField(field, incoming);
+      if (!check.ok) return fail(res, 400, check.error);
+      req.user[field] = check.value;
+    } else {
+      req.user[field] = incoming;
+    }
   }
 
   // Handle avatar upload to Cloudinary
   if (req.body.avatar !== undefined) {
     const rawAvatar = String(req.body.avatar || "").trim();
+    // Only an uploaded image, an http(s) URL, or "" (clear) is accepted: never javascript:, data:text, etc.
+    let avatarUrl = null;
+    try { avatarUrl = new URL(rawAvatar); } catch { /* not an absolute URL */ }
+    const isWebUrl = Boolean(avatarUrl) && ["http:", "https:"].includes(avatarUrl.protocol);
+    // An unchanged value (e.g. a stored /uploads/... path echoed back on save) is left alone.
+    // (req.user is loaded without the avatar field, so read the stored value.)
+    const storedAvatar = (await Account.findById(req.user._id).select("avatar").lean())?.avatar || "";
+    const isUnchanged = rawAvatar === String(storedAvatar);
+    if (rawAvatar && !isUnchanged && !rawAvatar.startsWith("data:image/") && !isWebUrl) {
+      return fail(res, 400, "Avatar must be an uploaded image or an http(s) URL.");
+    }
     if (rawAvatar.startsWith("data:image/")) {
       try {
         const uploadResult = await cloudinaryService.uploadImage(rawAvatar, {
@@ -297,20 +337,13 @@ router.patch(["/member/profile", "/member/update-profile"], async (req, res) => 
     req,
   });
 
-  return res.json({
-    fullName: req.user.fullName,
-    email: req.user.email,
-    phone: req.user.phone,
-    avatar: req.user.avatar,
-    address: req.user.address,
-    address2: req.user.address2,
-    city: req.user.city,
-    region: req.user.region,
-    postalCode: req.user.postalCode,
-    country: req.user.country
-  });
+  // Bug #9: req.user lacks the profile fields, so return the full saved record instead.
+  const responseFields = ["fullName", "email", "phone", "avatar", "address", "address2", "city", "region", "postalCode", "country"];
+  const saved = (await Account.findById(req.user._id).select(responseFields.join(" ")).lean()) || {};
+  return res.json(Object.fromEntries(responseFields.map((key) => [key, saved[key] ?? ""])));
 });
 
+// POST /api/member/change-password - Change the signed-in member's password.
 router.post("/member/change-password", async (req, res) => {
   const currentPassword = String(req.body.currentPassword || "");
   const newPassword = String(req.body.newPassword || "");
@@ -330,10 +363,12 @@ router.post("/member/change-password", async (req, res) => {
       status: "Failed",
       req,
     });
-    return fail(res, 401, "Current password is incorrect.");
+    return fail(res, 400, "Current password is incorrect.");
   }
   account.passwordHash = await bcrypt.hash(newPassword, 10);
   account.mustChangePassword = false;
+  // M1: revoke other sessions
+  account.tokenVersion = (typeof account.tokenVersion === "number" ? account.tokenVersion : 0) + 1;
   await account.save();
 
   await logAudit({
@@ -350,10 +385,11 @@ router.post("/member/change-password", async (req, res) => {
     req,
   });
 
-  return res.json({ ok: true, message: "Password updated." });
+  const { generateUserToken } = require("./routeHelpers");
+  return res.json({ ok: true, message: "Password updated.", token: generateUserToken(account) });
 });
 
-// Member sends a question / message to manager
+// POST /api/member/support-request - Send a support request to the manager.
 router.post(["/member/support-request", "/member/messages"], async (req, res) => {
   const subject = clean(req.body.subject);
   const message = clean(req.body.message);
@@ -370,7 +406,7 @@ router.post(["/member/support-request", "/member/messages"], async (req, res) =>
   });
 
   // Notify all managers in-app
-  const managers = await Account.find({ role: "manager" }).select("email").lean();
+  const managers = await Account.find(Account.activeManagersFilter()).select("email").lean();
   if (managers.length > 0) {
     await Notification.insertMany(
       managers.map((m) => ({
@@ -424,17 +460,20 @@ router.get("/member/messages", async (req, res) => {
   }
 });
 
+// GET /api/notifications - List the signed-in member's notifications and unread count.
 router.get("/notifications", async (req, res) => {
   const notifications = await Notification.find({ memberEmail: req.user.email }).sort({ createdAt: -1 }).limit(100).lean();
   const unreadCount = notifications.filter((item) => !item.readAt).length;
   return res.json({ notifications, unreadCount });
 });
 
+// PATCH /api/notifications/read-all - Mark all of the signed-in member's notifications as read.
 router.patch("/notifications/read-all", async (req, res) => {
   const result = await Notification.updateMany({ memberEmail: req.user.email, readAt: null }, { $set: { readAt: new Date() } });
   return res.json({ updated: result.modifiedCount });
 });
 
+// PATCH /api/notifications/:id/read - Mark one of the signed-in member's notifications as read.
 router.patch("/notifications/:id/read", async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) return fail(res, 400, "Invalid notification id.");
   const notification = await Notification.findOneAndUpdate(
@@ -446,6 +485,7 @@ router.patch("/notifications/:id/read", async (req, res) => {
   return res.json(notification);
 });
 
+// DELETE /api/notifications/:id - Delete one of the signed-in member's notifications.
 router.delete("/notifications/:id", async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) return fail(res, 400, "Invalid notification id.");
   const result = await Notification.deleteOne({ _id: req.params.id, memberEmail: req.user.email });

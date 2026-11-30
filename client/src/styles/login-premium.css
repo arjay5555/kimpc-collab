@@ -1,0 +1,1010 @@
+/* =========================================================================
+   PREMIUM LAYER — motion, depth, refined type for the Login page.
+   Scoped to .coop-premium so ForgotPassword / ResetPassword (which share
+   login-coop.css) are untouched.
+   ========================================================================= */
+
+@import url('https://fonts.googleapis.com/css2?family=Albert+Sans:wght@400;500;600;700&display=swap');
+
+.coop-premium {
+  --pm-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --pm-green-700: #11572e;
+  --pm-green-600: #1b7a43;
+  --pm-green-400: #4ade80;
+  --pm-ink: #14261a;
+  --pm-muted: #5a6f5f;
+  background: transparent;
+  isolation: isolate;
+}
+
+.coop-premium,
+.coop-premium input,
+.coop-premium button {
+  font-family: "Albert Sans", "Century Gothic", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.coop-premium h1,
+.coop-premium h2,
+.coop-premium span,
+.coop-premium p,
+.coop-premium a {
+  font-family: inherit;
+}
+
+/* ---------- Animated backdrop ---------- */
+/* No full-screen tint: it made the photo look hazy, like glass in front of it */
+.coop-premium::before,
+body:has(.coop-premium)::before {
+  content: none;
+  display: none;
+}
+
+.coop-bg {
+  position: fixed;
+  inset: -3%;
+  z-index: 0;
+  background: url("/images/log in page background.png") no-repeat center center;
+  background-size: cover;
+  animation: coopKenBurns 32s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.coop-orb {
+  position: fixed;
+  z-index: 1;
+  border-radius: 50%;
+  filter: blur(80px);
+  pointer-events: none;
+  opacity: 0.5;
+  will-change: transform;
+}
+
+.coop-orb-a {
+  width: 420px;
+  height: 420px;
+  top: -120px;
+  left: -100px;
+  background: radial-gradient(circle, rgba(74, 222, 128, 0.55), transparent 70%);
+  animation: coopOrbA 18s ease-in-out infinite alternate;
+}
+
+.coop-orb-b {
+  width: 480px;
+  height: 480px;
+  bottom: -160px;
+  right: -120px;
+  background: radial-gradient(circle, rgba(233, 196, 106, 0.42), transparent 70%);
+  animation: coopOrbB 22s ease-in-out infinite alternate;
+}
+
+@keyframes coopKenBurns {
+  from { transform: scale(1) translate3d(0, 0, 0); }
+  to   { transform: scale(1.07) translate3d(-1.2%, -1%, 0); }
+}
+@keyframes coopOrbA {
+  from { transform: translate3d(0, 0, 0); }
+  to   { transform: translate3d(90px, 60px, 0); }
+}
+@keyframes coopOrbB {
+  from { transform: translate3d(0, 0, 0); }
+  to   { transform: translate3d(-80px, -50px, 0); }
+}
+
+.coop-premium .coop-top-header {
+  animation: coopDropIn 0.7s var(--pm-ease) both;
+}
+@keyframes coopDropIn {
+  from { opacity: 0; transform: translateY(-14px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ---------- Layout ---------- */
+.coop-premium .coop-login-stage {
+  grid-template-columns: 468px 1fr;
+  align-items: center;
+}
+
+.coop-right-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: flex-end;
+  align-self: stretch;
+  gap: 18px;
+  min-height: 0;
+}
+
+.coop-portal-information {
+  width: 100%;
+  padding: 16px 20px;
+  border-radius: 12px;
+  background: #fff;
+  color: #172620;
+  overflow-wrap: anywhere;
+}
+
+.coop-portal-information p { margin: 4px 0; white-space: pre-line; }
+.coop-portal-information h2 { margin: 4px 0; font-size: 1rem; }
+.coop-portal-information details { margin-top: 8px; }
+.coop-portal-information summary { cursor: pointer; }
+.hub-uploaded-icon { width: 36px; height: 36px; object-fit: contain; flex-shrink: 0; }
+
+.coop-hero-copy {
+  max-width: 560px;
+  padding-top: 8px;
+  animation: coopRise 0.9s var(--pm-ease) 0.15s both;
+}
+
+.coop-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #f3efe2;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.coop-eyebrow::before {
+  content: "";
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pm-green-400);
+  animation: coopPulse 2.4s ease-out infinite;
+}
+
+@keyframes coopPulse {
+  0%   { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.55); }
+  70%  { box-shadow: 0 0 0 10px rgba(74, 222, 128, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
+}
+
+.coop-hero-title {
+  margin: 18px 0 0;
+  font-family: "Playfair Display", Georgia, serif !important;
+  font-weight: 600;
+  font-size: clamp(2.2rem, 3.6vw, 3.5rem);
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  text-shadow: 0 4px 24px rgba(0, 0, 0, 0.45);
+}
+
+.coop-hero-title em {
+  font-style: italic;
+  font-weight: 600;
+  color: #86efac;
+}
+
+@keyframes coopRise {
+  from { opacity: 0; transform: translateY(22px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ---------- Auth card ---------- */
+.coop-premium .coop-login-card {
+  background: linear-gradient(180deg, #ffffff 0%, #f7f6ee 100%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: 30px;
+  padding: 28px 38px 24px;
+  box-shadow:
+    0 40px 90px -20px rgba(0, 0, 0, 0.55),
+    0 12px 30px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  animation: coopCardIn 0.85s var(--pm-ease) both;
+  max-height: none;
+  overflow: visible;
+}
+
+.coop-premium .coop-login-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(140deg, rgba(74, 222, 128, 0.55), rgba(255, 255, 255, 0) 38%, rgba(233, 196, 106, 0.5));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0.7;
+}
+
+.coop-premium .coop-login-card.signup-mode {
+  background: linear-gradient(165deg, rgba(18, 62, 32, 0.96) 0%, rgba(10, 38, 20, 0.97) 60%, rgba(7, 28, 15, 0.98) 100%);
+  border: 1px solid rgba(74, 222, 128, 0.35);
+  box-shadow:
+    0 40px 90px -20px rgba(0, 0, 0, 0.65),
+    0 0 60px rgba(34, 197, 94, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+@keyframes coopCardIn {
+  from { opacity: 0; transform: translateY(28px) scale(0.975); filter: blur(6px); }
+  to   { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+}
+
+/* View swap + staggered field entrance */
+.coop-premium .coop-auth-view.active {
+  animation: coopViewIn 0.5s var(--pm-ease) both;
+}
+@keyframes coopViewIn {
+  from { opacity: 0; transform: translateX(14px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+
+.coop-premium .coop-login-headline,
+.coop-premium .coop-auth-subtext,
+.coop-premium .coop-login-form > *,
+.coop-premium .coop-auth-divider,
+.coop-premium .coop-social-row,
+.coop-premium .coop-card-footer {
+  animation: coopRise 0.6s var(--pm-ease) both;
+}
+.coop-premium .coop-login-headline { animation-delay: 0.04s; }
+.coop-premium .coop-auth-subtext   { animation-delay: 0.09s; }
+.coop-premium .coop-login-form > :nth-child(1) { animation-delay: 0.12s; }
+.coop-premium .coop-login-form > :nth-child(2) { animation-delay: 0.14s; }
+.coop-premium .coop-login-form > :nth-child(3) { animation-delay: 0.18s; }
+.coop-premium .coop-login-form > :nth-child(4) { animation-delay: 0.22s; }
+.coop-premium .coop-login-form > :nth-child(5) { animation-delay: 0.26s; }
+.coop-premium .coop-login-form > :nth-child(6) { animation-delay: 0.30s; }
+.coop-premium .coop-login-form > :nth-child(7) { animation-delay: 0.34s; }
+.coop-premium .coop-login-form > :nth-child(8) { animation-delay: 0.38s; }
+.coop-premium .coop-login-form > :nth-child(9) { animation-delay: 0.42s; }
+.coop-premium .coop-auth-divider { animation-delay: 0.42s; }
+.coop-premium .coop-social-row   { animation-delay: 0.48s; }
+.coop-premium .coop-card-footer  { animation-delay: 0.54s; }
+
+.coop-premium .coop-login-headline {
+  font-family: "Playfair Display", Georgia, serif !important;
+  font-size: 2.3rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--pm-ink);
+}
+
+.coop-premium .coop-auth-subtext {
+  color: var(--pm-muted);
+  font-size: 0.9rem;
+  margin-bottom: 20px;
+}
+
+/* ---------- Inputs ---------- */
+.coop-premium .coop-pill-input-wrap {
+  margin-bottom: 13px;
+}
+
+/* Stack password pair: two columns are too narrow for icon + placeholder + eye toggle */
+.coop-premium .coop-input-row {
+  grid-template-columns: 1fr;
+  gap: 0;
+}
+
+.coop-field-icon {
+  position: absolute;
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  color: #7c9183;
+  pointer-events: none;
+  transition: color 0.25s ease, transform 0.35s var(--pm-ease);
+  z-index: 1;
+}
+
+.coop-premium .coop-pill-input {
+  border-radius: 16px;
+  border: 1.5px solid rgba(20, 38, 26, 0.14);
+  background: rgba(255, 255, 255, 0.85);
+  padding: 14px 18px;
+  font-size: 0.94rem;
+  color: var(--pm-ink);
+  box-shadow: 0 1px 2px rgba(11, 42, 23, 0.04);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, background 0.25s ease;
+}
+
+.coop-premium .coop-pill-input.has-icon { padding-left: 46px; }
+
+.coop-premium .coop-pill-input:hover { border-color: rgba(27, 122, 67, 0.4); }
+
+.coop-premium .coop-pill-input:focus {
+  background: #ffffff;
+  border-color: var(--pm-green-600);
+  box-shadow: 0 0 0 4px rgba(27, 122, 67, 0.15), 0 8px 20px -8px rgba(27, 122, 67, 0.35);
+}
+
+.coop-premium .coop-pill-input-wrap:focus-within .coop-field-icon {
+  color: var(--pm-green-600);
+  transform: translateY(-50%) scale(1.1);
+}
+
+.coop-premium .coop-pill-input.is-invalid {
+  border-color: #dc2626;
+  box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.12);
+}
+
+.coop-premium .coop-pill-input:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 40px #ffffff inset;
+  -webkit-text-fill-color: var(--pm-ink);
+}
+
+/* signup (dark) card */
+.coop-premium .coop-login-card.signup-mode .coop-pill-input {
+  background: #ffffff;
+  border: 1.5px solid rgba(74, 222, 128, 0.25);
+}
+.coop-premium .coop-login-card.signup-mode .coop-pill-input:focus {
+  border-color: #22c55e;
+  box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.28), 0 8px 24px -8px rgba(34, 197, 94, 0.5);
+}
+.coop-premium .coop-login-card.signup-mode .coop-pill-input.is-invalid {
+  border-color: #f87171;
+  box-shadow: 0 0 0 4px rgba(248, 113, 113, 0.25);
+}
+.coop-premium .coop-login-card.signup-mode .coop-login-headline { color: #ffffff; }
+.coop-premium .coop-login-card.signup-mode .coop-auth-subtext { color: #bfe0c9; }
+
+.coop-premium .coop-pwd-eye-btn {
+  width: 36px;
+  height: 36px;
+  right: 8px;
+  color: #7c9183;
+  transition: color 0.2s ease, background 0.2s ease;
+}
+.coop-premium .coop-pwd-eye-btn:hover {
+  background: rgba(27, 122, 67, 0.1);
+  color: var(--pm-green-700);
+}
+.coop-premium .coop-pwd-eye-btn:focus-visible { outline: 2px solid var(--pm-green-600); outline-offset: 1px; }
+
+/* Password strength */
+.coop-strength {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: -2px 2px 12px;
+  animation: coopRise 0.35s var(--pm-ease) both;
+}
+.coop-strength-bars { display: flex; flex: 1; gap: 5px; }
+.coop-strength-bars span {
+  flex: 1;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.18);
+  transition: background 0.35s ease;
+}
+.coop-strength[data-score="1"] .coop-strength-bars span:nth-child(-n+1) { background: #ef4444; }
+.coop-strength[data-score="2"] .coop-strength-bars span:nth-child(-n+2) { background: #f59e0b; }
+.coop-strength[data-score="3"] .coop-strength-bars span:nth-child(-n+3) { background: #84cc16; }
+.coop-strength[data-score="4"] .coop-strength-bars span:nth-child(-n+4) { background: #22c55e; }
+.coop-strength-label {
+  min-width: 44px;
+  text-align: right;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #d3ecda;
+}
+
+.coop-premium .coop-remember-label { font-size: 0.8rem; line-height: 1.3; }
+.coop-premium .coop-forgot-link {
+  position: relative;
+  color: var(--pm-green-700);
+}
+.coop-premium .coop-forgot-link::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: -2px;
+  height: 1.5px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.3s var(--pm-ease);
+}
+.coop-premium .coop-forgot-link:hover { text-decoration: none; color: var(--pm-green-700); }
+.coop-premium .coop-forgot-link:hover::after { transform: scaleX(1); }
+
+/* ---------- Primary button ---------- */
+.coop-premium .btn-coop-harvest {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  padding: 14px 24px;
+  margin-top: 4px;
+  background: linear-gradient(135deg, #22a05a 0%, #11572e 100%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 12px 28px -8px rgba(17, 87, 46, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transition: transform 0.3s var(--pm-ease), box-shadow 0.3s ease, filter 0.3s ease;
+}
+.coop-premium .btn-coop-harvest::after {
+  content: "";
+  position: absolute;
+  top: 0; bottom: 0;
+  left: -60%;
+  width: 40%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.38), transparent);
+  transform: skewX(-20deg);
+  transition: left 0.7s var(--pm-ease);
+  pointer-events: none;
+}
+.coop-premium .btn-coop-harvest:hover:not(:disabled) {
+  background: linear-gradient(135deg, #27b566 0%, #14632f 100%);
+  transform: translateY(-2px);
+  box-shadow: 0 18px 34px -10px rgba(17, 87, 46, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+.coop-premium .btn-coop-harvest:hover:not(:disabled)::after { left: 120%; }
+.coop-premium .btn-coop-harvest:active:not(:disabled) { transform: translateY(0) scale(0.985); }
+.coop-premium .btn-coop-harvest:focus-visible {
+  outline: 3px solid rgba(74, 222, 128, 0.6);
+  outline-offset: 3px;
+}
+.coop-premium .btn-coop-harvest:disabled {
+  cursor: progress;
+  filter: saturate(0.75) brightness(0.96);
+}
+.coop-premium .coop-login-card.signup-mode .btn-coop-harvest {
+  background: linear-gradient(135deg, #2bd36d 0%, #15803d 100%);
+  box-shadow: 0 12px 30px -8px rgba(34, 197, 94, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+.coop-spinner {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #ffffff;
+  animation: coopSpin 0.7s linear infinite;
+}
+@keyframes coopSpin { to { transform: rotate(360deg); } }
+
+/* ---------- Feedback ---------- */
+.coop-premium .form-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.35;
+  min-height: 0;
+  color: var(--pm-green-700);
+  background: rgba(27, 122, 67, 0.09);
+  border: 1px solid rgba(27, 122, 67, 0.2);
+  animation: coopRise 0.35s var(--pm-ease) both;
+}
+.coop-premium .form-feedback.error,
+.coop-premium .form-feedback.is-error {
+  color: #991b1b;
+  background: #fef2f2;
+  border-color: #fecaca;
+  animation: coopShake 0.45s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+.coop-premium .form-feedback.is-success {
+  color: #166534;
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+.coop-premium .form-feedback.waiting {
+  color: #92400e;
+  background: #fef3c7;
+  border-color: #fde68a;
+  animation: coopRise 0.35s var(--pm-ease) both;
+}
+.coop-premium .coop-login-card.signup-mode .form-feedback {
+  color: #d9f99d;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.coop-premium .coop-login-card.signup-mode .form-feedback.error {
+  color: #fecaca;
+  background: rgba(127, 29, 29, 0.45);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+/* Readable status message (login / recovery): larger text, left-aligned, solid contrast */
+.coop-premium .coop-login-card:not(.signup-mode) .form-feedback {
+  justify-content: flex-start;
+  text-align: left;
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1.45;
+  padding: 12px 14px;
+  border-radius: 12px;
+}
+.coop-premium .coop-login-card:not(.signup-mode) .form-feedback.is-success {
+  color: #14532d;
+  background: #dcfce7;
+  border: 1px solid #86efac;
+}
+.coop-premium .coop-login-card:not(.signup-mode) .form-feedback.error {
+  color: #7f1d1d;
+  background: #fee2e2;
+  border: 1px solid #fca5a5;
+}
+.coop-premium .coop-login-card:not(.signup-mode) .form-feedback.waiting {
+  color: #78350f;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+}
+
+@keyframes coopShake {
+  10%, 90% { transform: translateX(-1px); }
+  20%, 80% { transform: translateX(3px); }
+  30%, 50%, 70% { transform: translateX(-5px); }
+  40%, 60% { transform: translateX(5px); }
+}
+
+/* ---------- Social buttons ---------- */
+.coop-premium .coop-social-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.coop-social-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  border: 1.5px solid rgba(20, 38, 26, 0.12);
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--pm-ink);
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(11, 42, 23, 0.06);
+  transition: transform 0.3s var(--pm-ease), box-shadow 0.3s ease, border-color 0.25s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.coop-social-btn:hover {
+  transform: translateY(-2px);
+  border-color: rgba(20, 38, 26, 0.28);
+  box-shadow: 0 12px 24px -10px rgba(11, 42, 23, 0.35);
+}
+.coop-social-btn:active { transform: scale(0.97); }
+.coop-social-btn:focus-visible { outline: 3px solid rgba(74, 222, 128, 0.6); outline-offset: 2px; }
+
+.coop-premium .coop-auth-divider { color: #7d9183; letter-spacing: 0.02em; }
+.coop-premium .coop-auth-divider::before,
+.coop-premium .coop-auth-divider::after { border-bottom-color: rgba(20, 38, 26, 0.12); }
+.coop-premium .coop-login-card.signup-mode .coop-auth-divider::before,
+.coop-premium .coop-login-card.signup-mode .coop-auth-divider::after { border-bottom-color: rgba(255, 255, 255, 0.22); }
+
+.coop-premium .coop-join-link { color: var(--pm-green-700); }
+.coop-premium .coop-login-card.signup-mode .coop-join-link { color: #86efac; }
+
+/* ---------- Floating info card ---------- */
+.coop-premium .coop-floating-widget-wrap {
+  animation: coopRise 0.9s var(--pm-ease) 0.35s backwards; /* no fill-forwards: a lingering opacity animation breaks backdrop-filter on children */
+}
+
+/* Shared glass surface for the right-hand cards */
+.coop-premium .coop-floating-card,
+.coop-weather {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  color: #ffffff;
+  background:
+    linear-gradient(145deg, rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0.07) 48%, rgba(255, 255, 255, 0.14) 100%),
+    rgba(10, 28, 18, 0.44);
+  backdrop-filter: blur(26px) saturate(170%);
+  -webkit-backdrop-filter: blur(26px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  border-radius: 28px;
+  box-shadow:
+    0 30px 60px -22px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.5),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+}
+/* soft specular sheen across the top edge */
+.coop-premium .coop-floating-card::before,
+.coop-weather::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 46%;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0));
+  pointer-events: none;
+}
+
+.coop-premium .coop-floating-card {
+  min-height: 230px;
+  padding: 22px 26px 26px;
+  animation: coopFloat 7s ease-in-out 1.2s infinite;
+}
+@keyframes coopFloat {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-5px); }
+}
+
+/* ---------- Weather ---------- */
+.coop-weather-wrap {
+  width: 100%;
+  max-width: 520px;
+  animation: coopRise 0.9s var(--pm-ease) 0.2s backwards;
+}
+.coop-weather { padding: 18px 22px 18px; }
+
+.coop-weather-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.coop-weather-place {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.95);
+}
+.coop-weather-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #d9f99d;
+}
+.coop-weather-live i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4ade80;
+  animation: coopPulse 2.2s ease-out infinite;
+}
+
+.coop-weather-main {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  align-items: center;
+  gap: 14px;
+}
+.coop-weather-temp strong {
+  display: block;
+  font-size: 3rem;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.3);
+}
+.coop-weather-temp sup {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin-left: 2px;
+  vertical-align: top;
+  position: relative;
+  top: 0.45em;
+  letter-spacing: 0;
+}
+.coop-weather-temp span {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.coop-weather-stats {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  justify-self: end;
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 8px;
+}
+.coop-weather-stats li {
+  display: grid;
+  gap: 2px;
+  padding: 8px 11px;
+  border-radius: 14px;
+  text-align: center;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+.coop-weather-stats small {
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.7);
+}
+.coop-weather-stats b {
+  font-size: 0.86rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.coop-weather-days {
+  position: relative;
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 12px 0 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.2);
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.coop-weather-days li {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  padding: 8px 4px;
+  border-radius: 14px;
+  transition: background 0.3s ease, transform 0.35s var(--pm-ease);
+}
+.coop-weather-days li:hover { background: rgba(255, 255, 255, 0.12); transform: translateY(-2px); }
+.wx-day { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: rgba(255, 255, 255, 0.78); }
+.wx-range { font-size: 0.8rem; color: rgba(255, 255, 255, 0.72); font-variant-numeric: tabular-nums; }
+.wx-range b { color: #ffffff; font-weight: 700; }
+.wx-rain { font-size: 0.68rem; font-weight: 700; color: #7dd3fc; }
+.wx-rain::before { content: "\1F4A7\FE0E "; }
+
+.coop-weather-error {
+  margin: 14px 0 6px;
+  font-size: 0.84rem;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.coop-weather-skeleton { display: grid; gap: 10px; padding: 6px 0 4px; }
+.coop-weather-skeleton span {
+  height: 18px;
+  border-radius: 9px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.08));
+  background-size: 200% 100%;
+  animation: coopShimmer 1.4s linear infinite;
+}
+.coop-weather-skeleton span:nth-child(1) { width: 55%; height: 34px; }
+.coop-weather-skeleton span:nth-child(2) { width: 80%; }
+.coop-weather-skeleton span:nth-child(3) { width: 65%; }
+@keyframes coopShimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+/* Weather icons */
+.wx-icon { overflow: visible; filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.28)); }
+.wx-cloud { fill: #f8fafc; }
+.wxk-rain .wx-cloud, .wxk-storm .wx-cloud { fill: #cbd5e1; }
+.wx-sun { transform-origin: center; transform-box: fill-box; animation: wxSpin 24s linear infinite; }
+.wxk-partly .wx-cloud, .wxk-cloud .wx-cloud { animation: wxDrift 6s ease-in-out infinite alternate; }
+.wx-drop { animation: wxDrop 1.1s linear infinite; }
+.wx-drop.d2 { animation-delay: 0.3s; }
+.wx-drop.d3 { animation-delay: 0.6s; }
+.wx-bolt { animation: wxFlash 2.6s ease-in-out infinite; }
+@keyframes wxSpin { to { transform: rotate(360deg); } }
+@keyframes wxDrift { from { transform: translateX(-0.6px); } to { transform: translateX(0.8px); } }
+@keyframes wxDrop { 0% { opacity: 0; transform: translateY(-2px); } 30% { opacity: 1; } 100% { opacity: 0; transform: translateY(3px); } }
+@keyframes wxFlash { 0%, 55%, 100% { opacity: 1; } 60% { opacity: 0.25; } 65% { opacity: 1; } 72% { opacity: 0.4; } }
+
+/* ---------- Contact ---------- */
+.coop-contact {
+  position: relative;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.2);
+  display: grid;
+  gap: 8px;
+}
+.coop-contact-title {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.7);
+}
+.coop-contact-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  color: #ffffff;
+  text-decoration: none;
+  font-size: 0.86rem;
+  font-weight: 500;
+  transition: transform 0.3s var(--pm-ease);
+}
+.coop-contact-row span:last-child { overflow-wrap: anywhere; }
+.coop-contact-row:hover { transform: translateX(3px); }
+.coop-contact-row:hover span:last-child { text-decoration: underline; text-underline-offset: 3px; }
+.coop-contact-row:focus-visible { outline: 2px solid #86efac; outline-offset: 3px; border-radius: 8px; }
+.coop-contact-icon {
+  flex: 0 0 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #bbf7d0;
+}
+.coop-weather-place .coop-contact-icon {
+  flex-basis: 24px;
+  height: 24px;
+  border-radius: 8px;
+}
+
+.coop-premium .coop-float-nav { gap: 7px; }
+.coop-premium .coop-nav-dot {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: none;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.32);
+  transition: width 0.4s var(--pm-ease), background 0.3s ease;
+}
+.coop-premium .coop-nav-dot:hover { background: rgba(255, 255, 255, 0.6); }
+.coop-premium .coop-nav-dot.active { width: 22px; border-radius: 99px; background: #ffffff; }
+.coop-nav-next {
+  margin-left: 4px;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  font-size: 1.05rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.25s ease, transform 0.3s var(--pm-ease);
+}
+.coop-nav-next:hover { background: rgba(255, 255, 255, 0.22); transform: translateX(2px); }
+.coop-premium .coop-nav-dot:focus-visible,
+.coop-nav-next:focus-visible { outline: 2px solid #86efac; outline-offset: 2px; }
+
+.coop-slide { animation: coopSlideIn 0.55s var(--pm-ease) both; min-height: 150px; }
+@keyframes coopSlideIn {
+  from { opacity: 0; transform: translateX(18px); filter: blur(3px); }
+  to   { opacity: 1; transform: translateX(0); filter: blur(0); }
+}
+
+.coop-premium .coop-stat-cell {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 16px;
+  transition: transform 0.35s var(--pm-ease), background 0.3s ease;
+}
+.coop-premium .coop-stat-cell:hover { transform: translateY(-3px); background: rgba(255, 255, 255, 0.14); }
+.coop-premium .coop-stat-num { font-variant-numeric: tabular-nums; }
+.coop-premium .coop-floating-quote {
+  font-family: "Playfair Display", Georgia, serif !important;
+  font-style: italic;
+  font-weight: 500;
+  font-size: 1.3rem;
+}
+
+.coop-steps,
+.coop-benefits { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 14px; }
+.coop-steps li { display: flex; align-items: flex-start; gap: 14px; }
+.coop-step-num {
+  flex: 0 0 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #4ade80, #16a34a);
+  color: #052e16;
+  font-weight: 800;
+  font-size: 0.86rem;
+  box-shadow: 0 6px 14px rgba(34, 197, 94, 0.4);
+}
+.coop-steps strong { display: block; color: #ffffff; font-size: 0.95rem; }
+.coop-steps small { display: block; margin-top: 2px; color: rgba(255, 255, 255, 0.72); font-size: 0.78rem; line-height: 1.35; }
+.coop-steps li,
+.coop-benefits li { animation: coopRise 0.55s var(--pm-ease) both; }
+.coop-steps li:nth-child(2), .coop-benefits li:nth-child(2) { animation-delay: 0.08s; }
+.coop-steps li:nth-child(3), .coop-benefits li:nth-child(3) { animation-delay: 0.16s; }
+.coop-benefits li:nth-child(4) { animation-delay: 0.24s; }
+
+.coop-benefits li { display: flex; align-items: center; gap: 12px; color: #f7f3e8; font-size: 0.98rem; font-weight: 500; }
+.coop-check {
+  flex: 0 0 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(74, 222, 128, 0.2);
+  border: 1px solid rgba(74, 222, 128, 0.55);
+  color: #86efac;
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.coop-slide-progress {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.coop-slide-progress span {
+  display: block;
+  height: 100%;
+  width: 100%;
+  transform-origin: left;
+  background: linear-gradient(90deg, #4ade80, #f6e3a1);
+  animation: coopProgress 6.5s linear both;
+}
+.coop-slide-progress span.paused { animation-play-state: paused; }
+@keyframes coopProgress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1024px) {
+  .coop-premium .coop-login-stage { grid-template-columns: 1fr; align-items: start; }
+  .coop-right-col { align-items: center; gap: 22px; }
+  .coop-hero-copy { text-align: center; max-width: 440px; }
+  .coop-premium .coop-floating-widget-wrap { justify-content: center; max-width: 440px; width: 100%; }
+  .coop-weather-wrap { max-width: 440px; }
+}
+
+@media (max-width: 640px) {
+  .coop-weather { padding: 16px 16px 14px; }
+  .coop-weather-main { grid-template-columns: auto 1fr; }
+  .coop-weather-stats { grid-column: 1 / -1; justify-self: stretch; grid-template-columns: repeat(3, 1fr); }
+  .coop-orb { opacity: 0.35; filter: blur(60px); }
+  .coop-premium .coop-login-card { padding: 22px 18px 20px !important; border-radius: 24px !important; }
+  .coop-premium .coop-login-headline { font-size: 1.75rem !important; }
+  .coop-premium .coop-pill-input { border-radius: 14px !important; }
+  .coop-premium .coop-pill-input.has-icon { padding-left: 44px !important; }
+  .coop-premium .coop-pwd-eye-btn { width: 40px !important; height: 40px !important; right: 4px !important; }
+  .coop-premium .btn-coop-harvest { border-radius: 14px !important; }
+  .coop-premium .coop-floating-card { animation: none; min-height: 0; padding: 18px 16px 20px !important; }
+  .coop-slide { min-height: 0; }
+  .coop-social-btn { min-height: 48px; }
+}
+
+/* ---------- Reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .coop-premium *,
+  .coop-premium *::before,
+  .coop-premium *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .coop-bg, .coop-orb { animation: none !important; }
+}
+
+/* Header legibility on the bright photo (no full-screen tint any more) */
+.coop-premium::after {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 110px;
+  background: linear-gradient(180deg, rgba(8, 24, 14, 0.5), rgba(8, 24, 14, 0));
+  pointer-events: none;
+  z-index: 2;
+}
+.coop-premium .coop-brand-dept { color: #ffffff; text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7); }

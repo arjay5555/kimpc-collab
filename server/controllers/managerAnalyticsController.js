@@ -4,6 +4,12 @@ const MachineryUnit = require("../models/MachineryUnit");
 const MachineryUsage = require("../models/MachineryUsage");
 const Transaction = require("../models/Transaction");
 const { logAudit } = require("../services/auditLogger");
+const { computePaymentSummary, listCashMovements } = require("../utils/paymentSummary");
+
+// Fields needed to evaluate canonical booking payment summaries (same source as Financials > Payments)
+const PAYMENT_SUMMARY_FIELDS =
+  "status isVoidedBooking totalAmount ratePerHectare hectares financials cancellationFee paymentHistory refunds " +
+  "refundDetermination paymentStatus paymentAmount receivedBy paymentDateTime isWalkIn createdAt";
 
 const REVENUE_TYPES = ["Rental Fee", "Late Fee"];
 
@@ -45,8 +51,7 @@ async function getDashboardMetrics(req, res) {
     usageTotals,
     pendingBookings,
     activeRentals,
-    dailyRevenue,
-    monthlyRevenue,
+    paymentApps,
     maintenanceCount,
     overdueRentals,
     scheduledBookings
@@ -58,14 +63,9 @@ async function getDashboardMetrics(req, res) {
     ]),
     Application.countDocuments({ status: "Pending" }),
     Application.countDocuments({ status: "Checked-Out" }),
-    Transaction.aggregate([
-      { $match: { createdAt: { $gte: dayStart, $lt: tomorrow }, type: { $in: REVENUE_TYPES }, status: "Completed" } },
-      { $group: { _id: null, total: { $sum: "$amount" } } }
-    ]),
-    Transaction.aggregate([
-      { $match: { createdAt: { $gte: monthStart, $lt: nextMonthStart }, type: { $in: REVENUE_TYPES }, status: "Completed" } },
-      { $group: { _id: null, total: { $sum: "$amount" } } }
-    ]),
+    // Revenue comes from booking payment records (paymentHistory/refunds), not the POS ledger,
+    // so the dashboard matches Financials > Payments.
+    Application.find({}).select(PAYMENT_SUMMARY_FIELDS).lean(),
     MachineryMaintenance.countDocuments({
       status: { $in: ["Out of Service", "In Repair", "Scheduled Maintenance"] },
       startDate: { $lte: today },
@@ -80,6 +80,16 @@ async function getDashboardMetrics(req, res) {
       endDate: { $gte: monthStartString }
     }).select("equipment machineryUnitId startDate endDate").lean()
   ]);
+
+  let dailyRevenue = 0;
+  let monthlyRevenue = 0;
+  listCashMovements(paymentApps).forEach((movement) => {
+    const when = new Date(movement.date);
+    if (Number.isNaN(when.getTime())) return;
+    if (when >= dayStart && when < tomorrow) dailyRevenue += movement.amount;
+    if (when >= monthStart && when < nextMonthStart) monthlyRevenue += movement.amount;
+  });
+  const totalCollected = paymentApps.reduce((sum, app) => sum + computePaymentSummary(app).netCollected, 0);
 
   const runtimeByUnit = new Map(usageTotals.map((entry) => [entry._id, entry.runtimeHours]));
   const availableUnits = units.filter((unit) => !["Dispose", "Repair", "Maintenance"].includes(unit.status));
@@ -100,9 +110,11 @@ async function getDashboardMetrics(req, res) {
   return res.json({
     asOf: now.toISOString(),
     pendingApprovalCount: pendingBookings,
+    totalBookings: paymentApps.length,
     revenue: {
-      daily: round(dailyRevenue[0]?.total || 0),
-      monthly: round(monthlyRevenue[0]?.total || 0)
+      daily: round(Math.max(0, dailyRevenue)),
+      monthly: round(Math.max(0, monthlyRevenue)),
+      totalCollected: round(totalCollected)
     },
     fleetStatus: {
       total: units.length,
