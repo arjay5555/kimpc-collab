@@ -209,10 +209,16 @@ describe("M3 member profile", () => {
     assert.equal(acc.city || "", "", `city not cleared with null: ${acc.city}`);
   });
   test("profile PATCH response includes unchanged fields", async () => {
-    await patch("/member/profile", { phone: "09171234567" }, { token: victim.token });
+    await patch("/member/profile", { phone: "09171234567", address: "Purok 2 Poblacion" }, { token: victim.token });
     const r = await patch("/member/profile", { fullName: "QA Auto victim renamed" }, { token: victim.token });
+    assert.equal(r.status, 200, shape(r));
     const body = r.data?.user || r.data?.account || r.data || {};
+    assert.equal(body.fullName, "QA Auto victim renamed");
     assert.equal(body.phone, "09171234567", `response omitted phone: ${shape(r)}`);
+    assert.equal(body.address, "Purok 2 Poblacion", `response omitted address: ${shape(r)}`);
+    for (const k of ["email", "avatar", "address2", "city", "region", "postalCode", "country"]) {
+      assert.ok(k in body, `response is missing "${k}": ${shape(r)}`);
+    }
   });
   test("avatar must be an image upload or https URL", async () => {
     for (const bad of ["javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,<script>alert(1)</script>", "vbscript:msgbox(1)", "//evil.example/x.png"]) {

@@ -337,18 +337,10 @@ router.patch(["/member/profile", "/member/update-profile"], async (req, res) => 
     req,
   });
 
-  return res.json({
-    fullName: req.user.fullName,
-    email: req.user.email,
-    phone: req.user.phone,
-    avatar: req.user.avatar,
-    address: req.user.address,
-    address2: req.user.address2,
-    city: req.user.city,
-    region: req.user.region,
-    postalCode: req.user.postalCode,
-    country: req.user.country
-  });
+  // Bug #9: req.user lacks the profile fields, so return the full saved record instead.
+  const responseFields = ["fullName", "email", "phone", "avatar", "address", "address2", "city", "region", "postalCode", "country"];
+  const saved = (await Account.findById(req.user._id).select(responseFields.join(" ")).lean()) || {};
+  return res.json(Object.fromEntries(responseFields.map((key) => [key, saved[key] ?? ""])));
 });
 
 // POST /api/member/change-password - Change the signed-in member's password.
