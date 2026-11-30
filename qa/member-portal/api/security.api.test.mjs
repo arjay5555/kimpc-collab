@@ -120,7 +120,10 @@ describe("M2 login hardening", () => {
     const acc = await db.getAccount(attacker.email);
     let last;
     for (let i = 0; i < 6; i++) last = await post("/login", { email: acc.cooperativeId, password: "Wrong#pass1", recaptchaToken: "bypass" });
-    assert.ok(!JSON.stringify(last.data).includes(attacker.email), `response leaks email: ${shape(last)}`);
+    assert.equal(last.status, 429, `expected the locked-account response, got ${shape(last)}`);
+    const text = JSON.stringify(last.data);
+    assert.ok(!text.includes(attacker.email), `response leaks email: ${shape(last)}`);
+    assert.ok(!/[^\s"@]+@[^\s"@]+\.[a-z]{2,}/i.test(text), `response contains an email address: ${shape(last)}`);
   });
   test("parallel wrong-password attempts are all counted toward lockout", async () => {
     const t = await createQaMember("lockrace");

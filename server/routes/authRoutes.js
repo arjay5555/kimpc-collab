@@ -725,7 +725,7 @@ router.post("/login", loginLimiter, async (req, res) => {
     return fail(
       res,
       429,
-      `Too many failed login attempts. Your account has been temporarily locked for ${remainingMinutes} more minute${remainingMinutes > 1 ? "s" : ""} for security. A security alert was sent to ${email}.`
+      `Too many failed login attempts. Your account has been temporarily locked for ${remainingMinutes} more minute${remainingMinutes > 1 ? "s" : ""} for security. A security alert was sent to the account's registered email address.`
     );
   }
 
