@@ -36,6 +36,9 @@ const {
   parseHectares,
   checkMinimumHectares,
   unitRatePerHectare,
+  unitLockKey,
+  withUnitLock,
+  UnitLockBusyError,
 } = require("../utils/bookingGuards");
 const {
   round2,
@@ -393,54 +396,82 @@ router.post("/applications", authenticate, async (req, res) => {
       },
     ];
 
-    const application = await Application.create({
-      memberEmail: memberEmail || "walkin@kimpc.test",
-      memberName: memberName || "Cooperative Member",
-      equipment,
-      machineryUnitId: machineryUnitId || targetUnit?.unitId || "",
-      machineryModel,
-      imageUrl: targetUnit?.imageUrl || (Array.isArray(targetUnit?.photos) && targetUnit?.photos[0]) || "",
-      clientAvatar: memberAccount?.avatar || "",
-      assignedDriver,
-      driverPhone,
-      startDate,
-      endDate,
-      bookingType: "hectare",
-      hectares,
-      ratePerHectare,
-      totalAmount,
-      paymentTerms: paymentConfig.bookingPaymentTerms(paymentSettings, startDate),
-      farmLocation,
-      farmCoordinates,
-      farmFormattedAddress,
-      deliveryDistanceKm,
-      estimatedTravelMinutes,
-      status: "Pending",
-      paymentStatus: "Pending",
-      paymentAmount: 0,
-      paymentMethod,
-      cashPaymentOption,
-      gcashProof,
-      ...(gcashOcr ? { gcashOcr } : {}),
-      ...(verifiedGcashReference ? { verifiedGcashReference } : {}),
-      receiptNo,
-      paymentHistory: [],
-      refunds: [],
-      isWalkIn: isStaff ? Boolean(req.body.isWalkIn) : false,
-      farmerPhone: memberPhone,
-      memberPhone,
-      clientPhone: memberPhone,
-      timeline: initialTimeline,
-      financials: {
-        dailyRate: ratePerHectare,
-        ratePerHectare,
+    // Bug #4: the duplicate check and the insert run under one per-member, per-machine lock, so a
+    // double-submitted (or re-clicked) request cannot create a second active booking.
+    const bookingUnitId = machineryUnitId || targetUnit?.unitId || "";
+    const duplicateKey = memberEmail
+      ? `member:${memberEmail}:${unitLockKey({ machineryUnitId: bookingUnitId, equipment })}`
+      : "";
+    const created = await withUnitLock(duplicateKey, async () => {
+      if (memberEmail) {
+        const mine = await Application.find({
+          memberEmail,
+          status: { $in: ["Pending", "Approved", "Checked-Out", "Cancellation Requested"] },
+          startDate: { $lte: endDate },
+          endDate: { $gte: startDate },
+        }).select("machineryUnitId equipment startDate endDate status").lean();
+        const duplicate = mine.find((b) => isSameMachineryMatch(b.machineryUnitId, b.equipment, bookingUnitId, equipment));
+        if (duplicate) return { duplicate };
+      }
+      const doc = await Application.create({
+        memberEmail: memberEmail || "walkin@kimpc.test",
+        memberName: memberName || "Cooperative Member",
+        equipment,
+        machineryUnitId: machineryUnitId || targetUnit?.unitId || "",
+        machineryModel,
+        imageUrl: targetUnit?.imageUrl || (Array.isArray(targetUnit?.photos) && targetUnit?.photos[0]) || "",
+        clientAvatar: memberAccount?.avatar || "",
+        assignedDriver,
+        driverPhone,
+        startDate,
+        endDate,
+        bookingType: "hectare",
         hectares,
-        totalPaid: 0,
-        refundAmount: 0,
+        ratePerHectare,
+        totalAmount,
+        paymentTerms: paymentConfig.bookingPaymentTerms(paymentSettings, startDate),
+        farmLocation,
+        farmCoordinates,
+        farmFormattedAddress,
+        deliveryDistanceKm,
+        estimatedTravelMinutes,
+        status: "Pending",
+        paymentStatus: "Pending",
+        paymentAmount: 0,
         paymentMethod,
-        isSettled: false,
-      },
+        cashPaymentOption,
+        gcashProof,
+        ...(gcashOcr ? { gcashOcr } : {}),
+        ...(verifiedGcashReference ? { verifiedGcashReference } : {}),
+        receiptNo,
+        paymentHistory: [],
+        refunds: [],
+        isWalkIn: isStaff ? Boolean(req.body.isWalkIn) : false,
+        farmerPhone: memberPhone,
+        memberPhone,
+        clientPhone: memberPhone,
+        timeline: initialTimeline,
+        financials: {
+          dailyRate: ratePerHectare,
+          ratePerHectare,
+          hectares,
+          totalPaid: 0,
+          refundAmount: 0,
+          paymentMethod,
+          isSettled: false,
+        },
+      });
+      return { application: doc };
     });
+    if (created.duplicate) {
+      const d = created.duplicate;
+      return fail(
+        res,
+        409,
+        `You already have a ${String(d.status).toLowerCase()} booking for "${equipment}" from ${d.startDate} to ${d.endDate}.`
+      );
+    }
+    const { application } = created;
 
     await logAudit({
       action: "BOOKING_REQUESTED",
@@ -486,6 +517,7 @@ router.post("/applications", authenticate, async (req, res) => {
 
     res.status(201).json(application);
   } catch (error) {
+    if (error instanceof UnitLockBusyError) return fail(res, 409, error.message);
     if (error.code === 11000 && error.keyPattern?.verifiedGcashReference) {
       return fail(res, 409, "This GCash receipt reference has already been used.");
     }

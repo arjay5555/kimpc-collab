@@ -55,11 +55,18 @@ async function setQaAvatar(email, avatar) {
   await Account.updateOne({ email }, { $set: { avatar } });
 }
 
+// Counts a QA member's bookings matching extra filters (e.g. dates).
+async function countQaApplications(email, filter = {}) {
+  if (!QA_EMAIL.test(String(email))) throw new Error("refusing to query non-QA account");
+  if (mongoose.connection.readyState !== 1) await mongoose.connect(process.env.MONGODB_URI);
+  return Application.countDocuments({ memberEmail: email, ...filter });
+}
+
 async function close() {
   if (mongoose.connection.readyState !== 0) await mongoose.disconnect();
 }
 
-module.exports = { cleanup, getAccount, verifyQaAccount, setQaAvatar, close, QA_EMAIL };
+module.exports = { cleanup, getAccount, verifyQaAccount, setQaAvatar, countQaApplications, close, QA_EMAIL };
 
 if (require.main === module) {
   cleanup({ dryRun: process.argv.includes("--dry-run") })

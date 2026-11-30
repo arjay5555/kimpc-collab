@@ -297,9 +297,15 @@ describe("Booking creation — validation & integrity", () => {
   });
   test("double-submit of an identical booking is not duplicated", async () => {
     const body = bookingBody({ startDate: isoDay(176), endDate: isoDay(176) });
-    const [r1, r2] = await Promise.all([post("/applications", body, { token: alice.token }), post("/applications", body, { token: alice.token })]);
-    const created = [r1, r2].filter((r) => r.status === 201).length;
-    assert.ok(created <= 1, `two identical bookings were created concurrently`);
+    const rs = await Promise.all([1, 2, 3].map(() => post("/applications", body, { token: alice.token })));
+    const statuses = rs.map((r) => r.status);
+    assert.equal(statuses.filter((s) => s === 201).length, 1, `expected exactly one 201, got ${statuses}`);
+    assert.ok(statuses.filter((s) => s !== 201).every((s) => s === 409), `duplicates should get 409, got ${statuses}`);
+    const stored = await db.countQaApplications(alice.email, { startDate: isoDay(176), endDate: isoDay(176) });
+    assert.equal(stored, 1, `${stored} bookings stored for the same request`);
+    // A later identical submit (e.g. a second click) is also refused while the first is active.
+    const again = await post("/applications", body, { token: alice.token });
+    assert.equal(again.status, 409, `sequential duplicate → ${again.status}`);
   });
 });
 
