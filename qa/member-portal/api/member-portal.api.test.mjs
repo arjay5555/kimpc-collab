@@ -390,10 +390,14 @@ describe("Catalog", () => {
     assert.ok([400, 404].includes(r.status), `got ${r.status}`);
   });
   test("catalog does not expose internal/manager-only fields", async () => {
-    const r = await get("/machinery-units", { token: alice.token });
-    const json = JSON.stringify(r.data);
-    for (const k of ["acquisitionCost", "purchasePrice", "maintenanceCost", "driverPhone"]) {
-      assert.ok(!json.includes(`"${k}"`), `catalog exposes ${k}`);
+    const list = await get("/machinery-units", { token: alice.token });
+    const one = await get(`/machinery-units/${encodeURIComponent(unit.unitId || unit._id)}`, { token: alice.token });
+    assert.equal(one.status, 200, `unit detail → ${one.status}`);
+    for (const [label, r] of [["list", list], ["detail", one]]) {
+      const json = JSON.stringify(r.data);
+      for (const k of ["acquisitionCost", "purchasePrice", "maintenanceCost", "driverPhone"]) {
+        assert.ok(!json.includes(`"${k}"`), `catalog ${label} exposes ${k}`);
+      }
     }
   });
 });

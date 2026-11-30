@@ -774,6 +774,7 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
       units = units.map((u) => {
         delete u.acquisitionCost;
         delete u.notes;
+        delete u.driverPhone; // staff contact data; a member's own booking carries its driver's phone
         return u;
       });
     }
@@ -882,6 +883,7 @@ router.get("/machinery-units/:id", optionalAuth, async (req, res) => {
     if (!isManagerOrAdmin) {
       delete normalized.acquisitionCost;
       delete normalized.notes;
+      delete normalized.driverPhone;
     }
 
     // Attach maintenance records from MachineryMaintenance collection
