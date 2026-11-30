@@ -8,8 +8,11 @@ export function getApplicationProgress(application) {
   if (status === "pending") return { label: "Pending Approval", tone: "pending" };
   if (status === "rejected") return { label: "Rejected", tone: "rejected" };
   if (status === "cancelled") return { label: "Cancelled", tone: "muted" };
-  if (status === "returned" || (end && end < now)) return { label: "Completed", tone: "complete" };
+  // M14: only a returned/completed booking is Completed; past-due rentals are Overdue.
+  if (status === "returned" || status === "completed") return { label: "Completed", tone: "complete" };
+  if (status === "checked-out" && end && end < now) return { label: "Overdue", tone: "rejected" };
   if (status === "checked-out") return { label: "In-use", tone: "active" };
+  if (status === "approved" && end && end < now) return { label: "Missed pickup", tone: "muted" };
   if (status === "approved" && start && start > now) return { label: "Scheduled", tone: "scheduled" };
   if (status === "approved") return { label: "In-use", tone: "active" };
   return { label: application?.status || "Pending", tone: "muted" };

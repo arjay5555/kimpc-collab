@@ -90,7 +90,7 @@ export default function MemberTopbar({
               desc: n.message || n.desc || "Cooperative update available.",
               time: n.createdAt ? new Date(n.createdAt).toLocaleDateString() : "Recent",
               link: "/member/notifications",
-              read: Boolean(n.read),
+              read: Boolean(n.readAt || n.read),
             });
           });
         }
@@ -170,11 +170,17 @@ export default function MemberTopbar({
     setNotifications(next);
     setHasUnreadNotifs(next.some((n) => !n.read));
     setNotifOpen(false);
+    // M13: persist on the server so the next poll doesn't bring it back.
+    if (item.id && /^[a-f0-9]{24}$/i.test(String(item.id))) {
+      api(`/notifications/${item.id}/read`, { method: "PATCH" }).catch(() => {});
+    }
   };
 
   const handleMarkAllRead = () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
     setHasUnreadNotifs(false);
+    // M13: persist on the server.
+    api("/notifications/read-all", { method: "PATCH" }).catch(() => {});
   };
 
   return (

@@ -5,6 +5,7 @@ const bcrypt = require("bcryptjs");
 const Account = require("../models/Account");
 const SystemSetting = require("../models/SystemSetting");
 const authenticate = require("../middleware/authenticate");
+const { loginLimiter, registerLimiter, forgotPasswordLimiter, socialAuthLimiter } = require("../middleware/rateLimit");
 const { logAudit } = require("../services/auditLogger");
 const { sendAccountActivation, activateAccountEmail } = require("../services/accountActivation");
 const { withTransaction } = require("../utils/transaction");
@@ -140,7 +141,7 @@ async function nextCooperativeId(skip = 0) {
 
 // ---------- Registration & Verification ----------
 
-router.post("/register", async (req, res) => {
+router.post("/register", registerLimiter, async (req, res) => {
   let fullName = clean(req.body.fullName);
   let firstName = clean(req.body.firstName);
   let middleName = clean(req.body.middleName || "");
@@ -684,7 +685,7 @@ async function verifyLoginRecaptcha(rawToken) {
     : { ok: false, error: "reCAPTCHA verification failed or expired. Please check the 'I'm not a robot' box again." };
 }
 
-router.post("/login", async (req, res) => {
+router.post("/login", loginLimiter, async (req, res) => {
   const captcha = await verifyLoginRecaptcha(req.body.recaptchaToken);
   if (!captcha.ok) return fail(res, 400, captcha.error);
 
@@ -962,6 +963,7 @@ async function emailRecoveryLink(account, { requestAdminPassword, req }) {
  */
 router.post(
   ["/auth/forgot-password", "/forgot-password", "/auth/forgot-password-request"],
+  forgotPasswordLimiter,
   async (req, res) => {
   const startTime = Date.now();
   const MIN_DELAY_MS = 380; // Mitigate timing-based email enumeration
@@ -1206,7 +1208,7 @@ async function verifyGoogleIdentity({ credential, accessToken }) {
   return null;
 }
 
-router.post("/auth/google", async (req, res) => {
+router.post("/auth/google", socialAuthLimiter, async (req, res) => {
   try {
     // Never trust a client-supplied email: identity must come from a token Google signed for us.
     const verified = await verifyGoogleIdentity({ credential: req.body.credential, accessToken: req.body.accessToken });
@@ -1215,6 +1217,8 @@ router.post("/auth/google", async (req, res) => {
     }
     const email = verified.email;
     const fullName = verified.fullName;
+
+    if (!email) return fail(res, 400, "Could not retrieve email from Google account.");
 
     const googleLoginEnabled = await getSystemSetting("googleLoginEnabled", true);
     if (!googleLoginEnabled) {
@@ -1345,6 +1349,17 @@ router.get("/auth/me", authenticate, async (req, res) => {
   }
 });
 
+// POST /api/auth/logout — revoke the server-side session (M1)
+router.post("/auth/logout", authenticate, async (req, res) => {
+  try {
+    await Account.updateOne({ _id: req.user._id }, { $inc: { tokenVersion: 1 } });
+    res.json({ ok: true, message: "Logged out successfully." });
+  } catch (error) {
+    console.error("Logout error:", error);
+    res.status(500).json({ error: "Logout failed." });
+  }
+});
+
 // Authenticated user changes their own password
 router.post("/auth/change-password", authenticate, async (req, res) => {
   try {
@@ -1390,6 +1405,8 @@ router.post("/auth/change-password", authenticate, async (req, res) => {
     account.resetPasswordToken = null;
     account.resetPasswordExpires = null;
     account.mustChangePassword = false;
+    // M1: Bump tokenVersion so all other sessions are revoked.
+    account.tokenVersion = (typeof account.tokenVersion === "number" ? account.tokenVersion : 0) + 1;
     await account.save();
 
     await logAudit({
@@ -1402,7 +1419,8 @@ router.post("/auth/change-password", authenticate, async (req, res) => {
       req,
     });
 
-    return res.json({ ok: true, message: "Password updated successfully." });
+    // Return a fresh token so the current session continues uninterrupted.
+    return res.json({ ok: true, message: "Password updated successfully.", token: generateUserToken(account) });
   } catch (error) {
     console.error("Change password error:", error);
     return res.status(500).json({ error: "Failed to update password." });

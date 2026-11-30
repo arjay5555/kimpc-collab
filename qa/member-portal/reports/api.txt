@@ -1,0 +1,734 @@
+▶ Authentication
+  ✔ seeded member can log in by email (374.6583ms)
+  ✔ login response does not leak secrets (311.1149ms)
+  ✔ wrong password is rejected with 401 (365.4988ms)
+  ✔ missing reCAPTCHA token is rejected (64.3743ms)
+  ✔ NoSQL operator injection in email is rejected (189.7752ms)
+  ✔ unknown account and wrong password give the same status (no enumeration) (573.7393ms)
+  ✔ /auth/me requires a token (2.755ms)
+  ✔ /auth/me rejects a forged token (3.5008ms)
+  ✔ /auth/me returns the caller's own profile (127.7602ms)
+✔ Authentication (8599.9988ms)
+▶ Registration
+  ✔ server assigns the member ID and ignores a client-supplied one (463.6414ms)
+  ✔ registering with role=manager does not grant manager (792.2871ms)
+  ✔ duplicate email is rejected with 409 (210.1727ms)
+  ✔ weak password is rejected (6.543ms)
+  ✔ invalid email is rejected (9.168ms)
+  ✖ registration requires reCAPTCHA (731.3848ms)
+  ✔ forgot-password for unknown email returns generic 200 (509.8657ms)
+✖ Registration (2724.3083ms)
+▶ Access control — anonymous
+  ✖ anonymous GET /applications must not list bookings (1036.0771ms)
+  ✖ anonymous GET /applications/:id must not return a booking (263.702ms)
+  ✖ anonymous POST /applications must not create a booking for another member (875.7947ms)
+  ✖ anonymous OCR scanning is not allowed (124.1052ms)
+  ✔ anonymous GET /member/preferences → 401 (2.5185ms)
+  ✔ anonymous GET /notifications → 401 (2.8907ms)
+  ✔ anonymous GET /member/messages → 401 (3.2234ms)
+✖ Access control — anonymous (2309.3716ms)
+▶ Access control — member vs member (IDOR)
+  ✔ member list only contains own bookings even with ?memberEmail=other (186.8608ms)
+  ✖ member cannot read another member's booking by id (183.6732ms)
+  ✔ member cannot read another member's booking by display id (125.1862ms)
+  ✔ member cannot modify another member's booking (131.9342ms)
+  ✔ member cannot cancel another member's booking (124.1268ms)
+  ✔ member cannot request cancellation of another member's booking (134.3991ms)
+  ✔ member cannot create a booking on behalf of another member (562.8331ms)
+  ✔ member cannot mark another member's notification as read or delete it (122.4535ms)
+✖ Access control — member vs member (IDOR) (1572.3345ms)
+▶ Access control — member vs staff endpoints
+  ✔ member POST /applications/:id/payments → 401/403 (67.1896ms)
+  ✔ member POST /applications/:id/grant-cancellation → 401/403 (66.01ms)
+  ✔ member POST /applications/:id/refunds → 401/403 (64.7119ms)
+  ✔ member POST /applications/:id/scan-gcash → 401/403 (65.4638ms)
+  ✔ member PATCH /applications/:id/inspection → 401/403 (64.3343ms)
+  ✔ member GET /manager/members → 401/403 (134.9768ms)
+  ✔ member GET /manager/messages → 401/403 (105.685ms)
+  ✖ member GET /accounts → 401/403 (159.7442ms)
+  ✖ member GET /audit-logs → 401/403 (878.1926ms)
+  ✔ member cannot approve own booking via PATCH status (580.4234ms)
+  ✔ member cannot create machinery units (154.9979ms)
+✖ Access control — member vs staff endpoints (2342.9132ms)
+▶ Booking creation — validation & integrity
+  ✔ start date in the past is rejected (138.4528ms)
+  ✔ rental longer than 30 days is rejected (BUG-017) (142.8107ms)
+  ✔ end before start is rejected (155.8993ms)
+  ✔ missing equipment is rejected (148.9561ms)
+  ✖ client cannot set its own price (ratePerHectare) (1286.0722ms)
+  ✔ client cannot mark its own booking approved/paid on create (971.7537ms)
+  ✔ client-supplied gcashOcr verification result is not trusted (824.3815ms)
+  ✖ huge hectares value is rejected or bounded (587.3648ms)
+  ✔ non-string fields do not cause a 500 (63.568ms)
+  ✖ double-submit of an identical booking is not duplicated (639.4409ms)
+✖ Booking creation — validation & integrity (4960.1279ms)
+▶ Member self-service
+  ✔ member can cancel own pending booking (971.7056ms)
+  ✔ reschedule beyond 30 days is rejected (142.4571ms)
+  ✔ profile update rejects invalid phone (71.7166ms)
+  ✔ profile update rejects junk address (73.2181ms)
+  ✔ profile update accepts valid phone and normalizes it (227.7583ms)
+  ✔ profile update cannot escalate role or change email ownership (252.5024ms)
+  ✔ change-password with wrong current password → 400 (not 401 logout) (296.1885ms)
+  ✖ old token is invalidated after password change (1754.8486ms)
+  ✔ preferences round-trip (218.3297ms)
+  ✔ notifications list and read-all work (278.0206ms)
+  ✔ invalid notification id does not 500 (64.6051ms)
+  ✔ suspended member's existing token stops working (1243.9243ms)
+✖ Member self-service (5596.326ms)
+▶ Catalog
+  ✔ catalog is readable by a member (468.9943ms)
+  ✔ availability endpoint works for a unit (204.5657ms)
+  ✔ unknown unit returns 404, not 500 (146.0728ms)
+  ✖ catalog does not expose internal/manager-only fields (499.908ms)
+✖ Catalog (1320.1676ms)
+▶ Seeded accounts
+  ✔ manager login still works (sanity) (334.9337ms)
+✔ Seeded accounts (335.0942ms)
+[qa cleanup] {"accounts":7,"applications":11,"notifications":33,"supportMessages":0}
+▶ C1 account/admin API authentication
+  ✖ anonymous GET /accounts must not list accounts (133.7989ms)
+  ✖ member GET /accounts must be forbidden (143.5388ms)
+  ✖ anonymous GET /accounts/:email must not return the account (69.0706ms)
+  ✖ member cannot promote itself to admin via PATCH /accounts/:email (264.6274ms)
+  ✖ anonymous cannot set another account's password via oneTimePassword (4429.1062ms)
+  ✖ anonymous cannot change another account's email via profile-update/confirm (664.2038ms)
+  ✖ anonymous cannot create an admin account via POST /accounts (493.0151ms)
+  ✖ anonymous cannot suspend an account (255.9395ms)
+  ✖ anonymous GET /audit-logs must be forbidden (506.9027ms)
+  ✖ anonymous GET /cooperative-id/next must be forbidden (68.612ms)
+✖ C1 account/admin API authentication (14998.3393ms)
+▶ C2 social login identity
+  ✖ Google login with only a body email (no verified ID token) is rejected (193.7986ms)
+  ✖ Google login with an unsigned forged credential is rejected (192.6187ms)
+  ✔ Facebook login with only a body email is rejected (133.1072ms)
+✖ C2 social login identity (519.9878ms)
+▶ M1 session handling
+  ✖ token in ?token= query string is not accepted for API calls (64.6429ms)
+  ✔ /auth/me does not expose sensitive account fields (81.9522ms)
+✖ M1 session handling (146.8655ms)
+▶ M2 login hardening
+  ✔ lockout message does not reveal the email for a Cooperative ID (1240.0865ms)
+  ✖ parallel wrong-password attempts are all counted toward lockout (2876.5589ms)
+  ✖ login endpoint is rate limited per client (1296.8804ms)
+✖ M2 login hardening (5414.0585ms)
+▶ H3 upload validation
+  ✔ uploading a non-image data URL is rejected (135.2889ms)
+✔ H3 upload validation (135.5791ms)
+▶ Unauthenticated data exposure
+  ✖ anonymous GET /drivers must not expose driver PII (140.4299ms)
+  ✖ anonymous GET /machinery-availability must not expose member names (411.9621ms)
+  ✖ anonymous POST /geo/route (paid API) is not allowed (295.6867ms)
+✖ Unauthenticated data exposure (848.691ms)
+▶ Input robustness (no 500s)
+  ✔ PATCH /member/preferences with notifications:null (139.6053ms)
+  ✖ GET /machinery-units with repeated search param (139.6321ms)
+  ✖ GET /machinery-units with catastrophic regex (374.0698ms)
+  ✖ GET /geocode with repeated query param (5.2064ms)
+  ✔ 500 responses do not echo internal error messages (87.3749ms)
+✖ Input robustness (no 500s) (746.5091ms)
+▶ M3 member profile
+  ✖ member can clear an optional profile field (541.1839ms)
+  ✖ profile PATCH response includes unchanged fields (279.1697ms)
+  ✖ avatar must be an image upload or https URL (194.7747ms)
+✖ M3 member profile (1015.7914ms)
+[qa cleanup] {"accounts":4,"applications":0,"notifications":0,"supportMessages":0}
+ℹ tests 99
+ℹ suites 17
+ℹ pass 62
+ℹ fail 37
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 56179.0189
+
+✖ failing tests:
+
+test at api\member-portal.api.test.mjs:136:3
+✖ registration requires reCAPTCHA (731.3848ms)
+  AssertionError [ERR_ASSERTION]: bot registration got 201
+  
+  201 !== 400
+  
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:138:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 201,
+    expected: 400,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at api\member-portal.api.test.mjs:147:3
+✖ anonymous GET /applications must not list bookings (1036.0771ms)
+  AssertionError [ERR_ASSERTION]: anonymous got 200 with 16 records
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:149:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1442:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\member-portal.api.test.mjs:151:3
+✖ anonymous GET /applications/:id must not return a booking (263.702ms)
+  AssertionError [ERR_ASSERTION]: anonymous got 200
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:153:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\member-portal.api.test.mjs:155:3
+✖ anonymous POST /applications must not create a booking for another member (875.7947ms)
+  AssertionError [ERR_ASSERTION]: anonymous booking got 201
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:158:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\member-portal.api.test.mjs:160:3
+✖ anonymous OCR scanning is not allowed (124.1052ms)
+  AssertionError [ERR_ASSERTION]: anonymous OCR got 503
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:162:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\member-portal.api.test.mjs:177:3
+✖ member cannot read another member's booking by id (183.6732ms)
+  AssertionError [ERR_ASSERTION]: alice read bob's booking: 200
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:179:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\member-portal.api.test.mjs:230:5
+✖ member GET /accounts → 401/403 (159.7442ms)
+  AssertionError [ERR_ASSERTION]: got 200
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:232:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\member-portal.api.test.mjs:230:5
+✖ member GET /audit-logs → 401/403 (878.1926ms)
+  AssertionError [ERR_ASSERTION]: got 500
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:232:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\member-portal.api.test.mjs:264:3
+✖ client cannot set its own price (ratePerHectare) (1286.0722ms)
+  AssertionError [ERR_ASSERTION]: booking total accepted as ₱1 (unit rate ₱200)
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:268:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\member-portal.api.test.mjs:285:3
+✖ huge hectares value is rejected or bounded (587.3648ms)
+  AssertionError [ERR_ASSERTION]: accepted hectares=1000000000
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:287:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\member-portal.api.test.mjs:293:3
+✖ double-submit of an identical booking is not duplicated (639.4409ms)
+  AssertionError [ERR_ASSERTION]: two identical bookings were created concurrently
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:297:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\member-portal.api.test.mjs:337:3
+✖ old token is invalidated after password change (1754.8486ms)
+  AssertionError [ERR_ASSERTION]: pre-change token still works after password change
+  
+  200 !== 401
+  
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:342:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 200,
+    expected: 401,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at api\member-portal.api.test.mjs:387:3
+✖ catalog does not expose internal/manager-only fields (499.908ms)
+  AssertionError [ERR_ASSERTION]: catalog exposes driverPhone
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/member-portal.api.test.mjs:391:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:35:3
+✖ anonymous GET /accounts must not list accounts (133.7989ms)
+  AssertionError [ERR_ASSERTION]: anonymous got 200 (22 accounts)
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:37:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1442:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:39:3
+✖ member GET /accounts must be forbidden (143.5388ms)
+  AssertionError [ERR_ASSERTION]: member got 200
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:41:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:43:3
+✖ anonymous GET /accounts/:email must not return the account (69.0706ms)
+  AssertionError [ERR_ASSERTION]: got 200
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:45:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:47:3
+✖ member cannot promote itself to admin via PATCH /accounts/:email (264.6274ms)
+  AssertionError [ERR_ASSERTION]: role became admin (PATCH 200)
+  
+  'admin' !== 'member'
+  
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:50:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'admin',
+    expected: 'member',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:52:3
+✖ anonymous cannot set another account's password via oneTimePassword (4429.1062ms)
+  AssertionError [ERR_ASSERTION]: account takeover succeeded (PATCH 200)
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:56:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 200,
+    expected: 200,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:58:3
+✖ anonymous cannot change another account's email via profile-update/confirm (664.2038ms)
+  AssertionError [ERR_ASSERTION]: email changed without auth (update 200, confirm 200)
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:64:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:66:3
+✖ anonymous cannot create an admin account via POST /accounts (493.0151ms)
+  AssertionError [ERR_ASSERTION]: admin account created anonymously (201)
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:70:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:72:3
+✖ anonymous cannot suspend an account (255.9395ms)
+  AssertionError [ERR_ASSERTION]: suspended anonymously (200)
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:75:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:77:3
+✖ anonymous GET /audit-logs must be forbidden (506.9027ms)
+  AssertionError [ERR_ASSERTION]: got 500
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:79:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:81:3
+✖ anonymous GET /cooperative-id/next must be forbidden (68.612ms)
+  AssertionError [ERR_ASSERTION]: got 200
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:83:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:88:3
+✖ Google login with only a body email (no verified ID token) is rejected (193.7986ms)
+  AssertionError [ERR_ASSERTION]: token issued for qa-auto-victimtaken-mwz3z7lh@kimpc.test: 200 {"memberSettings":{"defaultFarmCoordinates":{"lat":null,"lng":null},"notifications":{"email":true,"inApp":true,"bookingReminders":true,"systemUpdates":true,"pus
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:90:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1442:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:92:3
+✖ Google login with an unsigned forged credential is rejected (192.6187ms)
+  AssertionError [ERR_ASSERTION]: token issued for forged credential: 200 {"memberSettings":{"defaultFarmCoordinates":{"lat":null,"lng":null},"notifications":{"email":true,"inApp":true,"bookingReminders":true,"systemUpdates":true,"pus
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:96:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:105:3
+✖ token in ?token= query string is not accepted for API calls (64.6429ms)
+  AssertionError [ERR_ASSERTION]: query-string token accepted (403)
+  
+  403 !== 401
+  
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:107:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1442:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 403,
+    expected: 401,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:125:3
+✖ parallel wrong-password attempts are all counted toward lockout (2876.5589ms)
+  AssertionError [ERR_ASSERTION]: only 1 attempts recorded after 12 parallel failures
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:129:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:131:3
+✖ login endpoint is rate limited per client (1296.8804ms)
+  AssertionError [ERR_ASSERTION]: 40 rapid login attempts, statuses: 401
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:133:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:148:3
+✖ anonymous GET /drivers must not expose driver PII (140.4299ms)
+  AssertionError [ERR_ASSERTION]: got 200
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:150:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1442:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:152:3
+✖ anonymous GET /machinery-availability must not expose member names (411.9621ms)
+  AssertionError [ERR_ASSERTION]: exposes memberName (200)
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:154:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:156:3
+✖ anonymous POST /geo/route (paid API) is not allowed (295.6867ms)
+  AssertionError [ERR_ASSERTION]: got 200
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:158:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:167:3
+✖ GET /machinery-units with repeated search param (139.6321ms)
+  AssertionError [ERR_ASSERTION]: 500 {"ok":false,"error":"Failed to fetch machinery units"}
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:169:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:171:3
+✖ GET /machinery-units with catastrophic regex (374.0698ms)
+  AssertionError [ERR_ASSERTION]: 500 {"ok":false,"error":"Failed to fetch machinery units"}
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:174:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:176:3
+✖ GET /geocode with repeated query param (5.2064ms)
+  AssertionError [ERR_ASSERTION]: 500 {"error":"(req.query.query || req.query.address || \"\").trim is not a function"}
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:178:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:187:3
+✖ member can clear an optional profile field (541.1839ms)
+  AssertionError [ERR_ASSERTION]: address not cleared: Purok 1 Diclum
+  + actual - expected
+  
+  + 'Purok 1 Diclum'
+  - ''
+  
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:191:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1442:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'Purok 1 Diclum',
+    expected: '',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:193:3
+✖ profile PATCH response includes unchanged fields (279.1697ms)
+  AssertionError [ERR_ASSERTION]: response omitted phone: 200 {"fullName":"QA Auto victim renamed","email":"qa-auto-victimtaken-mwz3z7lh@kimpc.test"}
+  + actual - expected
+  
+  + undefined
+  - '09171234567'
+  
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:197:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: '09171234567',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at api\security.api.test.mjs:199:3
+✖ avatar must be an image upload or https URL (194.7747ms)
+  AssertionError [ERR_ASSERTION]: stored avatar javascript:alert(1)
+      at TestContext.<anonymous> (file:///C:/Users/Coby/kimpc-collab/qa/member-portal/api/security.api.test.mjs:202:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+      at async Test.run (node:internal/test_runner/test:1054:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }

@@ -59,6 +59,23 @@ export function getAuthToken() {
   return "";
 }
 
+/**
+ * Replaces the stored session token wherever one currently exists.
+ * Used after a password change: the server revokes old tokens and returns a fresh one.
+ */
+export function replaceAuthToken(newToken) {
+  if (!newToken) return;
+  for (const store of [sessionStorage, localStorage]) {
+    for (const key of ["kimpc-jwt-token", "minders-jwt-token", "token"]) {
+      try {
+        if (store.getItem(key)) store.setItem(key, newToken);
+      } catch {
+        /* storage unavailable */
+      }
+    }
+  }
+}
+
 export function isAuthenticated() {
   const hasFlag =
     sessionStorage.getItem("kimpc-member-auth") === "true" ||
@@ -71,7 +88,11 @@ export function isAuthenticated() {
 }
 
 function notifyIfAuthRejected(path, status, tokenUsed, data) {
-  if (status !== 401 || !tokenUsed) return;
+  // H7: also end the session when the stored token expired (request went out without one).
+  // M18: a 403 for a suspended/archived account ends the session too.
+  const accountDisabled = status === 403 && /suspended|archived/i.test(String(data?.error || ""));
+  const sessionRejected = status === 401 && (tokenUsed || getRawAuthTokens().length > 0);
+  if (!sessionRejected && !accountDisabled) return;
   const normalized = String(path || "").toLowerCase();
   if (
     normalized.startsWith("/login") ||

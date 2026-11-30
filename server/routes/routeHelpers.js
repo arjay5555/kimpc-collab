@@ -105,7 +105,10 @@ async function nextCooperativeId() {
   return `${prefix}${String(highest + 1).padStart(4, "0")}`;
 }
 
-// Helper to determine if an application or maintenance record refers to the same machinery unit
+// Helper to determine if an application or maintenance record refers to the same machinery unit.
+// QA BUG-17: when both records carry a unit id, the unit id is authoritative (two different units
+// never conflict, even if one name contains the other). Name matching is only a fallback for legacy
+// records without a unit id, and requires an exact (case-insensitive) name match, not a substring.
 function isSameMachineryMatch(appMachineryUnitId, appEquipment, targetUnitId, targetEquipment) {
   const u1 = (appMachineryUnitId || "").trim().toUpperCase();
   const u2 = (targetUnitId || "").trim().toUpperCase();
@@ -113,9 +116,7 @@ function isSameMachineryMatch(appMachineryUnitId, appEquipment, targetUnitId, ta
 
   const e1 = (appEquipment || "").trim().toLowerCase();
   const e2 = (targetEquipment || "").trim().toLowerCase();
-  if (e1 && e2 && (e1 === e2 || e1.includes(e2) || e2.includes(e1))) return true;
-
-  return false;
+  return Boolean(e1 && e2 && e1 === e2);
 }
 
 module.exports = {

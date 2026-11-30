@@ -4,12 +4,13 @@ const ocrService = require("../services/ocrService");
 const authenticate = require("../middleware/authenticate");
 
 /**
- * POST /api/ocr/gcash
- * Extracts GCash reference number, amount, date, and duplicate check from an uploaded receipt image.
+ * POST /api/ocr/gcash — M6: requires authentication.
  */
 router.post("/gcash", authenticate, async (req, res) => {
   try {
     const { imageDataUrl, imageUrl, expectedAmount, excludeApplicationId } = req.body || {};
+    const callerRole = String(req.user?.role || "").toLowerCase();
+
     const result = await ocrService.scanGcashReceipt({
       imageDataUrl,
       imageUrl,
@@ -22,9 +23,15 @@ router.post("/gcash", authenticate, async (req, res) => {
       return res.status(status).json(result);
     }
 
+    // M6: Don't expose duplicate-reference info to members (oracle risk).
+    if (callerRole === "member") {
+      const { isDuplicateReference: _d, ...safeResult } = result;
+      return res.json(safeResult);
+    }
+
     return res.json(result);
   } catch (err) {
-    return res.status(500).json({ ok: false, error: err?.message || "Failed to scan GCash receipt." });
+    return res.status(500).json({ ok: false, error: "Failed to scan GCash receipt." });
   }
 });
 

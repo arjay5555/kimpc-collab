@@ -4,6 +4,7 @@ const Account = require("../models/Account");
 
 const JWT_SECRET = require("../config/jwtSecret");
 const { resolveCoverAccess } = require("../config/managerCoverAccess");
+const { verifyToken } = require("../config/jwt");
 
 /**
  * Middleware to authenticate requests via Bearer JWT token.
@@ -21,7 +22,7 @@ async function authenticate(req, res, next) {
   }
 
   try {
-    const payload = jwt.verify(token, JWT_SECRET);
+    const payload = verifyToken(token);
     if (!payload.id && !payload.email) {
       return res.status(401).json({ error: "Invalid or expired authentication token." });
     }

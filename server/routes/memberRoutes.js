@@ -357,6 +357,8 @@ router.post("/member/change-password", async (req, res) => {
   }
   account.passwordHash = await bcrypt.hash(newPassword, 10);
   account.mustChangePassword = false;
+  // M1: revoke other sessions
+  account.tokenVersion = (typeof account.tokenVersion === "number" ? account.tokenVersion : 0) + 1;
   await account.save();
 
   await logAudit({
@@ -373,7 +375,8 @@ router.post("/member/change-password", async (req, res) => {
     req,
   });
 
-  return res.json({ ok: true, message: "Password updated." });
+  const { generateUserToken } = require("./routeHelpers");
+  return res.json({ ok: true, message: "Password updated.", token: generateUserToken(account) });
 });
 
 // POST /api/member/support-request - Send a support request to the manager.
