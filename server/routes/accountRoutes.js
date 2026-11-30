@@ -60,17 +60,10 @@ const deleteOtpStore = new Map(); // adminEmail -> { code, targetEmail, expiresA
 const authorizedDeletions = new Map(); // token -> { adminEmail, targetEmail, expiresAt }
 
 // ---------- Account & admin directory: authentication required (C1) ----------
-// Members may read only their own record; everything else is admin-only.
+// /accounts and /admin routes carry their own guards (adminOnly / selfOrRoles / requireAdmin);
+// a prefix-level guard can't see :email and would also block the emailed dev-auth links.
 router.use("/cooperative-id", authenticate, requireAdmin);
-router.use("/accounts", authenticate, (req, res, next) => {
-  const role = String(req.user?.role || "").toLowerCase();
-  if (role === "admin") return next();
-  const email = cleanEmail(req.params?.email);
-  if (req.method === "GET" && email && email === cleanEmail(req.user?.email)) return next();
-  return fail(res, 403, "Access denied. Administrator privileges required.");
-});
 router.use("/audit-logs", authenticate, requireAdmin);
-router.use("/admin", authenticate, requireAdmin);
 
 // ---------- Sequential Cooperative ID ----------
 router.get("/cooperative-id/next", async (req, res) => {

@@ -4,7 +4,7 @@
 // All created data uses qa-auto-*@kimpc.test accounts and is removed in `after`.
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { get, post, patch, del, login, loginToken, createQaMember, isoDay, db, QA_PASSWORD } from "../lib/http.mjs";
+import { get, post, patch, del, login, loginToken, createQaMember, isoDay, db, QA_PASSWORD, qaRegFields } from "../lib/http.mjs";
 import { SEEDED_MEMBER, SEEDED_MANAGER, qaEmail } from "../lib/config.mjs";
 
 let alice; // QA member A
@@ -107,14 +107,14 @@ describe("Registration", () => {
     const id = reg.cooperativeId || reg.account?.cooperativeId || reg.user?.cooperativeId;
     assert.match(String(id || ""), /^M\d{6}$/);
     const email = qaEmail("idspoof");
-    const r = await post("/register", { fullName: "QA Auto Spoof", email, password: QA_PASSWORD, confirmPassword: QA_PASSWORD, agreeTerms: true, cooperativeId: "M260001", recaptchaToken: "bypass" });
+    const r = await post("/register", { ...qaRegFields(email), fullName: "QA Auto Spoof", email, password: QA_PASSWORD, confirmPassword: QA_PASSWORD, agreeTerms: true, cooperativeId: "M260001", recaptchaToken: "bypass" });
     assert.ok([200, 201].includes(r.status), JSON.stringify(r.data));
     const acc = await db.getAccount(email);
     assert.notEqual(acc.cooperativeId, "M260001");
   });
   test("registering with role=manager does not grant manager", async () => {
     const email = qaEmail("roleesc");
-    await post("/register", { fullName: "QA Auto Role", email, password: QA_PASSWORD, confirmPassword: QA_PASSWORD, agreeTerms: true, role: "manager", verificationStatus: "verified", recaptchaToken: "bypass" });
+    await post("/register", { ...qaRegFields(email), fullName: "QA Auto Role", email, password: QA_PASSWORD, confirmPassword: QA_PASSWORD, agreeTerms: true, role: "manager", verificationStatus: "verified", recaptchaToken: "bypass" });
     const acc = await db.getAccount(email);
     if (acc) {
       assert.equal(acc.role, "member");
@@ -122,19 +122,19 @@ describe("Registration", () => {
     }
   });
   test("duplicate email is rejected with 409", async () => {
-    const r = await post("/register", { fullName: "QA Auto Dup", email: alice.email, password: QA_PASSWORD, confirmPassword: QA_PASSWORD, agreeTerms: true, recaptchaToken: "bypass" });
+    const r = await post("/register", { ...qaRegFields(alice.email), fullName: "QA Auto Dup", email: alice.email, password: QA_PASSWORD, confirmPassword: QA_PASSWORD, agreeTerms: true, recaptchaToken: "bypass" });
     assert.equal(r.status, 409);
   });
   test("weak password is rejected", async () => {
-    const r = await post("/register", { fullName: "QA Auto Weak", email: qaEmail("weak"), password: "123", confirmPassword: "123", agreeTerms: true, recaptchaToken: "bypass" });
+    const r = await post("/register", { ...qaRegFields(qaEmail("weak")), fullName: "QA Auto Weak", email: qaEmail("weak"), password: "123", confirmPassword: "123", agreeTerms: true, recaptchaToken: "bypass" });
     assert.equal(r.status, 400);
   });
   test("invalid email is rejected", async () => {
-    const r = await post("/register", { fullName: "QA Auto Bad", email: "not-an-email", password: QA_PASSWORD, confirmPassword: QA_PASSWORD, agreeTerms: true, recaptchaToken: "bypass" });
+    const r = await post("/register", { ...qaRegFields("not-an-email"), fullName: "QA Auto Bad", email: "not-an-email", password: QA_PASSWORD, confirmPassword: QA_PASSWORD, agreeTerms: true, recaptchaToken: "bypass" });
     assert.equal(r.status, 400);
   });
   test("registration requires reCAPTCHA", async () => {
-    const r = await post("/register", { fullName: "QA Auto Bot", email: qaEmail("bot"), password: QA_PASSWORD, confirmPassword: QA_PASSWORD, agreeTerms: true });
+    const r = await post("/register", { ...qaRegFields(qaEmail("bot")), fullName: "QA Auto Bot", email: qaEmail("bot"), password: QA_PASSWORD, confirmPassword: QA_PASSWORD, agreeTerms: true });
     assert.equal(r.status, 400, `bot registration got ${r.status}`);
   });
   test("forgot-password for unknown email returns generic 200", async () => {

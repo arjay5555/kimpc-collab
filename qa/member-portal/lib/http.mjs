@@ -41,10 +41,26 @@ export async function loginToken(email, password) {
 
 export const QA_PASSWORD = "QaAuto#2026pass";
 
+/** Profile fields the registration endpoint requires (username, names, PH mobile, address, terms). */
+export function qaRegFields(email) {
+  return {
+    firstName: "Qa",
+    lastName: "Autotester",
+    username: String(email).split("@")[0].toLowerCase().replace(/[^a-z0-9._-]/g, "-").slice(0, 30),
+    phone: `0917${String(Math.floor(Math.random() * 1e7)).padStart(7, "0")}`,
+    address: "QA Test Farm, Kalilangan, Bukidnon",
+    acceptTerms: true,
+  };
+}
+
 /** Registers a fresh QA member, marks it verified in the DB, and returns { email, token, account }. */
 export async function createQaMember(tag) {
   const email = qaEmail(tag);
+  // Bookings require a mobile number on the account; registration requires one too.
+  const fields = qaRegFields(email);
+  const { phone } = fields;
   const reg = await post("/register", {
+    ...fields,
     fullName: `QA Auto ${tag}`,
     email,
     password: QA_PASSWORD,
@@ -58,8 +74,6 @@ export async function createQaMember(tag) {
   }
   await db.verifyQaAccount(email);
   const token = await loginToken(email, QA_PASSWORD);
-  // Bookings require a mobile number on the account.
-  const phone = `0917${String(Math.floor(Math.random() * 1e7)).padStart(7, "0")}`;
   const prof = await patch("/member/profile", { phone }, { token });
   if (prof.status !== 200) throw new Error(`could not set phone for ${email}: ${prof.status} ${JSON.stringify(prof.data).slice(0, 200)}`);
   return { email, token, phone, registration: reg.data };

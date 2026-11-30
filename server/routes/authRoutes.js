@@ -1340,7 +1340,9 @@ router.post("/auth/google", socialAuthLimiter, async (req, res) => {
 // Get current authenticated user's profile information
 router.get("/auth/me", authenticate, async (req, res) => {
   try {
-    const account = await Account.findById(req.user._id);
+    // Exclude internal security fields (L1 / M1); toJSON strips the remaining secrets.
+    const account = await Account.findById(req.user._id)
+      .select("-passwordHash -adminPinHash -resetPasswordToken -resetPasswordExpires -failedLoginAttempts -tokenVersion -lockoutUntil -lockedUntil -pendingUpdate -oneTimePasswordSetAt");
     if (!account) return fail(res, 404, "Account not found.");
     res.json(account.toJSON());
   } catch (error) {
