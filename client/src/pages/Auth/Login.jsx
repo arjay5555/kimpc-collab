@@ -350,8 +350,10 @@ export default function Login() {
   // Load (if needed) and explicitly render the reCAPTCHA v2 widget into the container
   // that is mounted right now. Re-runs whenever the login view (re)mounts, so a fresh
   // widget is created after logout, in a second browser window, or after tab switches.
+  // The widget is shown on the login form and on the last sign-up step (bug #2).
+  const recaptchaVisible = mode === "login" || (mode === "signup" && signupStep === 2);
   useEffect(() => {
-    if (mode !== "login" || !recaptchaEnabled) return undefined;
+    if (!recaptchaVisible || !recaptchaEnabled) return undefined;
     if (!configLoaded) {
       setRecaptchaStatus("loading");
       return undefined;
@@ -440,7 +442,7 @@ export default function Login() {
       recaptchaWidgetRef.current = null;
       setRecaptchaToken("");
     };
-  }, [mode, recaptchaEnabled, recaptchaSiteKey, configLoaded]);
+  }, [recaptchaVisible, recaptchaEnabled, recaptchaSiteKey, configLoaded]);
 
   const resetRegisterForm = () => {
     setRegFirstName("");
@@ -776,6 +778,21 @@ export default function Login() {
       return;
     }
 
+    let signupRecaptchaToken = "";
+    if (recaptchaEnabled) {
+      const widgetId = recaptchaWidgetRef.current;
+      try {
+        if (widgetId !== null && window.grecaptcha?.getResponse) signupRecaptchaToken = window.grecaptcha.getResponse(widgetId) || "";
+      } catch {
+        signupRecaptchaToken = "";
+      }
+      signupRecaptchaToken = signupRecaptchaToken || recaptchaToken;
+      if (!signupRecaptchaToken) {
+        setSignupFeedback({ message: "Please check the 'I'm not a robot' reCAPTCHA box.", isError: true });
+        return;
+      }
+    }
+
     setIsRegistering(true);
     setSignupFeedback({ message: "Creating your member account...", isError: false });
 
@@ -788,9 +805,12 @@ export default function Login() {
       email: regEmail.trim().toLowerCase(),
       password: regPassword,
       acceptTerms: true,
+      recaptchaToken: signupRecaptchaToken,
     });
 
     setIsRegistering(false);
+    // A reCAPTCHA token is single-use: get a fresh one before any retry.
+    if (!ok) resetRecaptcha();
 
     if (!ok) {
       const message = data?.error || "Could not create account.";
@@ -1317,6 +1337,22 @@ export default function Login() {
                     </label>
                     {termsError && <span className="coop-field-error" id="reg-terms-error" role="alert">{termsError}</span>}
                   </div>
+
+                  {recaptchaEnabled && (
+                    <div className="coop-recaptcha-wrap">
+                      <div id="signup-recaptcha" ref={recaptchaContainerRef}></div>
+                      {recaptchaStatus === "loading" && (
+                        <p className="form-feedback" role="status" style={{ margin: "4px 0 0" }}>
+                          Loading "I'm not a robot" verification...
+                        </p>
+                      )}
+                      {recaptchaStatus === "error" && (
+                        <p className="form-feedback error" role="alert" style={{ margin: "4px 0 0" }}>
+                          The "I'm not a robot" verification could not be loaded. Please check your connection and reload the page.
+                        </p>
+                      )}
+                    </div>
+                  )}
                   </>)}
 
                   {signupStep === 1 ? (
@@ -1328,7 +1364,13 @@ export default function Login() {
                       <button className="coop-wizard-back" type="button" onClick={() => { setSignupStep(1); setRegAttempted(false); setSignupFeedback({ message: "", isError: false }); }}>
                         Back
                       </button>
-                      <button className="btn-coop-harvest" type="submit" disabled={isRegistering} id="btn-register-submit">
+                      <button
+                        className="btn-coop-harvest"
+                        type="submit"
+                        disabled={isRegistering || (recaptchaEnabled && !recaptchaToken)}
+                        title={recaptchaEnabled && !recaptchaToken ? "Complete the 'I'm not a robot' verification first" : undefined}
+                        id="btn-register-submit"
+                      >
                         {isRegistering && <span className="coop-spinner" aria-hidden="true" />}
                         <span>{isRegistering ? "Creating..." : "Create Account"}</span>
                       </button>

@@ -142,6 +142,10 @@ async function nextCooperativeId(skip = 0) {
 // ---------- Registration & Verification ----------
 
 router.post("/register", registerLimiter, async (req, res) => {
+  // Same server-side reCAPTCHA gate as password sign-in (bug #2).
+  const captcha = await verifyLoginRecaptcha(req.body.recaptchaToken, "creating your account");
+  if (!captcha.ok) return fail(res, 400, captcha.error);
+
   let fullName = clean(req.body.fullName);
   let firstName = clean(req.body.firstName);
   let middleName = clean(req.body.middleName || "");
@@ -664,13 +668,13 @@ router.post("/admin/settings/google-calendar", requireAdmin, requireIntegrationA
 // ("test"/"bypass") are only honoured when explicitly opted in via RECAPTCHA_ALLOW_TEST_TOKENS=true,
 // so a browser cannot skip verification simply by sending a magic string.
 const RECAPTCHA_TEST_TOKENS = new Set(["test", "bypass"]);
-async function verifyLoginRecaptcha(rawToken) {
+async function verifyLoginRecaptcha(rawToken, action = "signing in") {
   const token = typeof rawToken === "string" ? rawToken.trim() : "";
   if (process.env.RECAPTCHA_ENABLED === "false") return { ok: true };
   const enabled = await getSystemSetting("recaptchaEnabled", true);
   if (enabled === false) return { ok: true };
   if (!token) {
-    return { ok: false, error: "Please complete the 'I'm not a robot' reCAPTCHA verification before signing in." };
+    return { ok: false, error: `Please complete the 'I'm not a robot' reCAPTCHA verification before ${action}.` };
   }
   if (RECAPTCHA_TEST_TOKENS.has(token)) {
     const allowTest = process.env.NODE_ENV !== "production" && process.env.RECAPTCHA_ALLOW_TEST_TOKENS === "true";

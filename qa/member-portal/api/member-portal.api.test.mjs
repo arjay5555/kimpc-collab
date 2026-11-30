@@ -134,8 +134,13 @@ describe("Registration", () => {
     assert.equal(r.status, 400);
   });
   test("registration requires reCAPTCHA", async () => {
-    const r = await post("/register", { ...qaRegFields(qaEmail("bot")), fullName: "QA Auto Bot", email: qaEmail("bot"), password: QA_PASSWORD, confirmPassword: QA_PASSWORD, agreeTerms: true });
-    assert.equal(r.status, 400, `bot registration got ${r.status}`);
+    for (const recaptchaToken of [undefined, "", "not-a-real-recaptcha-token"]) {
+      const email = qaEmail(`bot${recaptchaToken ? "x" : ""}`);
+      const r = await post("/register", { ...qaRegFields(email), fullName: "QA Auto Bot", email, password: QA_PASSWORD, confirmPassword: QA_PASSWORD, agreeTerms: true, recaptchaToken });
+      assert.equal(r.status, 400, `bot registration (token ${JSON.stringify(recaptchaToken)}) got ${r.status}`);
+      assert.match(String(r.data?.error || ""), /recaptcha|robot/i, `rejected for another reason: ${JSON.stringify(r.data)}`);
+      assert.equal(await db.getAccount(email), null, "account was created without a valid captcha");
+    }
   });
   test("forgot-password for unknown email returns generic 200", async () => {
     const r = await post("/forgot-password", { identifier: "qa-auto-ghost@kimpc.test", email: "qa-auto-ghost@kimpc.test" });
