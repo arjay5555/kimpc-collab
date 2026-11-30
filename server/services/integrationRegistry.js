@@ -11,9 +11,13 @@
 // like a default.
 const BOOT_ENV = { ...process.env };
 
+// Case-insensitive view of BOOT_ENV: .env may spell names as `default_RECAPTCHA_SITE_KEY`, and the
+// spread copy above is case-sensitive even on Windows (where process.env itself is not).
+const BOOT_ENV_UPPER = Object.fromEntries(Object.entries(BOOT_ENV).map(([k, v]) => [k.toUpperCase(), v]));
+
 const envFirst = (...names) => {
   for (const n of names) {
-    const v = String(BOOT_ENV[n] ?? "").trim();
+    const v = String(BOOT_ENV[n] ?? BOOT_ENV_UPPER[n.toUpperCase()] ?? "").trim();
     if (v) return v;
   }
   return "";
