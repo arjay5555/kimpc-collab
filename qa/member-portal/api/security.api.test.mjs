@@ -126,10 +126,16 @@ describe("M2 login hardening", () => {
     assert.ok(!/[^\s"@]+@[^\s"@]+\.[a-z]{2,}/i.test(text), `response contains an email address: ${shape(last)}`);
   });
   test("parallel wrong-password attempts are all counted toward lockout", async () => {
+    // Below the limit every parallel failure must be counted exactly (no lost updates).
+    const few = await createQaMember("lockcount");
+    await Promise.all(Array.from({ length: 4 }, () => post("/login", { email: few.email, password: "Wrong#pass1", recaptchaToken: "bypass" })));
+    const fewAcc = await db.getAccount(few.email);
+    assert.equal(fewAcc.failedLoginAttempts || 0, 4, `only ${fewAcc.failedLoginAttempts} of 4 parallel failures recorded`);
+    // Past the limit the account must end up locked.
     const t = await createQaMember("lockrace");
     await Promise.all(Array.from({ length: 12 }, () => post("/login", { email: t.email, password: "Wrong#pass1", recaptchaToken: "bypass" })));
     const acc = await db.getAccount(t.email);
-    assert.ok((acc.failedLoginAttempts || 0) >= 5 || acc.lockoutUntil || acc.lockedUntil, `only ${acc.failedLoginAttempts} attempts recorded after 12 parallel failures`);
+    assert.ok(acc.lockoutUntil && new Date(acc.lockoutUntil) > new Date(), `not locked after 12 parallel failures (attempts=${acc.failedLoginAttempts})`);
   });
   test("login endpoint is rate limited per client", async () => {
     const rs = await Promise.all(Array.from({ length: 40 }, (_, i) => post("/login", { email: `qa-auto-ratelimit-${i}@kimpc.test`, password: "x", recaptchaToken: "bypass" })));

@@ -788,13 +788,28 @@ router.post("/login", loginLimiter, async (req, res) => {
   if (!passwordValid) {
     const MAX_LOGIN_ATTEMPTS = 5;
     const LOCKOUT_MINUTES = 15;
-    const nextAttempts = (account.failedLoginAttempts || 0) + 1;
-    account.failedLoginAttempts = nextAttempts;
+    // Bug #6: count the failure atomically so parallel wrong passwords are all recorded.
+    const counted = await Account.findOneAndUpdate(
+      { _id: account._id },
+      { $inc: { failedLoginAttempts: 1 } },
+      { returnDocument: "after", projection: { failedLoginAttempts: 1 } }
+    ).lean();
+    const nextAttempts = counted?.failedLoginAttempts || 1;
 
     if (nextAttempts >= MAX_LOGIN_ATTEMPTS) {
-      account.lockoutUntil = new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000);
-      account.failedLoginAttempts = 0; // reset counter once locked
-      await account.save();
+      // Lock atomically; only the request that actually locks resets the counter and sends the alert.
+      const lockedNow = await Account.findOneAndUpdate(
+        { _id: account._id, failedLoginAttempts: { $gte: MAX_LOGIN_ATTEMPTS } },
+        { $set: { lockoutUntil: new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000), failedLoginAttempts: 0 } },
+        { returnDocument: "after", projection: { _id: 1 } }
+      ).lean();
+      if (!lockedNow) {
+        return fail(
+          res,
+          429,
+          `Too many failed login attempts. Your account has been temporarily locked for ${LOCKOUT_MINUTES} minutes for security. A security alert email has been sent to your registered email address.`
+        );
+      }
 
       const ipAddress = req.ip || req.headers["x-forwarded-for"] || req.connection?.remoteAddress || "";
       const userAgent = req.headers["user-agent"] || "";
@@ -835,7 +850,6 @@ router.post("/login", loginLimiter, async (req, res) => {
       );
     }
 
-    await account.save();
     const attemptsLeft = MAX_LOGIN_ATTEMPTS - nextAttempts;
 
     await logAudit({
