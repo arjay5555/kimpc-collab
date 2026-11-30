@@ -48,11 +48,18 @@ async function verifyQaAccount(email) {
   return Account.findById(doc._id).lean();
 }
 
+// Sets a QA account's stored avatar directly (simulates a legacy / local-upload value).
+async function setQaAvatar(email, avatar) {
+  if (!QA_EMAIL.test(String(email))) throw new Error("refusing to modify non-QA account");
+  if (mongoose.connection.readyState !== 1) await mongoose.connect(process.env.MONGODB_URI);
+  await Account.updateOne({ email }, { $set: { avatar } });
+}
+
 async function close() {
   if (mongoose.connection.readyState !== 0) await mongoose.disconnect();
 }
 
-module.exports = { cleanup, getAccount, verifyQaAccount, close, QA_EMAIL };
+module.exports = { cleanup, getAccount, verifyQaAccount, setQaAvatar, close, QA_EMAIL };
 
 if (require.main === module) {
   cleanup({ dryRun: process.argv.includes("--dry-run") })

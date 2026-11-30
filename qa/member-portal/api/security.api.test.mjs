@@ -197,9 +197,21 @@ describe("M3 member profile", () => {
     assert.equal(body.phone, "09171234567", `response omitted phone: ${shape(r)}`);
   });
   test("avatar must be an image upload or https URL", async () => {
-    await patch("/member/profile", { avatar: "javascript:alert(1)" }, { token: victim.token });
-    const acc = await db.getAccount(victim.email);
-    assert.ok(!String(acc.avatar || "").startsWith("javascript:"), `stored avatar ${acc.avatar}`);
+    for (const bad of ["javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,<script>alert(1)</script>", "vbscript:msgbox(1)", "//evil.example/x.png"]) {
+      const r = await patch("/member/profile", { avatar: bad }, { token: victim.token });
+      assert.equal(r.status, 400, `avatar ${JSON.stringify(bad)} → ${r.status}`);
+      const acc = await db.getAccount(victim.email);
+      assert.ok(!/^\s*(javascript|vbscript|data:text)/i.test(String(acc.avatar || "")), `stored avatar ${acc.avatar}`);
+    }
+    const ok = await patch("/member/profile", { avatar: "https://example.com/me.png" }, { token: victim.token });
+    assert.equal(ok.status, 200, `https avatar → ${ok.status}`);
+    assert.equal((await db.getAccount(victim.email)).avatar, "https://example.com/me.png");
+    // A stored local-upload path echoed back unchanged on a normal profile save must still work.
+    await db.setQaAvatar(victim.email, "/uploads/avatars-123.png");
+    const echoed = await patch("/member/profile", { avatar: "/uploads/avatars-123.png" }, { token: victim.token });
+    assert.equal(echoed.status, 200, `unchanged /uploads avatar → ${echoed.status}`);
+    const cleared = await patch("/member/profile", { avatar: "" }, { token: victim.token });
+    assert.equal(cleared.status, 200, `clearing avatar → ${cleared.status}`);
   });
 });
 

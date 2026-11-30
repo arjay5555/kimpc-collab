@@ -285,6 +285,17 @@ router.patch(["/member/profile", "/member/update-profile"], async (req, res) => 
   // Handle avatar upload to Cloudinary
   if (req.body.avatar !== undefined) {
     const rawAvatar = String(req.body.avatar || "").trim();
+    // Only an uploaded image, an http(s) URL, or "" (clear) is accepted: never javascript:, data:text, etc.
+    let avatarUrl = null;
+    try { avatarUrl = new URL(rawAvatar); } catch { /* not an absolute URL */ }
+    const isWebUrl = Boolean(avatarUrl) && ["http:", "https:"].includes(avatarUrl.protocol);
+    // An unchanged value (e.g. a stored /uploads/... path echoed back on save) is left alone.
+    // (req.user is loaded without the avatar field, so read the stored value.)
+    const storedAvatar = (await Account.findById(req.user._id).select("avatar").lean())?.avatar || "";
+    const isUnchanged = rawAvatar === String(storedAvatar);
+    if (rawAvatar && !isUnchanged && !rawAvatar.startsWith("data:image/") && !isWebUrl) {
+      return fail(res, 400, "Avatar must be an uploaded image or an http(s) URL.");
+    }
     if (rawAvatar.startsWith("data:image/")) {
       try {
         const uploadResult = await cloudinaryService.uploadImage(rawAvatar, {
