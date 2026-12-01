@@ -3,7 +3,6 @@ import { useAuth } from "../../context/AuthContext";
 import React, { useEffect, useState } from "react";
 import AdminTablePagination from "../../components/AdminTablePagination";
 import { useAdminTablePage } from "../../utils/adminTablePagination";
-import { readStoredExpenses } from "../../utils/expenseStorage";
 import { api } from "../../services/api";
 import { downloadReportCsv, downloadReportPdf } from "../../utils/adminReportExport";
 import "./admin-report-details.css";
@@ -24,7 +23,7 @@ function categoryOf(category) {
   return category || "Other";
 }
 
-function reportRows(report, data, unit, start, end) {
+function reportRows(report, data, unit) {
   if (report === "accounts") return {
     headers: ["Name", "Cooperative ID", "Username", "Email", "Role", "Status"],
     rows: data.map((row) => [row.fullName, row.cooperativeId, row.username, row.email, row.role, statuses[row.status]]),
@@ -32,10 +31,7 @@ function reportRows(report, data, unit, start, end) {
   const byUnit = (row) => unit === "all" || row.unitId === unit;
   const unitLabel = (id) => data.units.find(({ unitId }) => unitId === id)?.name || id || "Unassigned";
   const payments = data.payments.filter(byUnit);
-  const expenses = [...data.expenses, ...(readStoredExpenses() || [])
-    .filter((row) => row.date >= start && row.date <= end && Number(row.amount) > 0)
-    .map((row) => ({ ...row, amount: Number(row.amount), category: categoryOf(row.category), description: row.title, source: "Browser expense" }))]
-    .filter(byUnit);
+  const expenses = data.expenses.filter(byUnit).map((row) => ({ ...row, category: categoryOf(row.category) }));
   const collected = sum(payments.filter(({ amount }) => amount > 0));
   const refunds = -sum(payments.filter(({ amount }) => amount < 0));
   const totals = [
@@ -101,20 +97,20 @@ export default function AdminReportDetails({ report }) {
   useEffect(() => {
     if (!valid) return;
     let active = true;
-    api(url, { skipCache: true }).then(({ ok, data }) => {
+    api(url, { storeCache: false }).then(({ ok, data }) => {
       if (active) setResult({ url, attempt, data: ok ? data : null, error: ok ? "" : data?.error || "Could not load this report." });
     });
     return () => { active = false; };
   }, [url, valid, attempt]);
   const current = valid && result?.url === url && result?.attempt === attempt ? result : null;
-  const { rows, headers, totals, currencyFrom } = current?.data ? reportRows(report, current.data, unit, start, end) : { rows: [], headers: [] };
+  const { rows, headers, totals, currencyFrom } = current?.data ? reportRows(report, current.data, unit) : { rows: [], headers: [] };
   const pagination = useAdminTablePage(rows, `${url}:${unit}:${report}`);
   const exportData = {
     title: `KIMPC ${report[0].toUpperCase() + report.slice(1)} Report`,
     scope: accounts ? [`Account status: ${statuses[status]}`] : [
       `Period: ${start} to ${end} (Philippine time)`,
       `Machinery: ${unit === "all" ? "All machinery" : current?.data?.units.find(({ unitId }) => unitId === unit)?.name || unit}`,
-      ...(report === "income" ? [] : ["Includes manual expenses available in this browser."]),
+      ...(report === "income" ? [] : ["Includes recorded expenses and maintenance costs."]),
     ],
     headers, rows, totals, currencyFrom, paperSize,
   };
@@ -146,7 +142,7 @@ export default function AdminReportDetails({ report }) {
         </div>
       </div>
       {exportError && <p role="alert">{exportError}</p>}
-      {!accounts && report !== "income" && <p className="wz-admin-report-note">Manual expenses are saved in this browser. Expenses without a machinery assignment appear only under All machinery. Maintenance logs and manually entered expenses are separate records.</p>}
+      {!accounts && report !== "income" && <p className="wz-admin-report-note">Expenses without a machinery assignment appear only under All machinery. Maintenance logs and manually entered expenses are separate records.</p>}
       {totals && view === "table" && <dl className="wz-admin-report-totals">{totals.map(([label, amount]) => <div key={label}><dt>{label}</dt><dd>{money(amount)}</dd></div>)}</dl>}
       {!valid ? <p role="alert">Choose a valid date range.</p> :
         !current ? <p role="status">Loading report…</p> :

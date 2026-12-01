@@ -1,4 +1,4 @@
-// Sign-up form rules. Keep in sync with the checks in server/routes/authRoutes.js (POST /register).
+// Sign-up form rules. Keep in sync with the checks in server/routes/authRoutes.js (POST /registrations).
 
 export const STEP_FIELDS = {
   1: ["firstName", "lastName", "phone", "address"],

@@ -1,30 +1,20 @@
 .admin-overview {
-  --admin-page: #f2f5fa;
-  --admin-panel: #fff;
-  --admin-inset: #f1f5fa;
-  --admin-text: #152440;
-  --admin-muted: #53617a;
-  --admin-rule: #dce4ef;
-  --admin-accent: #176143;
-  --admin-positive: #176143;
-  --admin-positive-bg: #e7f4eb;
-  --admin-focus: #25845d;
+  --admin-page: var(--mgr-workspace);
+  --admin-panel: var(--mgr-surface);
+  --admin-inset: var(--mgr-grid);
+  --admin-text: var(--mgr-ink);
+  --admin-muted: var(--mgr-muted);
+  --admin-rule: var(--mgr-border);
+  --admin-accent: var(--mgr-accent-text);
+  --admin-positive: var(--mgr-accent-text);
+  --admin-positive-bg: var(--mgr-tint);
+  --admin-focus: var(--mgr-accent-text);
   background: var(--admin-page);
   color: var(--admin-text);
   padding-bottom: 36px;
 }
 
 [data-theme="dark"] .admin-overview {
-  --admin-page: #111a2a;
-  --admin-panel: #182437;
-  --admin-inset: #202e43;
-  --admin-text: #eff5ff;
-  --admin-muted: #b2c0d5;
-  --admin-rule: #35455d;
-  --admin-accent: #a3dfba;
-  --admin-positive: #b7e9ca;
-  --admin-positive-bg: #244739;
-  --admin-focus: #a3dfba;
   color-scheme: dark;
 }
 
@@ -254,8 +244,8 @@
   gap: 18px;
   padding: 25px 28px;
   border-radius: 15px;
-  background: #142644;
-  color: #f2f6ff;
+  background: #164c47;
+  color: #f2fbf7;
 }
 
 .admin-overview .admin-analytics-header h2 {
@@ -268,7 +258,7 @@
 
 .admin-analytics-header p {
   margin: 8px 0 0;
-  color: #c4d2ee;
+  color: #cbe6dd;
   font-size: .89rem;
 }
 
@@ -416,7 +406,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   min-height: 246px;
-  background: linear-gradient(115deg, #233e69, #142644 76%);
+  background: linear-gradient(115deg, #164c47, #103a35 76%);
   padding: 26px;
 }
 
@@ -436,8 +426,8 @@
   margin-top: 20px;
   padding: 10px 14px;
   border-radius: 8px;
-  background: #e6efff;
-  color: #193458;
+  background: #e9f8f1;
+  color: #164c47;
   font-weight: 700;
   font-size: .83rem;
   text-decoration: none;
@@ -448,7 +438,7 @@
 }
 
 .admin-ops-hero-link:focus-visible {
-  outline-color: #d4e5ff;
+  outline-color: #cbe6dd;
 }
 
 
@@ -488,7 +478,7 @@
 }
 
 .admin-schedule-week button[aria-pressed="true"] {
-  background: #2b4e86;
+  background: var(--mgr-action);
   color: #fff;
 }
 
@@ -628,12 +618,12 @@
 
 .admin-ops-hero-secondary {
   background: transparent;
-  color: #e6efff;
-  box-shadow: inset 0 0 0 1px #839bc1;
+  color: #e9f8f1;
+  box-shadow: inset 0 0 0 1px #82a99d;
 }
 
 .admin-ops-hero-secondary:hover {
-  background: #2b4e86;
+  background: var(--mgr-action);
   color: #fff;
 }
 
@@ -649,7 +639,7 @@
 }
 
 .admin-hero-accounts dt {
-  color: #d3dff4;
+  color: #d3ebe2;
   font-size: .75rem;
 }
 

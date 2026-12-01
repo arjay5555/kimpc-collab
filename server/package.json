@@ -15,7 +15,6 @@
   "license": "ISC",
   "dependencies": {
     "bcryptjs": "^3.0.3",
-    "client": "^0.0.1",
     "cloudinary": "^2.11.0",
     "compression": "^1.8.2",
     "cors": "^2.8.6",
@@ -24,13 +23,11 @@
     "express-rate-limit": "^8.7.4",
     "googleapis": "^188.0.0",
     "jsonwebtoken": "^9.0.3",
-    "kimpc": "file:..",
     "mongoose": "^9.11.1",
     "node-cron": "^4.6.0",
     "nodemailer": "^10.1.0",
     "pdfkit": "^0.20.2",
-    "resend": "^6.37.0",
-    "server": "^1.0.42"
+    "resend": "^6.37.0"
   },
   "devDependencies": {
     "mongodb-memory-server": "^11.3.0",

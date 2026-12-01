@@ -1,4 +1,4 @@
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import { useAuth } from "./context/AuthContext";
 import { getDashboardForRole } from "./services/api";
@@ -30,19 +30,20 @@ import ManagerCalendar from "./pages/Manager/ManagerCalendar";
 import Drivers from "./pages/Manager/Drivers";
 import Payments from "./pages/Manager/Payments";
 import Expenses from "./pages/Manager/Expenses";
-import ManagerReports from "./pages/Manager/ManagerReports";
 
 // Admin
 import AdminDashboard from "./pages/Admin/AdminDashboard";
 import AdminNotificationsPage from "./pages/Admin/AdminNotificationsPage";
 import AccountManagement from "./pages/Admin/AccountManagement";
-import AdminReports from "./pages/Admin/AdminReports";
 import AdminBackups from "./pages/Admin/AdminBackups";
 import AdminSettings from "./pages/Admin/AdminSettings";
 import AuditLogs from "./pages/Admin/AuditLogs";
 import AdminIntegrations from "./pages/Admin/AdminIntegrations";
 
 import AdminSystemSettings from "./pages/Admin/AdminSystemSettings";
+
+const AdminReports = lazy(() => import("./pages/Admin/AdminReports"));
+const ManagerReports = lazy(() => import("./pages/Manager/ManagerReports"));
 
 function RootRedirect() {
   const { user, isAuthenticated } = useAuth();
@@ -57,6 +58,7 @@ export default function App() {
     <>
     <VersionConflictBanner />
     <ModalScrollLockWatcher />
+    <Suspense fallback={<p role="status">Loading page…</p>}>
     <Routes>
       <Route path="/manager/notifications" element={
         <ProtectedRoute allowedRoles={["manager"]}><AdminNotificationsPage manager /></ProtectedRoute>
@@ -401,6 +403,7 @@ export default function App() {
       {/* Catch-all */}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
     </>
   );
 }

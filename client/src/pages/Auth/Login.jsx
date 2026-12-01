@@ -497,7 +497,7 @@ export default function Login() {
     if (!response.credential) return;
     setLoginFeedback({ message: "Verifying Google account with KIMPC...", isError: false });
 
-    const { ok, data } = await api("/auth/google", {
+    const { ok, data } = await api("/sessions/google", {
       method: "POST",
       body: { credential: response.credential },
     });
@@ -574,7 +574,7 @@ export default function Login() {
                 return;
               }
 
-              const { ok, data } = await api("/auth/google", {
+              const { ok, data } = await api("/sessions/google", {
                 method: "POST",
                 body: { accessToken: tokenResponse.access_token },
               });
@@ -835,7 +835,7 @@ export default function Login() {
     setForgotFeedback({ message: "Sending password reset link...", isError: false });
 
     try {
-      const res = await api("/auth/forgot-password", {
+      const res = await api("/password-resets", {
         method: "POST",
         body: { identifier: cleanId, requestAdminPassword },
       });

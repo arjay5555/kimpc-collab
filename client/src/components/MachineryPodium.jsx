@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import PremiumIcon from "./PremiumIcon";
 
 function getPodiumPhoto(unit) {
@@ -66,9 +66,21 @@ function PodiumMachine({ photo }) {
   );
 }
 
-export default function MachineryPodium({ units }) {
+// The showcase only features machinery that is Operational and has a photo.
+function isOperational(unit) {
+  const condition = unit.operatingCondition || (String(unit.status || "").toLowerCase() === "available" ? "Operational" : "");
+  return String(condition).toLowerCase() === "operational";
+}
+
+function hasPhoto(unit) {
+  return [unit.imageUrl, ...(Array.isArray(unit.photos) ? unit.photos : [])]
+    .some((source) => typeof source === "string" && source.trim() !== "");
+}
+
+export default function MachineryPodium({ units: allUnits }) {
+  const units = useMemo(() => (Array.isArray(allUnits) ? allUnits : []).filter((unit) => isOperational(unit) && hasPhoto(unit)), [allUnits]);
   const [position, setPosition] = useState(0);
-  const [rotating, setRotating] = useState(() => !window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const [rotating] = useState(() => !window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   const count = units.length;
   const unit = count > 0 ? units[position % count] : undefined;
 
@@ -102,16 +114,6 @@ export default function MachineryPodium({ units }) {
             {unit.unitId && <span>{unit.unitId}</span>}
           </div>
         </div>
-        {count > 1 && (
-          <div className="wz-podium-controls">
-            <button type="button" onClick={() => setRotating((active) => !active)}>
-              {rotating ? "Pause" : "Play"}
-            </button>
-            <button type="button" aria-label="Next machinery unit" onClick={() => setPosition((current) => current + 1)}>
-              <PremiumIcon name="arrow" size={17} />
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

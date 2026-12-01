@@ -205,15 +205,14 @@ const handlePosBooking = async (req, res) => {
 };
 
 // POST /api/pos-booking - Create a point-of-sale walk-in rental booking.
-router.post("/pos-booking", authManager, handlePosBooking);
 // POST /api/manager/pos-booking - Manager-prefixed alias for walk-in rental booking.
-router.post("/manager/pos-booking", authManager, handlePosBooking);
+router.post("/manager/pos-bookings", authManager, handlePosBooking);
 
 /**
  * POST /api/manager/pos-settlement
  * Return settlement: late fee, repair deduction, fuel shortage, refund calculation.
  */
-router.post("/manager/pos-settlement", authManager, async (req, res) => {
+router.post("/manager/pos-settlements", authManager, async (req, res) => {
   try {
     const rentalId = clean(req.body.rentalId);
     if (!mongoose.isValidObjectId(rentalId)) return fail(res, 400, "Select a valid rental.");

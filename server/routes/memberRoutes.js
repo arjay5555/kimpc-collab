@@ -7,7 +7,7 @@ const SupportMessage = require("../models/SupportMessage");
 const authenticate = require("../middleware/authenticate");
 const { logAudit } = require("../services/auditLogger");
 const authManager = require("../middleware/authManager");
-const { fail, clean, cleanEmail } = require("./routeHelpers");
+const { fail, clean, cleanEmail, passwordPolicyError } = require("./routeHelpers");
 const { sendMemberSupportEmail, sendMemberNotificationEmail } = require("../services/mailer");
 const cloudinaryService = require("../services/cloudinaryService");
 const oneSignalService = require("../services/oneSignalService");
@@ -20,7 +20,7 @@ function requireMember(req, res, next) {
 }
 
 // POST /api/notifications/announce - Send an in-app announcement to opted-in members.
-router.post("/notifications/announce", authManager, async (req, res) => {
+router.post("/notifications/announcements", authManager, async (req, res) => {
   const title = clean(req.body.title);
   const message = clean(req.body.message);
   if (!title || !message) return fail(res, 400, "Announcement title and message are required.");
@@ -334,11 +334,12 @@ router.patch(["/member/profile", "/member/update-profile"], async (req, res) => 
 });
 
 // POST /api/member/change-password - Change the signed-in member's password.
-router.post("/member/change-password", async (req, res) => {
+router.post("/member/password-changes", async (req, res) => {
   const currentPassword = String(req.body.currentPassword || "");
   const newPassword = String(req.body.newPassword || "");
   if (!currentPassword || !newPassword) return fail(res, 400, "Current and new passwords are required.");
-  if (newPassword.length < 8) return fail(res, 400, "New password must be at least 8 characters.");
+  const passwordError = passwordPolicyError(newPassword);
+  if (passwordError) return fail(res, 400, passwordError.replace(/^Password/, "New password"));
   const account = await Account.findById(req.user._id).select("+passwordHash");
   if (!account || !(await bcrypt.compare(currentPassword, account.passwordHash))) {
     await logAudit({

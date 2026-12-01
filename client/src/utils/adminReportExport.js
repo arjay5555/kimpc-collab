@@ -25,7 +25,7 @@ export function downloadReportCsv({ title, scope, headers, rows, totals, section
 }
 
 export async function downloadReportPdf(report, preview = false) {
-  const response = await fetch("/api/admin/reports/export-pdf", {
+  const response = await fetch("/api/admin/reports/pdf-exports", {
     method: "POST",
     headers: { Authorization: "Bearer " + getAuthToken(), "Content-Type": "application/json" },
     body: JSON.stringify(report),

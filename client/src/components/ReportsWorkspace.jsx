@@ -1,6 +1,4 @@
 import ReportPaperView, { ReportPaperSize, ReportViewToggle } from "./ReportPaperPreview";
-import { readStoredExpenses } from "../utils/expenseStorage";
-import { getCoverPermissions } from "../services/coverAccess";
 import React, { useState, useEffect, useMemo } from "react";
 import { useAuth } from "../context/AuthContext";
 import AdminTablePagination from "./AdminTablePagination";
@@ -26,13 +24,6 @@ const CSV_COLUMNS = {
   outstanding: [["Booking ID", "bookingId"], ["Member", "client"], ["Machinery", "unit"], ["Due date", "dueDate"],
     ["Total fee (PHP)", "totalFee"], ["Paid (PHP)", "amountPaid"], ["Balance (PHP)", "balance"], ["Status", "status"]],
 };
-
-function reportRequest(reportType) {
-  if (reportType === "booking" || getCoverPermissions()) return {};
-  const browserExpenses = (readStoredExpenses() || []).map(({id, date, amount, title, category, unitId}) =>
-    ({id, date, amount, title, category, unitId}));
-  return browserExpenses.length ? { method: "POST", body: { browserExpenses } } : {};
-}
 
 const DATE_PRESETS = [
   { id: "this_month", label: "This Month" },
@@ -247,7 +238,7 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
       setLoading(true);
       setError(null);
       try {
-        const res = await api(`/manager/reports/preview?${query}`, { ...reportRequest(filters.reportType), skipCache: true });
+        const res = await api(`/manager/reports/preview?${query}`, { storeCache: false });
         if (cancelled) return;
         if (res.ok && res.data?.report) {
           setReportData(res.data.report);
@@ -305,11 +296,8 @@ export default function ReportsWorkspace({ sidebar, topbar }) {
 
     try {
       const token = getAuthToken();
-      const request = reportRequest(filters.reportType);
       const res = await fetch(`/api/manager/reports/pdf?${query}`, {
-        method: request.method,
-        headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(request.body && { "Content-Type": "application/json" }) },
-        body: request.body && JSON.stringify(request.body),
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
 
       if (!res.ok) {

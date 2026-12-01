@@ -329,21 +329,32 @@ export default function Units() {
     setDriverSubmitting(true);
     setDriverError("");
     try {
-      const res = await api(`/machinery-units/${driverModalUnit._id || driverModalUnit.id || driverModalUnit.unitId}/driver`, {
+      const assign = (swap = {}) => api(`/machinery-units/${driverModalUnit._id || driverModalUnit.id || driverModalUnit.unitId}/driver`, {
         method: "PATCH",
         body: {
           assignedDriver: driverName,
           driverPhone: driverPhone,
           version: driverModalUnit.version,
+          ...swap,
         },
       });
+      let res = await assign();
+      const source = res.data?.swapUnit;
+      if (res.status === 409 && source) {
+        const current = driverModalUnit.assignedDriver || "Unassigned";
+        const sourceChange = current === "Unassigned"
+          ? `${source.unitId} will become unassigned.`
+          : `${current} will move to ${source.unitId}.`;
+        if (!window.confirm(`Move ${driverName} from ${source.unitId} to ${driverModalUnit.unitId}? ${sourceChange}`)) return;
+        res = await assign({ swapUnitId: source.id, swapVersion: source.version });
+      }
 
       if (res.ok) {
         setUnits((prev) =>
           prev.map((u) =>
             u._id === driverModalUnit._id || u.unitId === driverModalUnit.unitId
-              ? { ...u, assignedDriver: driverName, driverPhone: driverPhone }
-              : u
+              ? { ...u, ...res.data.data }
+              : u.unitId === res.data.swappedUnit?.unitId ? { ...u, ...res.data.swappedUnit } : u
           )
         );
         fetchUnits(); // picks up the new version
@@ -354,7 +365,9 @@ export default function Units() {
           message:
             driverName === "Unassigned"
               ? `Driver assignment removed for ${driverModalUnit.unitId}.`
-              : `Assigned driver "${driverName}" to machinery unit ${driverModalUnit.unitId}.`,
+              : res.data.swappedUnit
+                ? `Updated driver assignments for ${driverModalUnit.unitId} and ${res.data.swappedUnit.unitId}.`
+                : `Assigned driver "${driverName}" to machinery unit ${driverModalUnit.unitId}.`,
           isError: false,
         });
         setDriverModalUnit(null);
@@ -695,7 +708,7 @@ export default function Units() {
     if (!retiringUnit) return;
     setRetiringLoading(true);
     try {
-      const res = await api(`/machinery-units/${retiringUnit._id || retiringUnit.id || retiringUnit.unitId}/retire`, {
+      const res = await api(`/machinery-units/${retiringUnit._id || retiringUnit.id || retiringUnit.unitId}/retirement`, {
         method: "PATCH",
         body: { version: retiringUnit.version },
       });
@@ -837,7 +850,7 @@ export default function Units() {
     try {
       for (const file of queue) {
         const base64Data = await optimizeImageToBase64(file);
-        const res = await api("/machinery-units/upload-photo", {
+        const res = await api("/machinery-units/photos", {
           method: "POST",
           body: { image: base64Data, filename: file.name },
         });
@@ -3021,6 +3034,7 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                 <div style={{ fontSize: "0.82rem", color: "var(--wz-text-muted, #64748b)" }}>
                   Unit: <span className="wz-unit-code-badge">{driverModalUnit.unitId}</span> &bull; <strong>{driverModalUnit.name}</strong>
                 </div>
+                <p>Each driver can be assigned to one unit. Select an assigned driver to swap units.</p>
               </div>
               <button
                 disabled={driverSubmitting}

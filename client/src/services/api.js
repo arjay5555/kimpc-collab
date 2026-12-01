@@ -74,11 +74,10 @@ function notifyIfAuthRejected(path, status, tokenUsed, data) {
   if (status !== 401 || !tokenUsed) return;
   const normalized = String(path || "").toLowerCase();
   if (
-    normalized.startsWith("/login") ||
-    normalized.startsWith("/register") ||
+    normalized.startsWith("/sessions") ||
+    normalized.startsWith("/registrations") ||
     normalized.startsWith("/verify") ||
-    normalized.startsWith("/auth/google") ||
-    normalized.startsWith("/auth/forgot-password") ||
+    normalized.startsWith("/password-resets") ||
     normalized.startsWith("/auth/change-temp-password")
   ) {
     return;
@@ -316,12 +315,12 @@ function revalidateInBackground(path, cacheKey, ttl) {
 /**
  * Main API request dispatcher with built-in SWR smart caching, deduplication, and weak signal resilience.
  */
-export async function api(path, { method = "GET", body, skipCache = false, ttl = DEFAULT_TTL_MS } = {}) {
+export async function api(path, { method = "GET", body, skipCache = false, storeCache = true, ttl = DEFAULT_TTL_MS } = {}) {
   const normMethod = (method || "GET").toUpperCase();
   const cacheKey = getCacheKey(path, normMethod);
 
   // 1. For GET requests, check cache first (instant response for fast navigation)
-  if (normMethod === "GET" && !skipCache) {
+  if (normMethod === "GET" && !skipCache && storeCache) {
     const cached = getCachedEntry(cacheKey);
     if (cached) {
       const age = Date.now() - cached.timestamp;
@@ -381,7 +380,7 @@ export async function api(path, { method = "GET", body, skipCache = false, ttl =
           { ok: false, status: 409, conflict: data, data: { ...data, code: data.error, error: data.message } }
         : { ok: response.ok, status: response.status, data };
 
-      if (normMethod === "GET" && response.ok) {
+      if (normMethod === "GET" && response.ok && storeCache) {
         setCachedEntry(cacheKey, data, response.status, ttl);
       } else if (normMethod !== "GET" && response.ok) {
         handleMutationInvalidation(path);
@@ -392,7 +391,7 @@ export async function api(path, { method = "GET", body, skipCache = false, ttl =
       // 3. Weak signal / Offline resilience:
       // If network fails (e.g. disconnected or weak mobile signal in Bukidnon),
       // fall back to whatever cached data exists so user never sees a broken screen.
-      if (normMethod === "GET") {
+      if (normMethod === "GET" && storeCache) {
         const fallbackCached = getCachedEntry(cacheKey);
         if (fallbackCached) {
           return {

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { api } from "../services/api";
+import MemberNotifications from "./MemberNotifications";
 import ProfileDropdown from "./ProfileDropdown";
 import SettingsModal from "./SettingsModal";
 import { SidebarToggleButton } from "./SidebarDrawer";
@@ -20,119 +20,15 @@ export default function MemberTopbar({
   const [profileOpen, setProfileOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState("account");
-  const [notifOpen, setNotifOpen] = useState(false);
-  const [hasUnreadNotifs, setHasUnreadNotifs] = useState(false);
 
   // Search expansion state
   const [isSearchExpanded, setIsSearchExpanded] = useState(Boolean(searchQuery));
   const searchInputRef = useRef(null);
   const searchContainerRef = useRef(null);
 
-  const notifRef = useRef(null);
-
-  // Member notifications state
-  const [notifications, setNotifications] = useState([]);
-
-  // Fetch live notifications and bookings alerts
-  useEffect(() => {
-    let isMounted = true;
-    const fetchAlerts = async () => {
-      try {
-        const notifRes = await api("/notifications");
-        const appRes = await api("/applications");
-
-        const incomingNotifs = [];
-
-        // Check applications for recent approved/scheduled/pending
-        if (appRes.ok && Array.isArray(appRes.data)) {
-          const userApps = appRes.data.filter(
-            (a) => a.memberEmail === user?.email || a.userId === user?.id
-          );
-
-          const approvedApps = userApps.filter(
-            (a) => (a.status || "").toLowerCase() === "approved"
-          );
-          if (approvedApps.length > 0) {
-            incomingNotifs.push({
-              id: "member-approved",
-              type: "success",
-              title: `${approvedApps.length} Approved Booking${approvedApps.length > 1 ? "s" : ""}`,
-              desc: `Your reservation for ${approvedApps[0].equipment || "equipment"} has been approved by the manager.`,
-              time: "Ready",
-              link: "/applications",
-              read: false,
-            });
-          }
-
-          const pendingApps = userApps.filter(
-            (a) => (a.status || "").toLowerCase() === "pending"
-          );
-          if (pendingApps.length > 0) {
-            incomingNotifs.push({
-              id: "member-pending",
-              type: "info",
-              title: `${pendingApps.length} Booking${pendingApps.length > 1 ? "s" : ""} Pending Approval`,
-              desc: "Your machinery request is being evaluated by KIMPC management.",
-              time: "In Review",
-              link: "/applications",
-              read: false,
-            });
-          }
-        }
-
-        // Include notifications from notification collection if any
-        if (notifRes.ok && notifRes.data?.notifications && Array.isArray(notifRes.data.notifications)) {
-          notifRes.data.notifications.slice(0, 5).forEach((n, idx) => {
-            incomingNotifs.push({
-              id: n._id || `notif-${idx}`,
-              type: n.type || "info",
-              title: n.title || "KIMPC Notice",
-              desc: n.message || n.desc || "Cooperative update available.",
-              time: n.createdAt ? new Date(n.createdAt).toLocaleDateString() : "Recent",
-              link: "/member/notifications",
-              read: Boolean(n.read),
-            });
-          });
-        }
-
-        if (isMounted) {
-          if (incomingNotifs.length > 0) {
-            setNotifications(incomingNotifs);
-            setHasUnreadNotifs(incomingNotifs.some((n) => !n.read));
-          } else {
-            setNotifications([
-              {
-                id: "default-1",
-                type: "info",
-                title: "Welcome to KIMPC",
-                desc: "Explore agricultural machinery catalog and reserve equipment.",
-                time: "Today",
-                link: "/member/book",
-                read: true,
-              },
-            ]);
-            setHasUnreadNotifs(false);
-          }
-        }
-      } catch (err) {
-        // ignore
-      }
-    };
-
-    fetchAlerts();
-    const interval = setInterval(fetchAlerts, 20000);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, [user?.email, user?.id]);
-
-  // Click outside to close notifications
+  // Click outside to collapse search
   useEffect(() => {
     function handleClickOutside(event) {
-      if (notifRef.current && !notifRef.current.contains(event.target)) {
-        setNotifOpen(false);
-      }
       if (
         isSearchExpanded &&
         !searchQuery &&
@@ -163,18 +59,6 @@ export default function MemberTopbar({
   const handleOpenSettings = (tab = "account") => {
     setSettingsInitialTab(tab);
     setSettingsModalOpen(true);
-  };
-
-  const handleNotificationClick = (item) => {
-    const next = notifications.map((n) => (n.id === item.id ? { ...n, read: true } : n));
-    setNotifications(next);
-    setHasUnreadNotifs(next.some((n) => !n.read));
-    setNotifOpen(false);
-  };
-
-  const handleMarkAllRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    setHasUnreadNotifs(false);
   };
 
   return (
@@ -293,85 +177,7 @@ export default function MemberTopbar({
           ) : null}
 
           {/* ================= Notifications Icon (Bell) ================= */}
-          <div className="wz-topbar-popover-wrapper" ref={notifRef}>
-            <button
-              type="button"
-              className="wz-icon-btn"
-              title="Notifications"
-              aria-label="Notifications"
-              onClick={() => setNotifOpen((p) => !p)}
-            >
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-                <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-              </svg>
-              {hasUnreadNotifs && <div className="wz-notif-dot" style={{ backgroundColor: "#16a34a" }} />}
-            </button>
-
-            {notifOpen && (
-              <div className="wz-topbar-popover">
-                <div className="wz-topbar-popover-header">
-                  <span className="wz-topbar-popover-title">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-                      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-                    </svg>
-                    Member Notifications
-                    {hasUnreadNotifs && (
-                      <span className="wz-topbar-popover-badge" style={{ backgroundColor: "#16a34a" }}>
-                        {notifications.filter((n) => !n.read).length} new
-                      </span>
-                    )}
-                  </span>
-                  {hasUnreadNotifs && (
-                    <button
-                      type="button"
-                      className="wz-topbar-popover-action"
-                      onClick={handleMarkAllRead}
-                    >
-                      Mark read
-                    </button>
-                  )}
-                </div>
-
-                <div className="wz-topbar-popover-body">
-                  {notifications.map((item) => (
-                    <Link
-                      to={item.link || "/applications"}
-                      key={item.id}
-                      className={`wz-notif-item ${!item.read ? "unread" : ""}`}
-                      onClick={() => handleNotificationClick(item)}
-                    >
-                      <div className={`wz-notif-icon-wrap ${item.type}`}>
-                        {item.type === "alert" ? (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <circle cx="12" cy="12" r="10" />
-                            <line x1="12" y1="8" x2="12" y2="12" />
-                            <line x1="12" y1="16" x2="12.01" y2="16" />
-                          </svg>
-                        ) : (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <polyline points="20 6 9 17 4 12" />
-                          </svg>
-                        )}
-                      </div>
-                      <div className="wz-notif-content">
-                        <div className="wz-notif-title">{item.title}</div>
-                        <div className="wz-notif-desc">{item.desc}</div>
-                        <div className="wz-notif-time">{item.time}</div>
-                      </div>
-                    </Link>
-                  ))}
-                </div>
-
-                <div className="wz-topbar-popover-footer">
-                  <Link to="/member/notifications" className="wz-topbar-popover-link" onClick={() => setNotifOpen(false)}>
-                    View all notifications →
-                  </Link>
-                </div>
-              </div>
-            )}
-          </div>
+          <MemberNotifications key={user?.email || user?.id} user={user} />
 
           {/* ================= Desktop-Only: Settings & Profile (Hidden on Phone Size) ================= */}
           <div className="member-topbar-desktop-only" style={{ display: "flex", alignItems: "center", gap: "10px" }}>

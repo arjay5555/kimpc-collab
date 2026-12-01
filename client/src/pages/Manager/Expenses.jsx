@@ -42,16 +42,59 @@ export default function Expenses() {
   // Navigation sub-menu toggle
   const [financialsOpen, setFinancialsOpen] = useState(true);
 
-  // Transactions state with localStorage persistence
+  // Expenses are loaded from the shared ledger.
   const [historyOpen, setHistoryOpen] = useState(false);
   const [voidError, setVoidError] = useState("");
-  const [transactions, setTransactions] = useState(() => readStoredExpenses({ includeVoided: true }) ?? []);
+  const [transactions, setTransactions] = useState([]);
+  const [legacyExpenses, setLegacyExpenses] = useState(() => readStoredExpenses({ includeVoided: true }) ?? []);
+  const [importing, setImporting] = useState(false);
+  const loadExpenses = async () => {
+    const result = await api("/manager/expenses?details=true", { storeCache: false });
+    if (!result.ok || result.isOffline || !Array.isArray(result.data)) throw new Error("Could not load expenses.");
+    setTransactions(result.data);
+  };
+  useEffect(() => {
+    loadExpenses().catch(() => setVoidError("Could not load expenses."));
+  }, []);
+  const importExpenses = async () => {
+    setImporting(true);
+    setVoidError("");
+    try {
+      for (const expense of legacyExpenses) {
+        const result = await api(`/manager/expenses/${encodeURIComponent(expense.id)}`, {
+          method: "PUT", body: { ...expense, amount: Number(expense.amount), importing: true },
+        });
+        if (!result.ok || result.isOffline) throw new Error(result.data?.error || "Could not import an expense.");
+      }
+      await loadExpenses();
+      localStorage.removeItem(EXPENSE_STORAGE_KEY);
+      setLegacyExpenses([]);
+    } catch (error) {
+      setVoidError(error.message || "Could not import expenses. The browser copy is still available.");
+    } finally {
+      setImporting(false);
+    }
+  };
   const [expenseCategories, setExpenseCategories] = useState([]);
   const [categoryError, setCategoryError] = useState("");
   const [expenseError, setExpenseError] = useState("");
   const [expenseSaving, setExpenseSaving] = useState(false);
   const [expenseImage, setExpenseImage] = useState(null);
   const [expenseImagePreview, setExpenseImagePreview] = useState("");
+  const [savedReceiptUrl, setSavedReceiptUrl] = useState("");
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState(null);
+  useEffect(() => {
+    setSavedReceiptUrl("");
+    if (!isModalOpen || !editingExpense?.image) return;
+    let active = true;
+    api(`/manager/expenses/${encodeURIComponent(editingExpense.id)}/receipt`, { storeCache: false })
+      .then(({ ok, data }) => {
+        if (active && ok) setSavedReceiptUrl(data.url);
+        if (active && !ok) setExpenseError("Could not load the saved receipt.");
+      });
+    return () => { active = false; };
+  }, [isModalOpen, editingExpense]);
 
   useEffect(() => {
     if (!expenseImage) return;
@@ -130,8 +173,6 @@ export default function Expenses() {
   // Cashflow chart: selected year & hovered month (defaults to current month)
 
   // Add / Edit Modal
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [editingExpense, setEditingExpense] = useState(null);
   const [formData, setFormData] = useState({
     title: "",
     category: "",
@@ -225,6 +266,7 @@ export default function Expenses() {
     loadExpenseCategories();
     setEditingExpense(null);
     setFormData({
+      id: "EXP-" + crypto.randomUUID(),
       title: "",
       category: "",
       amount: 150,
@@ -252,24 +294,19 @@ export default function Expenses() {
     setIsModalOpen(true);
   };
 
-  const handleVoid = (item) => {
+  const handleVoid = async (item) => {
     const reason = window.prompt("Why are you voiding this expense?")?.trim();
     if (!reason) return;
     setVoidError("");
     try {
-      const current = readStoredExpenses({ includeVoided: true }) ?? transactions;
-      if (!current.some((entry) => entry.id === item.id && !entry.voidedAt)) {
-        setTransactions(current);
-        return;
-      }
-      const next = current.map((entry) => entry.id === item.id
-        ? { ...entry, voidedAt: new Date().toISOString(), voidReason: reason.slice(0, 300), voidedBy: user?.email || "" }
-        : entry);
-      localStorage.setItem(EXPENSE_STORAGE_KEY, JSON.stringify(next));
-      setTransactions(next);
+      const result = await api(`/manager/expenses/${encodeURIComponent(item.id)}/voids`, {
+        method: "POST", body: { reason },
+      });
+      if (!result.ok || result.isOffline) throw new Error(result.data?.error || "Could not void the expense.");
+      setTransactions((current) => current.map((entry) => entry.id === item.id ? result.data : entry));
       setSelectedIds((previous) => previous.filter((id) => id !== item.id));
-    } catch {
-      setVoidError("Could not save the void. The expense is still active.");
+    } catch (error) {
+      setVoidError(error.message || "Could not void the expense.");
     }
   };
 
@@ -313,7 +350,7 @@ export default function Expenses() {
     setExpenseError("");
     setExpenseSaving(true);
     try {
-      let image = editingExpense?.image || "";
+      let image = "";
       if (expenseImage) {
         image = await new Promise((resolve, reject) => {
           const reader = new FileReader();
@@ -324,7 +361,7 @@ export default function Expenses() {
       }
       const expense = {
         ...editingExpense,
-        id: editingExpense?.id || "EXP-" + crypto.randomUUID(),
+        id: editingExpense?.id || formData.id,
         title: formData.title,
         category: formData.category,
         categoryColor: CATEGORY_COLORS[formData.category] || "#64748b",
@@ -335,18 +372,16 @@ export default function Expenses() {
         driverId: isDriverPay ? (driver?._id || driver?.id || editingExpense?.driverId || "") : "",
         image,
       };
-      const current = readStoredExpenses({ includeVoided: true }) ?? transactions;
-      if (editingExpense && !current.some((item) => item.id === editingExpense.id && !item.voidedAt)) {
-        setTransactions(current);
-        setExpenseError("This expense is no longer active.");
-        return;
-      }
-      const next = editingExpense ? current.map((item) => item.id === editingExpense.id ? expense : item) : [expense, ...current];
-      localStorage.setItem(EXPENSE_STORAGE_KEY, JSON.stringify(next));
-      setTransactions(next);
+      const result = await api(`/manager/expenses/${encodeURIComponent(expense.id)}`, {
+        method: "PUT", body: { ...expense, revision: editingExpense?.updatedAt },
+      });
+      if (!result.ok || result.isOffline) throw new Error(result.data?.error || "Could not save the expense.");
+      setTransactions((current) => editingExpense
+        ? current.map((item) => item.id === expense.id ? result.data : item)
+        : [result.data, ...current]);
       setIsModalOpen(false);
-    } catch {
-      setExpenseError("Could not save the expense. Check browser storage or choose a smaller image.");
+    } catch (error) {
+      setExpenseError(error.message || "Could not save the expense.");
     } finally {
       setExpenseSaving(false);
     }
@@ -562,6 +597,11 @@ export default function Expenses() {
 
           {/* Bottom Full-Width Section: Recent Transactions Card */}
           {voidError && <p role="alert">{voidError}</p>}
+          {legacyExpenses.length > 0 && (
+            <button type="button" disabled={importing} onClick={importExpenses}>
+              {importing ? "Importing…" : `Import ${legacyExpenses.length} expenses from this browser`}
+            </button>
+          )}
           <section className="wz-recent-transactions-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px", flexWrap: "wrap", gap: "10px" }}>
               <span style={{ fontSize: "1.05rem", fontWeight: "800", color: "#0f172a" }}>
@@ -882,8 +922,8 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
               <div className="wz-form-group wz-expense-attachment">
                 <label className="wz-form-label" htmlFor="expense-image">Receipt or expense photo <small>(optional)</small></label>
                 <div className="wz-expense-upload">
-                  {expenseImage || /^data:image\/(jpeg|png|webp);base64,/i.test(editingExpense?.image || "") ? (
-                    <img className="wz-expense-upload-preview" src={expenseImage ? expenseImagePreview || undefined : editingExpense.image}
+                  {expenseImage || (editingExpense?.image && savedReceiptUrl) ? (
+                    <img className="wz-expense-upload-preview" src={expenseImage ? expenseImagePreview || undefined : savedReceiptUrl}
                       alt="Expense attachment preview" />
                   ) : (
                     <span className="wz-expense-upload-icon" aria-hidden="true">

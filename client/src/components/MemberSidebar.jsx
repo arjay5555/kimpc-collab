@@ -69,7 +69,7 @@ export default function MemberSidebar() {
             <span>Dashboard</span>
           </Link>
 
-          {/* Browse Machinery */}
+          {/* Machines */}
           <Link to="/member/book" className={`wz-nav-item ${isBookActive ? "active" : ""}`}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M3 16h13l2-5h3l1 5v3h-2" />
@@ -78,7 +78,7 @@ export default function MemberSidebar() {
               <circle cx="18" cy="19" r="2" />
               <path d="M7 9V6h5" />
             </svg>
-            <span>Browse Machinery</span>
+            <span>Machines</span>
           </Link>
 
           {/* My Bookings */}
@@ -131,7 +131,7 @@ export default function MemberSidebar() {
             <circle cx="18" cy="19" r="2" />
             <path d="M7 9V6h5" />
           </svg>
-          <span>Browse</span>
+          <span>Machines</span>
         </Link>
 
         <Link to="/applications" className={`member-bottom-nav-item ${isApplicationsActive ? "active" : ""}`}>

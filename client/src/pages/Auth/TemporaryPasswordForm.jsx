@@ -25,7 +25,7 @@ export default function TemporaryPasswordForm({ session, onComplete }) {
     setSubmitting(true);
     setError("");
     try {
-      const result = await fetch("/api/auth/change-password", {
+      const result = await fetch("/api/me/password-changes", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + session.token },
         body: JSON.stringify({ currentPassword: session.password, newPassword, confirmPassword: confirmation.trim() }),

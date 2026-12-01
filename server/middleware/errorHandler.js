@@ -24,6 +24,14 @@ function errorHandler(err, req, res, next) {
     return res.status(409).json({ error: "VERSION_CONFLICT", message: "This resource was modified by someone else." });
   }
 
+  // Malformed or oversized request bodies: do not echo parser internals.
+  if (err.type === "entity.parse.failed") {
+    return res.status(400).json({ error: "The request body is not valid JSON." });
+  }
+  if (err.type === "entity.too.large") {
+    return res.status(413).json({ error: "The request body is too large." });
+  }
+
   // MongoDB duplicate key error (code 11000)
   if (err.code === 11000) {
     const field = Object.keys(err.keyValue || {})[0] || "record";

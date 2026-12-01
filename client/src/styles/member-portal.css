@@ -202,6 +202,7 @@
 .member-availability { display: inline-flex; align-items: center; gap: 6px; width: fit-content; padding: 6px 9px; border-radius: 999px; font-size: .68rem; font-weight: 750; }
 .member-availability i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .member-availability-available { color: #047857; background: #d1fae5; }
+.member-availability-maintenance { color: #b45309; background: #fef3c7; }
 .member-availability-unavailable { color: #b91c1c; background: #fee2e2; }
 .member-product-card-copy { padding: 16px; }
 .member-product-category { color: var(--member-primary); font-size: .67rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
@@ -858,6 +859,12 @@
     box-shadow: 0 2px 6px rgba(226, 138, 54, 0.35) !important;
   }
 
+  .member-product-image-wrap .member-availability-maintenance {
+    background: rgba(180, 83, 9, 0.92) !important;
+    color: #ffffff !important;
+    backdrop-filter: blur(4px) !important;
+  }
+
   .member-product-image-wrap .member-availability-unavailable {
     background: rgba(15, 23, 42, 0.72) !important;
     color: #ffffff !important;
@@ -958,21 +965,24 @@
   }
 }
 
-/* Desktop Sidebar liquid glass feel for members */
+/* Desktop Sidebar active state matching Manager portal (bold text, icon-only accent color) */
 .member-desktop-sidebar .wz-nav-item {
-  border-radius: 12px !important;
-  margin-bottom: 4px !important;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  border-radius: 8px;
+  margin-bottom: 2px;
+  transition: all 0.15s ease;
 }
 .member-desktop-sidebar .wz-nav-item:hover {
-  background: rgba(241, 245, 249, 0.8) !important;
+  background-color: #f8fafc;
+  color: var(--wz-text-main, #0f172a);
 }
 .member-desktop-sidebar .wz-nav-item.active {
-  background: linear-gradient(135deg, rgba(220, 252, 231, 0.85) 0%, rgba(187, 247, 208, 0.65) 100%) !important;
-  color: #14532d !important;
-  font-weight: 800 !important;
-  border: 1px solid rgba(134, 239, 172, 0.7) !important;
-  box-shadow: 0 4px 14px rgba(22, 101, 52, 0.08) !important;
+  background-color: #f1f5f9;
+  color: var(--wz-text-main, #0f172a);
+  font-weight: 700;
+}
+.member-desktop-sidebar .wz-nav-item.active svg {
+  color: #0f7368;
+  stroke: currentColor;
 }
 
 /* ==================== Minimalist Member Booking Modal ==================== */

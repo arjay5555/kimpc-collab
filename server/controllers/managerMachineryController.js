@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const { withTransaction } = require("../utils/transaction");
+const { withDriverAssignment, findDriverUnits } = require("../services/unitDriverAssignment");
 const Application = require("../models/Application");
 const MachineryMaintenance = require("../models/MachineryMaintenance");
 const MachineryUnit = require("../models/MachineryUnit");
@@ -37,6 +38,9 @@ async function findMachinery(identifier) {
 
 async function createMachinery(req, res) {
   const body = req.body || {};
+  if (body.assignedDriver != null && typeof body.assignedDriver !== "string") {
+    return res.status(400).json({ error: "Select only one driver per machinery unit." });
+  }
   const unitId = clean(body.unitId);
   const name = clean(body.name);
   if (!unitId || !name) return res.status(400).json({ error: "unitId and name are required." });
@@ -75,7 +79,11 @@ async function createMachinery(req, res) {
   });
 
   try {
-    await unit.save();
+    const saved = await withDriverAssignment(async () => {
+      if ((await findDriverUnits(unit.assignedDriver)).length) return null;
+      return unit.save();
+    });
+    if (!saved) return res.status(409).json({ error: "That driver already has a unit. Use Assign Driver to swap units." });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ error: `Machinery unit "${unitId}" already exists.` });
     if (error.name === "ValidationError" || error.name === "CastError") {

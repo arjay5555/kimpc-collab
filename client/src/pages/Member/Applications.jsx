@@ -4,7 +4,7 @@ import { useAuth } from "../../context/AuthContext";
 import { api, getCachedApiData, onReloadLatest } from "../../services/api";
 import { getApplicationsUrl, unwrapListResponse } from "../../services/memberPortal";
 import MemberTopbar from "../../components/MemberTopbar";
-import { validateBookingDates } from "../../utils/bookingDateRules";
+import { validateBookingDates, validateHectareDays } from "../../utils/bookingDateRules";
 
 const filters = [
   { key: "all", label: "All" },
@@ -611,6 +611,9 @@ export default function Applications() {
       allowPastStart: editForm.startDate === String(selected.startDate || "").slice(0, 10),
     });
     if (ruleError) return ruleError;
+    // Rental days depend on the area (up to 2 ha = 1 day, over 2 up to 3 ha = 1-2 days, over 3 ha = 2 days).
+    const hectareError = validateHectareDays(Math.max(0.1, Number(editForm.hectares) || 1), editForm.startDate, editForm.endDate);
+    if (hectareError) return hectareError;
 
     const otherBookings = applications
       .filter((other) => {
@@ -719,7 +722,7 @@ export default function Applications() {
       setIsSubmittingCancellation(true);
       setActionError("");
       setActionSuccess("");
-      const response = await api(`/applications/${encodeURIComponent(id)}/request-cancellation`, {
+      const response = await api(`/applications/${encodeURIComponent(id)}/cancellation-requests`, {
         method: "POST",
         body: { reason: finalReason, version: selected.version },
       });

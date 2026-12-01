@@ -1,3 +1,4 @@
+
 import React, { useState, useEffect } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api } from "../../services/api";
@@ -168,7 +169,7 @@ export default function ResetPassword() {
       <header className="coop-top-header">
         <div className="coop-header-left">
           <Link className="coop-brand-wrap" to="/">
-            <img src="/api/public/system-logo" alt="KIMPC Logo" className="coop-brand-logo" />
+            <img src="/images/kimpc logo.png" alt="KIMPC Logo" className="coop-brand-logo" />
             <div className="coop-brand-text">
               <span className="coop-brand-name">KIMPC</span>
               <span className="coop-brand-slash">/</span>

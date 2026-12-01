@@ -89,7 +89,7 @@ export default function AdminDashboardAnalytics({ name, units, bookings, account
   const metrics = [
     { label: "Active rentals", value: bookings ? count.format(rented.length) : "—", detail: "Checked-out bookings", icon: "fleet", tone: "teal" },
     { label: "Income", value: monthIncome == null ? "—" : money.format(monthIncome), detail: "Net payments this month", icon: "tag", tone: "blue" },
-    { label: "Expenses", value: monthExpenses == null ? "—" : money.format(monthExpenses), detail: "This month · recorded on this browser", icon: "layers", tone: "purple" },
+    { label: "Expenses", value: monthExpenses == null ? "—" : money.format(monthExpenses), detail: "Recorded this month", icon: "layers", tone: "purple" },
     { label: "Active accounts", value: activeAccounts == null ? "—" : count.format(activeAccounts), detail: "Verified members and staff", icon: "operator", tone: "amber" },
   ];
   const attention = [

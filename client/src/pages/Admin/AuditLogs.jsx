@@ -240,8 +240,8 @@ export default function AuditLogs() {
       <main className="wz-content-wrapper">
         {/* Top Header Bar */}
         <Topbar
-          title={isAdmin ? "System Audit Logs" : "My Audit Logs"}
-          subtitle={isAdmin ? "Review activity across all accounts." : "Review activity recorded under your account."}
+          title={isAdmin ? "System Audit Logs" : "Manager Audit Logs"}
+          subtitle={isAdmin ? "Review activity across all accounts." : "Review Manager activity."}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
           searchPlaceholder="Search by actor, action, module, or details..."
@@ -327,7 +327,7 @@ export default function AuditLogs() {
         <div className="wz-table-card">
           <div className="wz-table-toolbar" style={{ flexWrap: "wrap", gap: "12px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-              <h3 className="wz-table-title" style={{ margin: 0 }}>{isAdmin ? "System Audit Trail" : "My Audit Trail"}</h3>
+              <h3 className="wz-table-title" style={{ margin: 0 }}>{isAdmin ? "System Audit Trail" : "Manager Audit Trail"}</h3>
               <span style={{ fontSize: "0.76rem", color: "#64748b", fontWeight: 600 }}>({filtered.length} entries)</span>
             </div>
 

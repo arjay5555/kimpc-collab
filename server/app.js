@@ -2,6 +2,7 @@ const path = require("path");
 const fs = require("fs");
 const express = require("express");
 const compression = require("compression");
+const cors = require("cors");
 const { rateLimit } = require("express-rate-limit");
 
 // Middleware imports
@@ -26,6 +27,24 @@ if (process.env.TRUST_PROXY) {
 }
 app.disable("x-powered-by");
 
+// Consistent JSON envelope: every JSON object returned under /api carries a boolean "ok"
+// (true for 2xx/3xx, false for 4xx/5xx). Failures always include "error". Lists stay plain arrays.
+// Settings documents that clients read, edit and send back unchanged (or iterate by key) keep their exact shape.
+const UNWRAPPED_JSON = /^\/(admin\/payment-settings|public\/portal-content)\/?$/;
+app.use("/api", (req, res, next) => {
+  if (UNWRAPPED_JSON.test(req.path)) return next();
+  const sendJson = res.json.bind(res);
+  res.json = (body) => {
+    const plain = body && typeof body.toJSON === "function" ? body.toJSON() : body;
+    if (plain && typeof plain === "object" && !Array.isArray(plain) &&
+        Object.getPrototypeOf(plain) === Object.prototype && typeof plain.ok !== "boolean") {
+      return sendJson({ ok: res.statusCode < 400, ...plain });
+    }
+    return sendJson(body);
+  };
+  next();
+});
+
 // Baseline security headers (helmet-equivalent essentials, no extra dependency).
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -33,6 +52,10 @@ app.use((req, res, next) => {
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
   if (req.secure) res.setHeader("Strict-Transport-Security", "max-age=15552000; includeSubDomains");
+  if (process.env.NODE_ENV === "production" && !req.secure) {
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(403).json({ error: "HTTPS is required." });
+  }
   next();
 });
 
@@ -52,24 +75,22 @@ const credentialLimiter = rateLimit({
   message: { error: "Too many attempts. Please wait 15 minutes and try again." },
 });
 const CREDENTIAL_PATHS = [
-  "/api/login",
-  "/api/register",
+  // Credential, OTP and PIN endpoints share one strict limiter.
+  "/api/sessions",
+  "/api/sessions/google",
+  "/api/registrations",
+  "/api/account-activations",
+  "/api/account-activation-emails",
+  "/api/password-resets",
+  "/api/password-resets/completions",
+  "/api/me/password-changes",
+  "/api/admin/pins",
+  "/api/admin/pin-changes",
+  "/api/admin/pin-verifications",
+  "/api/admin/password-verifications",
+  "/api/admin/deletion-otps",
+  "/api/admin/deletion-otp-verifications",
   "/api/verify",
-  "/api/auth/activate-account",
-  "/api/auth/resend-activation",
-  "/api/auth/google",
-  "/api/auth/forgot-password",
-  "/api/forgot-password",
-  "/api/auth/forgot-password-request",
-  "/api/auth/reset-password",
-  "/api/reset-password",
-  "/api/auth/change-password",
-  "/api/admin/verify-pin",
-  "/api/admin/verify-password",
-  "/api/admin/change-pin",
-  "/api/admin/set-initial-pin",
-  "/api/admin/request-delete-otp",
-  "/api/admin/verify-delete-otp",
   "/api/admin/integrations/dev-auth/verify-otp",
   "/api/admin/integrations/dev-auth/request",
 ];
@@ -90,6 +111,11 @@ app.use(compression({
 // 2. Request Parsers
 app.use(express.json({ limit: "15mb" }));
 app.use(express.urlencoded({ extended: true, limit: "15mb" }));
+// Express 5 leaves req.body undefined for requests without a JSON/form body; handlers then fail validation (400) instead of crashing (500).
+app.use((req, _res, next) => {
+  if (!req.body || typeof req.body !== "object") req.body = {};
+  next();
+});
 
 // 3. Static uploads directory for machinery photos & GCash receipts
 // Cache uploaded static media for 7 days with stale-while-revalidate for CDN & browsers
@@ -120,8 +146,17 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+app.use("/api", cors({
+  origin: allowedOrigins,
+  methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+}));
+
 // 5. API Routes
-app.use("/api/upload", uploadRoutes);
+app.use("/api/uploads", uploadRoutes);
 app.use("/api/weather", weatherRoutes);
 app.use("/api/geo", geoRoutes);
 app.use("/api/ocr", ocrRoutes);

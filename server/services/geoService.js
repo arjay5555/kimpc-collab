@@ -176,6 +176,15 @@ async function getMunicipalities(provinceCode = BUKIDNON_PROVINCE_CODE) {
   return normalized;
 }
 
+// The PSGC list spells and names some Kalilangan barangays differently from the map data (OpenStreetMap) that
+// places the pin, so a plain lookup finds nothing. Use the names the map knows:
+//   PSGC "Baborawon" -> "Barorawon", PSGC "Poblacion" -> "Central Poblacion".
+const BARANGAY_NAME_FIXES = new Map([
+  ["baborawon", "Barorawon"],
+  ["poblacion", "Central Poblacion"],
+]);
+const mapBarangayName = (name) => BARANGAY_NAME_FIXES.get(String(name).trim().toLowerCase()) || name;
+
 async function getBarangays(municipalityCode = KALILANGAN_MUNICIPALITY_CODE) {
   const code = String(municipalityCode || KALILANGAN_MUNICIPALITY_CODE).replace(/[^0-9]/g, "");
   const cacheKey = `brgy:${code}`;
@@ -190,7 +199,7 @@ async function getBarangays(municipalityCode = KALILANGAN_MUNICIPALITY_CODE) {
   const normalized = data
     .map((item) => ({
       code: String(item.code || ""),
-      name: String(item.name || "").trim(),
+      name: mapBarangayName(String(item.name || "").trim()),
     }))
     .filter((item) => item.code && item.name)
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -417,6 +426,7 @@ module.exports = {
   parseCoordPair,
   getMunicipalities,
   getBarangays,
+  mapBarangayName,
   geocodeAddress,
   reverseGeocode,
   calculateDeliveryRoute,

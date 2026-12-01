@@ -118,7 +118,7 @@ router.get("/connect", authManager, async (req, res) => {
     return res.redirect(authUrl);
   } catch (err) {
     console.error("[GoogleCalendar /connect] Error:", err.message);
-    return res.status(500).json({ error: `Could not generate Google consent URL: ${err.message}` });
+    return res.status(500).json({ error: "Could not start the Google Calendar connection. Try again later." });
   }
 });
 
@@ -221,7 +221,7 @@ router.post("/webhook", async (req, res) => {
  * GET /api/calendar/status
  * Returns Google Calendar synchronization status for the logged-in manager.
  */
-router.get("/status", resolveManager, async (req, res) => {
+router.get("/connection", resolveManager, async (req, res) => {
   try {
     const calendarEnabled = await getSystemSetting("googleCalendarEnabled", true);
     if (calendarEnabled === false) {
@@ -231,7 +231,8 @@ router.get("/status", resolveManager, async (req, res) => {
     const status = await getManagerSyncStatus(req.user);
     return res.json(status);
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    console.error("[GoogleCalendar] Request failed:", err.message);
+    return res.status(500).json({ error: "Google Calendar request failed. Try again later." });
   }
 });
 
@@ -239,7 +240,7 @@ router.get("/status", resolveManager, async (req, res) => {
  * POST /api/calendar/disconnect
  * Disconnects Google Calendar integration for the current manager.
  */
-router.post("/disconnect", resolveManager, async (req, res) => {
+router.post("/disconnections", resolveManager, async (req, res) => {
   try {
     const result = await disconnectManagerCalendar(req.user._id);
     await logAudit({
@@ -256,7 +257,8 @@ router.post("/disconnect", resolveManager, async (req, res) => {
     });
     return res.json(result);
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    console.error("[GoogleCalendar] Request failed:", err.message);
+    return res.status(500).json({ error: "Google Calendar request failed. Try again later." });
   }
 });
 
@@ -264,7 +266,7 @@ router.post("/disconnect", resolveManager, async (req, res) => {
  * POST /api/calendar/sync-now
  * Manually pushes all approved equipment rentals and maintenance records to Google Calendar.
  */
-router.post("/sync-now", resolveManager, async (req, res) => {
+router.post("/syncs", resolveManager, async (req, res) => {
   try {
     const [bookings, maintenance] = await Promise.all([
       Application.find({ status: { $in: ["Approved", "Checked-Out"] } }),
@@ -308,7 +310,8 @@ router.post("/sync-now", resolveManager, async (req, res) => {
       total: bookingCount + maintenanceCount
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    console.error("[GoogleCalendar] Request failed:", err.message);
+    return res.status(500).json({ error: "Google Calendar request failed. Try again later." });
   }
 });
 

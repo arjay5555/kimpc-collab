@@ -44,7 +44,7 @@ after(async () => {
 
 const auth = (token) => ({ Authorization: "Bearer " + token });
 const accountPath = (email) => "/api/accounts/" + encodeURIComponent(email);
-const forgotPath = "/api/auth/forgot-password";
+const forgotPath = "/api/password-resets";
 test("system settings require an admin and publish only validated portal content", async () => {
   const endpoint = "/api/admin/system-settings/content";
   const values = { name: "Test Cooperative", address: "Main Street", phone: "09171234567", email: "office@example.com", description: "", hours: "Weekdays" };
@@ -141,39 +141,39 @@ test("an admin-created account activates from its email link before sign-in", as
   assert.equal(created.body.verificationStatus, "pending");
   assert.equal(created.body.activationEmailSent, true);
   assert.equal(created.body.emailActivationToken, undefined);
-  await request(app).post("/api/login").send({ identifier: email, password }).expect(403);
+  await request(app).post("/api/sessions").send({ identifier: email, password }).expect(403);
   const token = confirmEmail(email);
-  const confirmed = await request(app).post("/api/auth/activate-account").send({ token }).expect(200);
+  const confirmed = await request(app).post("/api/account-activations").send({ token }).expect(200);
   assert.equal(confirmed.body.active, true);
-  await request(app).post("/api/auth/activate-account").send({ token }).expect(400);
-  await request(app).post("/api/login").send({ identifier: email, password }).expect(200);
+  await request(app).post("/api/account-activations").send({ token }).expect(400);
+  await request(app).post("/api/sessions").send({ identifier: email, password }).expect(200);
 });
 
 test("self-service signup requires email confirmation before admins can approve or change status", async () => {
   const email = "self-service@activation.test";
   const password = "Activation-Password2";
-  const register = await request(app).post("/api/register").send({
+  const register = await request(app).post("/api/registrations").send({
     firstName: "New", lastName: "Member", email, username: "activation.member", password,
     phone: "09171234567", address: "Kalilangan, Bukidnon", acceptTerms: true,
   }).expect(201);
   assert.equal(register.body.activationEmailSent, true);
   const accountUrl = "/api/admin" + accountPath(email).slice(4);
   const token = confirmEmail(email);
-  await request(app).post("/api/login").send({ identifier: email, password }).expect(403);
+  await request(app).post("/api/sessions").send({ identifier: email, password }).expect(403);
   for (const action of ["activate", "verify", "deactivate", "decline", "toggle-active"]) {
     await request(app).patch(accountUrl + "/" + action).set(auth(adminToken)).send({}).expect(409);
   }
   await request(app).patch(accountPath(email)).set(auth(adminToken)).send({ emailVerified: true }).expect(409);
-  await request(app).post("/api/auth/resend-activation").send({ email }).expect(200);
+  await request(app).post("/api/account-activation-emails").send({ email }).expect(200);
   const newToken = confirmEmail(email);
   assert.notEqual(token, newToken);
-  await request(app).post("/api/auth/activate-account").send({ token }).expect(400);
-  const confirmed = await request(app).post("/api/auth/activate-account").send({ token: newToken }).expect(200);
+  await request(app).post("/api/account-activations").send({ token }).expect(400);
+  const confirmed = await request(app).post("/api/account-activations").send({ token: newToken }).expect(200);
   assert.equal(confirmed.body.active, false);
   assert.equal((await Account.findOne({ email })).verificationStatus, "pending");
-  await request(app).post("/api/login").send({ identifier: email, password }).expect(403);
+  await request(app).post("/api/sessions").send({ identifier: email, password }).expect(403);
   await request(app).patch(accountUrl + "/activate").set(auth(adminToken)).send({}).expect(200);
-  await request(app).post("/api/login").send({ identifier: email, password }).expect(200);
+  await request(app).post("/api/sessions").send({ identifier: email, password }).expect(200);
 });
 
 test("only explicit opt-in enables one temporary sign-in followed by a required password change", async () => {
@@ -199,21 +199,21 @@ test("only explicit opt-in enables one temporary sign-in followed by a required 
   assert.equal(typeof temporaryPassword, "string");
   assert.equal(issued.body.account.adminPasswordRequested, false);
   assert.equal(issued.body.account.passwordHash, undefined);
-  await request(app).get("/api/auth/verify-reset-token").query({ token: originalReset }).expect(200);
+  await request(app).get("/api/password-reset-tokens").query({ token: originalReset }).expect(200);
   await request(app).get("/api/auth/me").set(auth(generateUserToken(account))).expect(401);
 
   const login = { identifier: account.email, password: temporaryPassword };
-  const firstSignIn = await request(app).post("/api/login").send(login).expect(200);
+  const firstSignIn = await request(app).post("/api/sessions").send(login).expect(200);
   assert.equal(firstSignIn.body.mustChangePassword, true);
   const changeAuth = auth(firstSignIn.body.token);
-  await request(app).post("/api/login").send(login).expect(400);
+  await request(app).post("/api/sessions").send(login).expect(400);
   await request(app).get("/api/auth/me").set(changeAuth).expect(403);
-  await request(app).post("/api/auth/change-password").set(changeAuth).send({
+  await request(app).post("/api/me/password-changes").set(changeAuth).send({
     currentPassword: temporaryPassword, newPassword: "New-Member-Password1", confirmPassword: "New-Member-Password1",
   }).expect(200);
-  await request(app).get("/api/auth/verify-reset-token").query({ token: originalReset }).expect(400);
+  await request(app).get("/api/password-reset-tokens").query({ token: originalReset }).expect(400);
   await request(app).get("/api/auth/me").set(changeAuth).expect(401);
-  const completed = await request(app).post("/api/login").send({
+  const completed = await request(app).post("/api/sessions").send({
     identifier: account.email, password: "New-Member-Password1",
   }).expect(200);
   assert.equal(completed.body.mustChangePassword, false);
@@ -249,12 +249,12 @@ test("forgot password finds usernames and cooperative IDs and emails only the re
   const directory = await request(app).get("/api/accounts").set(auth(adminToken)).expect(200);
   assert.equal(directory.body.find((account) => account.email === edited.body.email)?.city, "Kalilangan");
   assert.equal(edited.body.adminPasswordRequested, false);
-  await request(app).get("/api/auth/verify-reset-token").query({ token }).expect(400);
+  await request(app).get("/api/password-reset-tokens").query({ token }).expect(400);
   await request(app).post(forgotPath).send({ identifier: member.cooperativeId, requestAdminPassword: true }).expect(200);
   const next = deliveries.find(({ toEmail }) => toEmail === edited.body.email);
   const nextToken = new URL(next.resetLink).searchParams.get("token");
   const reset = { token: nextToken, newPassword: "Replacement-Password1", confirmPassword: "Replacement-Password1" };
-  await request(app).post("/api/auth/reset-password").send(reset).expect(200);
-  await request(app).post("/api/auth/reset-password").send(reset).expect(400);
+  await request(app).post("/api/password-resets/completions").send(reset).expect(200);
+  await request(app).post("/api/password-resets/completions").send(reset).expect(400);
   assert.equal((await Account.findById(member._id)).adminPasswordRequested, false);
 });

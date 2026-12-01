@@ -219,7 +219,8 @@ router.post("/applications", authenticate, async (req, res) => {
     {
       const { validateBookingDates } = require("../utils/bookingDateRules");
       const isStaff = ["manager", "admin"].includes(req.user?.role);
-      const bookingDateError = validateBookingDates(startDate, endDate, { allowPastStart: isStaff });
+      const bookingDateError = validateBookingDates(startDate, endDate, { allowPastStart: isStaff }) ||
+        require("../utils/bookingDateRules").validateHectareDays(hectares, startDate, endDate);
       if (bookingDateError) return fail(res, 400, bookingDateError);
     }
 
@@ -878,6 +879,12 @@ const handleApplicationUpdate = async (req, res) => {
         });
         if (rescheduleDateError) return fail(res, 400, rescheduleDateError);
       }
+      {
+        const editedHectares = req.body.hectares !== undefined ? Math.max(0.1, Number(req.body.hectares) || 1) : (existing.hectares || 1);
+        const changed = newStartDate !== existing.startDate || newEndDate !== existing.endDate || editedHectares !== (existing.hectares || 1);
+        const hectareDayError = changed ? require("../utils/bookingDateRules").validateHectareDays(editedHectares, newStartDate, newEndDate) : "";
+        if (hectareDayError) return fail(res, 400, hectareDayError);
+      }
 
       // Automatic Maintenance Overlap Protection
       const maintenanceConflict = await MachineryMaintenance.findOne({
@@ -1416,7 +1423,7 @@ router.delete("/applications/:id", authenticate, async (req, res) => {
 });
 
 // Explicit Request Cancellation endpoint
-router.post("/applications/:id/request-cancellation", authenticate, async (req, res) => {
+router.post("/applications/:id/cancellation-requests", authenticate, async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return fail(res, 400, "Invalid application id.");
     const existing = await Application.findById(req.params.id);
@@ -1542,7 +1549,7 @@ router.post("/applications/:id/request-cancellation", authenticate, async (req, 
 });
 
 // Manager Grants Cancellation for Approved Booking
-router.post("/applications/:id/grant-cancellation", authManager, async (req, res) => {
+router.post("/applications/:id/cancellation-requests/approvals", authManager, async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return fail(res, 400, "Invalid application id.");
     const existing = await Application.findById(req.params.id);
@@ -1608,7 +1615,7 @@ router.post("/applications/:id/grant-cancellation", authManager, async (req, res
 });
 
 // Manager Declines Cancellation for Approved Booking
-router.post("/applications/:id/decline-cancellation", authManager, async (req, res) => {
+router.post("/applications/:id/cancellation-requests/rejections", authManager, async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return fail(res, 400, "Invalid application id.");
     const existing = await Application.findById(req.params.id);
@@ -1770,7 +1777,7 @@ router.post("/applications/:id/payments", authManager, async (req, res) => {
 });
 
 // Void an incorrect payment transaction in paymentHistory and recalculate balances
-router.post("/applications/:id/void-payment", authManager, async (req, res) => {
+router.post("/applications/:id/payments/voids", authManager, async (req, res) => {
   try {
     const existing = await findApplicationByAnyId(req.params.id);
     if (!existing) return fail(res, 404, "Booking record not found.");
@@ -1943,7 +1950,7 @@ router.post("/applications/:id/void-payment", authManager, async (req, res) => {
 });
 
 // KIMPC Refund Determination for cancelled or voided bookings with collected funds
-router.post("/applications/:id/refund-determination", authManager, async (req, res) => {
+router.post("/applications/:id/refund-determinations", authManager, async (req, res) => {
   try {
     const existing = await findApplicationByAnyId(req.params.id);
     if (!existing) return fail(res, 404, "Booking record not found.");
@@ -2246,7 +2253,7 @@ router.post("/applications/:id/refunds", authManager, async (req, res) => {
 });
 
 // Manager Review of Payments Flagged When a Booking Was Voided
-router.post("/applications/:id/review-flagged-payment", authManager, async (req, res) => {
+router.post("/applications/:id/payments/reviews", authManager, async (req, res) => {
   try {
     const existing = await findApplicationByAnyId(req.params.id);
     if (!existing) return fail(res, 404, "Booking record not found.");
@@ -2412,10 +2419,10 @@ router.post("/applications/:id/review-flagged-payment", authManager, async (req,
 });
 
 /**
- * POST /api/applications/:id/scan-gcash
+ * POST /api/applications/:id/payments/receipt-scans
  * Manager-triggered OCR.space scan on an uploaded GCash proof screenshot, persisted to the booking.
  */
-router.post("/applications/:id/scan-gcash", authManager, async (req, res) => {
+router.post("/applications/:id/payments/receipt-scans", authManager, async (req, res) => {
   try {
     const id = clean(req.params.id);
     if (!mongoose.Types.ObjectId.isValid(id)) return fail(res, 400, "Invalid booking ID.");

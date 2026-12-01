@@ -13,7 +13,11 @@ async function connectDB() {
   }
 
   try {
-    const conn = await mongoose.connect(uri);
+    const options = process.env.NODE_ENV === "production" ? {
+      tls: true,
+      tlsInsecure: false,
+    } : {};
+    const conn = await mongoose.connect(uri, options);
     console.log(`[Database] MongoDB Connected: ${conn.connection.host} (DB: ${conn.connection.name})`);
 
     // Connection event listeners for runtime monitoring

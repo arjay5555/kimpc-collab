@@ -140,7 +140,7 @@ async function nextCooperativeId(skip = 0) {
 
 // ---------- Registration & Verification ----------
 
-router.post("/register", async (req, res) => {
+router.post("/registrations", async (req, res) => {
   let fullName = clean(req.body.fullName);
   let firstName = clean(req.body.firstName);
   let middleName = clean(req.body.middleName || "");
@@ -269,7 +269,7 @@ router.post("/verify", async (req, res) => {
   return fail(res, 403, "waiting for verification");
 });
 
-router.post("/auth/activate-account", async (req, res, next) => {
+router.post("/account-activations", async (req, res, next) => {
   try {
     const account = await activateAccountEmail(req.body?.token);
     if (!account) return fail(res, 400, "This activation link is invalid, expired, or already used. Request a new one if needed.");
@@ -290,7 +290,7 @@ router.post("/auth/activate-account", async (req, res, next) => {
   }
 });
 
-router.post("/auth/resend-activation", async (req, res, next) => {
+router.post("/account-activation-emails", async (req, res, next) => {
   const email = cleanEmail(req.body?.email);
   if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return fail(res, 400, "Enter a valid email address.");
@@ -684,7 +684,7 @@ async function verifyLoginRecaptcha(rawToken) {
     : { ok: false, error: "reCAPTCHA verification failed or expired. Please check the 'I'm not a robot' box again." };
 }
 
-router.post("/login", async (req, res) => {
+router.post("/sessions", async (req, res) => {
   const captcha = await verifyLoginRecaptcha(req.body.recaptchaToken);
   if (!captcha.ok) return fail(res, 400, captcha.error);
 
@@ -961,7 +961,7 @@ async function emailRecoveryLink(account, { requestAdminPassword, req }) {
  * Initiates email-based password reset. Generates random token, stores SHA-256 hash, and emails reset link.
  */
 router.post(
-  ["/auth/forgot-password", "/forgot-password", "/auth/forgot-password-request"],
+  "/password-resets",
   async (req, res) => {
   const startTime = Date.now();
   const MIN_DELAY_MS = 380; // Mitigate timing-based email enumeration
@@ -1028,7 +1028,7 @@ router.post(
  * GET /api/auth/verify-reset-token & /api/verify-reset-token
  * Validates reset token status before showing input form.
  */
-router.get(["/auth/verify-reset-token", "/verify-reset-token"], async (req, res) => {
+router.get("/password-reset-tokens", async (req, res) => {
   const rawToken = String(req.query.token || "").trim();
   if (!rawToken) {
     return fail(res, 400, "Password reset token is missing.");
@@ -1058,7 +1058,7 @@ router.get(["/auth/verify-reset-token", "/verify-reset-token"], async (req, res)
  * POST /api/auth/reset-password & /api/reset-password
  * Verifies token, validates password policy, updates password atomically, invalidates sessions, and sends notification.
  */
-router.post(["/auth/reset-password", "/reset-password"], async (req, res) => {
+router.post("/password-resets/completions", async (req, res) => {
   try {
     const rawToken = String(req.body.token || "").trim();
     const newPassword = String(req.body.newPassword || "").trim();
@@ -1206,7 +1206,7 @@ async function verifyGoogleIdentity({ credential, accessToken }) {
   return null;
 }
 
-router.post("/auth/google", async (req, res) => {
+router.post("/sessions/google", async (req, res) => {
   try {
     // Never trust a client-supplied email: identity must come from a token Google signed for us.
     const verified = await verifyGoogleIdentity({ credential: req.body.credential, accessToken: req.body.accessToken });
@@ -1346,7 +1346,7 @@ router.get("/auth/me", authenticate, async (req, res) => {
 });
 
 // Authenticated user changes their own password
-router.post("/auth/change-password", authenticate, async (req, res) => {
+router.post("/me/password-changes", authenticate, async (req, res) => {
   try {
     const currentPassword = String(req.body.currentPassword || "").trim();
     const newPassword = String(req.body.newPassword || "").trim();

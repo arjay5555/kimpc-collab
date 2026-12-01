@@ -5,7 +5,9 @@ import { api, getCachedApiData } from "../../services/api";
 import MemberTopbar from "../../components/MemberTopbar";
 import FarmLocationPicker from "../../components/FarmLocationPicker";
 import GcashOcrBadge from "../../components/GcashOcrBadge";
-import { validateBookingDates, addDaysKey, MAX_RENTAL_DAYS, MAX_BOOKING_LEAD_DAYS } from "../../utils/bookingDateRules";
+import {
+  validateBookingDates, validateHectareDays, hectareDayLimits, addDaysKey, inclusiveDays, MAX_RENTAL_DAYS, MAX_BOOKING_LEAD_DAYS,
+} from "../../utils/bookingDateRules";
 
 const EMPTY_BOOKING = {
   start: "",
@@ -18,9 +20,28 @@ const EMPTY_BOOKING = {
   estimatedTravelMinutes: null,
 };
 
+function isRetiredUnit(unit) {
+  const condition = String(unit?.operatingCondition || "").toLowerCase();
+  const status = String(unit?.status || "").toLowerCase();
+  return condition === "retired" || ["dispose", "unavailable", "retired"].includes(status);
+}
+
 function getAvailability(unit) {
-  const condition = (unit?.operatingCondition || unit?.status || "").toLowerCase();
-  return ["operational", "available"].includes(condition) ? "Available" : "Unavailable";
+  const condition = String(unit?.operatingCondition || "").toLowerCase();
+  const status = String(unit?.status || "").toLowerCase();
+  if (
+    ["under maintenance", "maintenance", "repair", "in repair", "out of service", "scheduled maintenance"].includes(condition) ||
+    ["maintenance", "repair", "in repair", "out of service", "scheduled maintenance"].includes(status)
+  ) {
+    return "Maintenance";
+  }
+  return ["operational", "available"].includes(condition || status) ? "Available" : "Unavailable";
+}
+
+function availabilityTone(availability) {
+  if (availability === "Available") return "available";
+  if (availability === "Maintenance") return "maintenance";
+  return "unavailable";
 }
 
 function formatPrice(value) {
@@ -371,27 +392,38 @@ export default function EquipmentCatalog() {
     setDateError("");
     setFeedback("");
 
-    // If no start date or both start & end dates are set (or start !== end), start new selection
-    if (!booking.start || (booking.start && booking.end && booking.start !== booking.end)) {
-      setBooking((prev) => ({ ...prev, start: dayKey, end: dayKey }));
+    // The number of days follows the farm area: up to 2 ha = 1 day, over 2 up to 3 ha = 1-2 days, over 3 ha = 2 days.
+    const { min, max } = hectareDayLimits(Math.max(0.1, Number(booking.hectares) || 1));
+    const startNewSelection = (startKey) => {
+      const endKey = addDaysKey(startKey, min - 1);
+      if (min > 1 && hasBookedDatesInRange(startKey, endKey, blockedRanges)) {
+        setDateError(`A ${min}-day booking starting ${startKey} includes reserved days. Please choose another start date.`);
+        return;
+      }
+      setBooking((prev) => ({ ...prev, start: startKey, end: endKey }));
+    };
+
+    // 1 day (or exactly 2 days): every click picks the start; the end is set automatically.
+    if (min === max) {
+      startNewSelection(dayKey);
       return;
     }
 
-    // If start is set and end equals start (or no end)
-    if (booking.start && (!booking.end || booking.start === booking.end)) {
-      if (dayKey < booking.start) {
-        setBooking((prev) => ({ ...prev, start: dayKey, end: dayKey }));
-      } else if (dayKey === booking.start) {
-        setBooking((prev) => ({ ...prev, end: dayKey }));
-      } else {
-        if (hasBookedDatesInRange(booking.start, dayKey, blockedRanges)) {
-          setDateError("The period between selected dates contains reserved days. Please select an available continuous range.");
-          setBooking((prev) => ({ ...prev, start: dayKey, end: dayKey }));
-          return;
-        }
-        setBooking((prev) => ({ ...prev, end: dayKey }));
-      }
+    // 1-2 days: first click = 1 day, a second click on the following day makes it 2 days.
+    if (!booking.start || booking.start !== booking.end || dayKey <= booking.start) {
+      startNewSelection(dayKey);
+      return;
     }
+    if (inclusiveDays(booking.start, dayKey) > max) {
+      startNewSelection(dayKey);
+      return;
+    }
+    if (hasBookedDatesInRange(booking.start, dayKey, blockedRanges)) {
+      setDateError("The period between selected dates contains reserved days. Please select an available continuous range.");
+      setBooking((prev) => ({ ...prev, start: dayKey, end: dayKey }));
+      return;
+    }
+    setBooking((prev) => ({ ...prev, end: dayKey }));
   };
 
   const handleClearDates = () => {
@@ -503,10 +535,12 @@ export default function EquipmentCatalog() {
     }
   };
 
-  const categories = useMemo(() => ["All categories", ...new Set(units.map((item) => item.category).filter(Boolean))], [units]);
+  const activeUnits = useMemo(() => units.filter((item) => !isRetiredUnit(item)), [units]);
+
+  const categories = useMemo(() => ["All categories", ...new Set(activeUnits.map((item) => item.category).filter(Boolean))], [activeUnits]);
 
   const filteredUnits = useMemo(() => {
-    return units.filter((item) => {
+    return activeUnits.filter((item) => {
       const matchesCategory = category === "All categories" || item.category === category;
       const query = search.trim().toLowerCase();
       const matchesSearch =
@@ -516,7 +550,7 @@ export default function EquipmentCatalog() {
         );
       return matchesCategory && matchesSearch;
     });
-  }, [category, search, units]);
+  }, [category, search, activeUnits]);
 
   const gallery = unit ? [...new Set([unit.imageUrl, ...(unit.photos || [])].filter(Boolean))] : [];
 
@@ -539,9 +573,27 @@ export default function EquipmentCatalog() {
   const isEndBooked = isDateKeyBooked(booking.end, blockedRanges);
   const isRangeBlocked = hasBookedDatesInRange(booking.start, booking.end, blockedRanges);
   // BUG-017: past start, end < start, max duration and max lead time (same rules as the server).
-  const bookingRuleError = validateBookingDates(booking.start, booking.end, { todayKey: minDate });
+  // Rental days depend on the area: up to 2 ha = 1 day, over 2 up to 3 ha = 1-2 days, over 3 ha = 2 days.
+  const dayLimits = hectareDayLimits(requestedHectares);
+  const fixedDays = dayLimits.min === dayLimits.max;
+  const bookingRuleError = validateBookingDates(booking.start, booking.end, { todayKey: minDate }) ||
+    validateHectareDays(requestedHectares, booking.start, booking.end);
   const maxStartDate = addDaysKey(minDate, MAX_BOOKING_LEAD_DAYS);
-  const maxEndDate = booking.start ? addDaysKey(booking.start, MAX_RENTAL_DAYS - 1) : addDaysKey(maxStartDate, MAX_RENTAL_DAYS - 1);
+  const lastAllowedDay = Math.min(MAX_RENTAL_DAYS, dayLimits.max);
+  const maxEndDate = booking.start ? addDaysKey(booking.start, lastAllowedDay - 1) : addDaysKey(maxStartDate, lastAllowedDay - 1);
+  const minEndDate = booking.start ? addDaysKey(booking.start, dayLimits.min - 1) : minDate;
+
+  // Keep the end date inside the allowed number of days whenever the start date or the area changes.
+  useEffect(() => {
+    if (!booking.start) return;
+    const wanted = addDaysKey(booking.start, dayLimits.min - 1);
+    const latest = addDaysKey(booking.start, dayLimits.max - 1);
+    setBooking((prev) => {
+      if (!prev.start) return prev;
+      const next = fixedDays ? wanted : (!prev.end || prev.end < prev.start ? "" : prev.end > latest ? latest : prev.end);
+      return next === prev.end ? prev : { ...prev, end: next };
+    });
+  }, [booking.start, dayLimits.min, dayLimits.max, fixedDays]);
   const isDatesInvalid = Boolean(
     bookingRuleError ||
     !booking.start ||
@@ -672,7 +724,7 @@ export default function EquipmentCatalog() {
   // Detail View
   if (id) {
     if (loading) return <div className="member-page"><div className="member-rental-skeleton" /></div>;
-    if (error || !unit) {
+    if (error || !unit || isRetiredUnit(unit)) {
       return (
         <div className="member-page" style={{ width: "100%", maxWidth: "1400px", margin: "0 auto" }}>
           <Link className="member-inline-link" to="/member/book">← Back to equipment catalog</Link>
@@ -720,7 +772,7 @@ export default function EquipmentCatalog() {
             {[unit.brand, unit.model].filter(Boolean).length > 0 && (
               <p className="member-muted">{[unit.brand, unit.model].filter(Boolean).join(" · ")}</p>
             )}
-            <div className={`member-availability member-availability-${availability === "Available" ? "available" : "unavailable"}`}>
+            <div className={`member-availability member-availability-${availabilityTone(availability)}`}>
               <i />
               {availability}
             </div>
@@ -1092,13 +1144,25 @@ export default function EquipmentCatalog() {
                             className="mb-book-input"
                             required
                             type="date"
-                            min={booking.start || minDate}
+                            min={minEndDate}
                             max={maxEndDate}
                             value={booking.end}
+                            disabled={fixedDays && Boolean(booking.start)}
+                            title={fixedDays ? `${dayLimits.min} day${dayLimits.min > 1 ? "s" : ""} for ${requestedHectares} ha` : undefined}
                             onChange={(e) => handleEndDateChange(e.target.value)}
                           />
                         </div>
                       </div>
+                    </div>
+
+                    <div className="mb-book-status-pill" role="note">
+                      <span>
+                        {dayLimits.min === 1 && dayLimits.max === 1
+                          ? "Up to 2 ha: choose 1 day only."
+                          : dayLimits.min === 1
+                            ? "Over 2 up to 3 ha: choose 1 or 2 days."
+                            : "Over 3 ha: the booking is 2 days."}
+                      </span>
                     </div>
 
                     {booking.start && booking.end && !isDatesInvalid ? (
@@ -1413,7 +1477,7 @@ export default function EquipmentCatalog() {
   return (
     <div className="member-page" style={{ width: "100%", maxWidth: "1400px", margin: "0 auto" }}>
       <MemberTopbar
-        title="Browse Machinery"
+        title="Machines"
         searchQuery={search}
         onSearchChange={setSearch}
         searchPlaceholder="Search equipment by name, brand, or model..."
@@ -1482,9 +1546,7 @@ export default function EquipmentCatalog() {
                     loading="lazy"
                   />
                   <span
-                    className={`member-availability member-availability-${
-                      availability === "Available" ? "available" : "unavailable"
-                    }`}
+                    className={`member-availability member-availability-${availabilityTone(availability)}`}
                   >
                     <i />
                     {availability}

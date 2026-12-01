@@ -300,10 +300,10 @@ export default function AccountManagement() {
       return;
     }
 
-    if (addModal.password.length < 6) {
+    if (addModal.password.length < 8 || !/[A-Za-z]/.test(addModal.password) || !/\d/.test(addModal.password)) {
       setAddModal((prev) => ({
         ...prev,
-        feedback: { message: "Password must be at least 6 characters long.", isError: true },
+        feedback: { message: "Password must be at least 8 characters with a letter and a number.", isError: true },
       }));
       return;
     }

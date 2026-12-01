@@ -93,6 +93,9 @@ async function uploadImage(imageInput, options = {}) {
   const folder = options.folder || "kimpc";
   const canUseCloudinary = cloudinaryEnabled && initCloudinary(creds);
 
+  if (options.restricted && (!canUseCloudinary || !imageInput.startsWith("data:image/"))) {
+    throw new Error("Restricted image storage is unavailable.");
+  }
   if (canUseCloudinary) {
     try {
       // Cloudinary supports direct base64 data URIs ("data:image/jpeg;base64,...") and URLs
@@ -109,6 +112,7 @@ async function uploadImage(imageInput, options = {}) {
       const uploadResult = await cloudinary.uploader.upload(uploadTarget, {
         folder,
         resource_type: "image",
+        ...(options.restricted && { type: "authenticated" }),
         transformation: options.transformation || [
           { quality: "auto:good", fetch_format: "auto" }
         ],
@@ -125,6 +129,7 @@ async function uploadImage(imageInput, options = {}) {
         height: uploadResult.height,
       };
     } catch (err) {
+      if (options.restricted) throw new Error("Could not upload this image securely.");
       console.warn("⚠️ Cloudinary upload encountered an error, falling back to local storage:", err.message);
     }
   } else if (!cloudinaryEnabled) {
@@ -165,6 +170,25 @@ async function uploadImage(imageInput, options = {}) {
   }
 }
 
+async function uploadRestrictedImage(image, folder) {
+  const asset = await uploadImage(image, { restricted: true, folder });
+  return `restricted:${asset.format}:${asset.publicId}`;
+}
+
+async function restrictedImageUrl(reference) {
+  const match = /^restricted:(jpg|jpeg|png|gif|webp):([\w/-]+)$/.exec(reference || "");
+  if (!match) return null;
+  const credentials = await getEffectiveCloudinaryKeys();
+  if (!credentials?.cloudName || !credentials.apiKey || !credentials.apiSecret) {
+    throw new Error("Restricted image storage is unavailable.");
+  }
+  return cloudinary.utils.private_download_url(match[2], match[1], {
+    type: "authenticated", resource_type: "image",
+    cloud_name: credentials.cloudName, api_key: credentials.apiKey, api_secret: credentials.apiSecret,
+    expires_at: Math.floor(Date.now() / 1000) + 120,
+  });
+}
+
 /**
  * Deletes an image from Cloudinary by its publicId
  */
@@ -183,6 +207,8 @@ async function deleteImage(publicId) {
 module.exports = {
   normalizeImageInput,
   uploadImage,
+  uploadRestrictedImage,
+  restrictedImageUrl,
   deleteImage,
   isConfigured,
   cloudinary,

@@ -14,7 +14,7 @@ export default function ActivateAccount() {
 
   async function submit(event) {
     event.preventDefault();
-    const path = awaitingConfirmation ? "/auth/activate-account" : "/auth/resend-activation";
+    const path = awaitingConfirmation ? "/account-activations" : "/account-activation-emails";
     setBusy(true);
     const result = await api(path, { method: "POST", body: awaitingConfirmation ? { token } : { email } });
     setBusy(false);

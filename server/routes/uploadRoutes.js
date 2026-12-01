@@ -24,7 +24,7 @@ router.get("/status", authenticate, (req, res) => {
  * Generic image uploader for profile photos, machinery units, receipts, and avatars
  * Payload: { image: string (base64 data URI), folder: string (optional), filename: string (optional) }
  */
-router.post("/image", authenticate, authorizeRoles("manager", "admin"), async (req, res) => {
+router.post("/images", authenticate, authorizeRoles("manager", "admin"), async (req, res) => {
   try {
     const { image, folder, filename } = req.body;
     if (!image) {

@@ -1,6 +1,7 @@
 const path = require("path");
 const fs = require("fs");
 const PDFDocument = require("pdfkit");
+const Expense = require("../models/Expense");
 const { listCashMovements, round2 } = require("../utils/paymentSummary");
 const {
   Application,
@@ -116,14 +117,14 @@ function validateFilters(query = {}) {
 /**
  * Fetch and build report data
  */
-async function getReportData(rawQuery = {}, browserExpenses = []) {
+async function getReportData(rawQuery = {}) {
   const filters = validateFilters(rawQuery);
   const { reportType, startDate, endDate, unitId, status, paymentMethod } = filters;
   const { start: startPHT, end: endPHT } = parsePHTBoundaries(startDate, endDate);
   const todayPHT = getPHTDateString();
-  const manualExpenses = (Array.isArray(browserExpenses) ? browserExpenses.slice(0, 5000) : []).filter((item) =>
-    item && !item.voidedAt && typeof item.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.date) &&
-    item.date >= startDate && item.date <= endDate && Number.isFinite(item.amount) && item.amount > 0);
+  const manualExpenses = reportType === "booking" ? [] : await Expense.find({
+    voidedAt: null, date: { $gte: startDate, $lte: endDate },
+  }).select("id date amount title category unitId").lean();
 
   // Load all machinery units for label mapping and selector
   const allUnits = await MachineryUnit.find(reportType === "machinery_usage" ? {} : { isArchived: { $ne: true } })

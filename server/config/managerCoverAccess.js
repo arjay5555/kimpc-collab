@@ -7,6 +7,8 @@ const VIEW_ONLY_FEATURES = ["dashboard", "expenses", "reports", "auditLogs"];
 
 // Paths are relative to /api with no query string. First matching rule wins.
 const READ_RULES = [
+  { re: /^\/manager\/expenses\/[^/]+\/receipt\/?$/, features: ["expenses"] },
+  { re: /^\/manager\/expenses\/?$/, features: ["expenses", "dashboard"] },
   { re: /^\/manager\/audit-logs\/?$/, features: ["auditLogs"] },
   { re: /^\/manager\/dashboard(\/|$)/, features: ["dashboard"] },
   { re: /^\/weather(\/|$)/, features: ["dashboard"] },
@@ -21,19 +23,20 @@ const READ_RULES = [
 ];
 
 const WRITE_RULES = [
-  { re: /^\/applications\/[^/]+\/(payments|void-payment|refunds|refund-determination|review-flagged-payment)$/, features: ["payments"] },
-  { re: /^\/applications\/[^/]+\/scan-gcash$/, features: ["payments", "bookings"] },
-  { re: /^\/applications\/[^/]+\/(grant-cancellation|decline-cancellation|inspection)$/, features: ["bookings"] },
+  { re: /^\/manager\/expenses(\/|$)/, features: ["expenses"] },
+  { re: /^\/applications\/[^/]+\/(payments(?:\/(?:voids|reviews))?|void-payment|refunds|refund-determinations?|review-flagged-payment)\/?$/, features: ["payments"] },
+  { re: /^\/applications\/[^/]+\/(scan-gcash|payments\/receipt-scans)\/?$/, features: ["payments", "bookings"] },
+  { re: /^\/applications\/[^/]+\/(grant-cancellation|decline-cancellation|cancellation-requests\/(?:approvals|rejections)|inspection)\/?$/, features: ["bookings"] },
   { re: /^\/applications(\/[^/]+)?$/, features: ["bookings"] },
   { re: /^\/manager\/bookings\//, features: ["bookings"] },
-  { re: /^\/(manager\/)?pos-booking$/, features: ["bookings"] },
-  { re: /^\/manager\/pos-settlement$/, features: ["payments"] },
+  { re: /^\/manager\/pos-bookings$/, features: ["bookings"] },
+  { re: /^\/manager\/pos-settlements$/, features: ["payments"] },
   { re: /^\/ocr\/gcash$/, features: ["bookings", "payments"] },
-  { re: /^\/(machinery-units\/upload-photo|upload\/image)$/, features: ["units", "drivers"] },
+  { re: /^\/(machinery-units\/photos|uploads\/images)$/, features: ["units", "drivers"] },
   { re: /^\/machinery-units(\/|$)/, features: ["units"] },
   { re: /^\/manager\/machinery/, features: ["units"] },
   { re: /^\/drivers(\/|$)/, features: ["drivers"] },
-  { re: /^\/calendar\/(sync-now|disconnect)$/, features: ["calendar"] },
+  { re: /^\/calendar\/(syncs|disconnections)$/, features: ["calendar"] },
 ];
 
 /** Keep only known features and allowed levels; drops "edit" on view-only pages. */

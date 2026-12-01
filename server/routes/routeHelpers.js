@@ -11,6 +11,15 @@ const clean = (value) => String(value ?? "").trim();
 const cleanEmail = (value) => clean(value).toLowerCase();
 const fail = (res, status, error) => res.status(status).json({ error });
 
+/** Shared password policy: 8-72 bytes with at least one letter and one number. Returns an error message or "". */
+function passwordPolicyError(value) {
+  const password = String(value ?? "");
+  if (password.length < 8) return "Password must be at least 8 characters.";
+  if (Buffer.byteLength(password) > 72) return "Password must be 72 characters or fewer.";
+  if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) return "Password must include at least one letter and one number.";
+  return "";
+}
+
 async function getSystemSetting(key, defaultValue) {
   try {
     const doc = await SystemSetting.findOne({ key });
@@ -59,6 +68,7 @@ function requireAdmin(req, res, next) {
   const finish = () => {
     const user = req.user;
     if (!user || user.role !== "admin" || user.isSuspended || user.isArchived) {
+      require("../services/auditLogger").logAccessDenied(req, { status: 403, reason: "Administrator credentials required", actor: user });
       return fail(res, 403, "Access denied. Valid administrator credentials required.");
     }
     req.admin = user;
@@ -126,6 +136,7 @@ module.exports = {
   clean,
   cleanEmail,
   fail,
+  passwordPolicyError,
   getSystemSetting,
   setSystemSetting,
   generateUserToken,

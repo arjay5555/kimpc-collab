@@ -119,7 +119,7 @@ async function statusChangeFailed(email, res) {
 }
 
 // Verify & Activate a newly registered or suspended account
-router.all(["/admin/accounts/:email/activate", "/accounts/:email/activate"], async (req, res) => {
+router.patch(["/admin/accounts/:email/activate", "/accounts/:email/activate"], async (req, res) => {
   try {
     const targetEmail = cleanEmail(req.params.email);
     const adminEmail = getAdminEmail(req);
@@ -152,12 +152,12 @@ router.all(["/admin/accounts/:email/activate", "/accounts/:email/activate"], asy
     res.json({ ok: true, account, message: `Account "${account.fullName}" has been activated successfully.` });
   } catch (error) {
     console.error("Account activation error:", error);
-    res.status(500).json({ error: error.message || "Failed to activate account." });
+    res.status(500).json({ error: "Failed to activate account." });
   }
 });
 
 // Deactivate an account while preserving all records (places it below active accounts)
-router.all(["/admin/accounts/:email/deactivate", "/accounts/:email/deactivate"], async (req, res) => {
+router.patch(["/admin/accounts/:email/deactivate", "/accounts/:email/deactivate"], async (req, res) => {
   try {
     const targetEmail = cleanEmail(req.params.email);
     const adminEmail = getAdminEmail(req);
@@ -195,12 +195,12 @@ router.all(["/admin/accounts/:email/deactivate", "/accounts/:email/deactivate"],
     res.json({ ok: true, account, message: `Account "${account.fullName}" has been deactivated. Historical records preserved.` });
   } catch (error) {
     console.error("Account deactivation error:", error);
-    res.status(500).json({ error: error.message || "Failed to deactivate account." });
+    res.status(500).json({ error: "Failed to deactivate account." });
   }
 });
 
 // Verify & Activate a newly registered account (alias for backward compatibility)
-router.all(["/admin/accounts/:email/verify", "/accounts/:email/verify"], async (req, res) => {
+router.patch(["/admin/accounts/:email/verify", "/accounts/:email/verify"], async (req, res) => {
   try {
     const targetEmail = cleanEmail(req.params.email);
     const adminEmail = getAdminEmail(req);
@@ -233,12 +233,12 @@ router.all(["/admin/accounts/:email/verify", "/accounts/:email/verify"], async (
     res.json({ ok: true, account, message: `Account ${account.fullName} verified and activated successfully.` });
   } catch (error) {
     console.error("Account verification error:", error);
-    res.status(500).json({ error: error.message || "Failed to verify account." });
+    res.status(500).json({ error: "Failed to verify account." });
   }
 });
 
 // Decline a newly registered account
-router.all(["/admin/accounts/:email/decline", "/accounts/:email/decline"], async (req, res) => {
+router.patch(["/admin/accounts/:email/decline", "/accounts/:email/decline"], async (req, res) => {
   try {
     const targetEmail = cleanEmail(req.params.email);
     const adminEmail = getAdminEmail(req);
@@ -271,12 +271,12 @@ router.all(["/admin/accounts/:email/decline", "/accounts/:email/decline"], async
     res.json({ ok: true, account, message: `Account registration for ${account.fullName} has been declined.` });
   } catch (error) {
     console.error("Account decline error:", error);
-    res.status(500).json({ error: error.message || "Failed to decline account." });
+    res.status(500).json({ error: "Failed to decline account." });
   }
 });
 
 // Activate or Deactivate an account while preserving all records
-router.all(["/admin/accounts/:email/toggle-active", "/accounts/:email/toggle-active"], async (req, res) => {
+router.patch(["/admin/accounts/:email/toggle-active", "/accounts/:email/toggle-active"], async (req, res) => {
   try {
     const targetEmail = cleanEmail(req.params.email);
     const adminEmail = getAdminEmail(req);
@@ -326,7 +326,7 @@ router.all(["/admin/accounts/:email/toggle-active", "/accounts/:email/toggle-act
     });
   } catch (error) {
     console.error("Toggle active error:", error);
-    res.status(500).json({ error: error.message || "Failed to update account status." });
+    res.status(500).json({ error: "Failed to update account status." });
   }
 });
 
@@ -406,7 +406,7 @@ router.get("/admin/backups", async (req, res) => {
 });
 
 // Trigger an instant manual database backup snapshot
-router.post("/admin/backups/snapshot", async (req, res) => {
+router.post("/admin/backups", async (req, res) => {
   try {
     const [accountsCount, appsCount, txsCount, unitsCount, settingsCount] = await Promise.all([
       Account.countDocuments(),
@@ -465,7 +465,7 @@ router.post("/admin/backups/snapshot", async (req, res) => {
 });
 
 // Execute a test environment restore verification (dry-run validation against sandbox)
-router.post("/admin/backups/verify-restore", async (req, res) => {
+router.post("/admin/backups/restore-verifications", async (req, res) => {
   try {
     const startTime = Date.now();
 
@@ -653,11 +653,16 @@ router.get("/manager/audit-logs", authManager, (req, res) => {
   if (req.user.role !== "manager" || !req.user._id || !req.user.email) {
     return fail(res, 403, "Manager account required.");
   }
-  const actorScope = {
+  const actorScope = req.auth?.coverPermissions ? {
     $or: [
       { "actor.userId": req.user._id },
       { "actor.userId": null,
         $or: [{ actorEmail: cleanEmail(req.user.email) }, { "actor.email": cleanEmail(req.user.email) }] },
+    ],
+  } : {
+    $or: [
+      { actorRole: "manager" },
+      { actorRole: { $in: [null, ""] }, "actor.role": "manager" },
     ],
   };
   return listAuditLogs(req, res, actorScope);

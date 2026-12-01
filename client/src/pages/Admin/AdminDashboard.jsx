@@ -5,7 +5,6 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api, getCachedApiData } from "../../services/api";
 import AdminDashboardAnalytics from "./AdminDashboardAnalytics";
-import { readStoredExpenses } from "../../utils/expenseStorage";
 import AdminSidebar from "../../components/AdminSidebar";
 import AdminTopbar from "../../components/AdminTopbar";
 import PremiumIcon from "../../components/PremiumIcon";
@@ -32,7 +31,7 @@ export default function AdminDashboard() {
       accounts: Array.isArray(accounts) ? accounts : null,
     };
   });
-  const [expenses, setExpenses] = useState(readStoredExpenses);
+  const [expenses, setExpenses] = useState(null);
   const [settings, setSettings] = useState(() => {
     const cachedCfg = getCachedApiData("/config");
     if (cachedCfg) {
@@ -107,7 +106,10 @@ export default function AdminDashboard() {
       }
     });
 
-    Promise.all([api("/machinery-units"), api("/applications"), api("/accounts")]).then(([fleet, bookings, accounts]) => {
+    Promise.all([api("/machinery-units"), api("/applications"), api("/accounts"),
+      api("/manager/expenses", { storeCache: false }),
+    ]).then(([fleet, bookings, accounts, expenseRes]) => {
+      setExpenses(expenseRes.ok && Array.isArray(expenseRes.data) ? expenseRes.data : null);
       setStats((previous) => ({
         units: fleet.ok && Array.isArray(fleet.data?.data) ? fleet.data.data : previous.units,
         bookings: bookings.ok && Array.isArray(bookings.data) ? bookings.data : previous.bookings,
@@ -221,13 +223,14 @@ export default function AdminDashboard() {
 
   const refreshAll = () => {
     setLoading(true);
-    setExpenses(readStoredExpenses());
     Promise.all([
       api("/machinery-units", { skipCache: true }),
       api("/applications", { skipCache: true }),
       api("/accounts", { skipCache: true }),
       api("/admin/audit-logs?limit=50", { skipCache: true }),
-    ]).then(([fleetRes, appRes, accountRes, logRes]) => {
+      api("/manager/expenses", { storeCache: false }),
+    ]).then(([fleetRes, appRes, accountRes, logRes, expenseRes]) => {
+      setExpenses(expenseRes.ok && !expenseRes.isOffline && Array.isArray(expenseRes.data) ? expenseRes.data : null);
       if (fleetRes.ok && Array.isArray(fleetRes.data?.data)) {
         setStats((p) => ({ ...p, units: fleetRes.data.data }));
       }

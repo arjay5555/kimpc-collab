@@ -32,6 +32,31 @@ export function inclusiveDays(startKey, endKey) {
   return Math.round((e - s) / DAY_MS) + 1;
 }
 
+
+/**
+ * Rental days allowed for a booked area (hectares):
+ *   up to 2 ha        -> 1 day only
+ *   over 2 up to 3 ha -> 1 or 2 days
+ *   over 3 ha         -> exactly 2 days
+ */
+export function hectareDayLimits(hectares) {
+  const area = Number(hectares);
+  if (!Number.isFinite(area) || area <= 2) return { min: 1, max: 1 };
+  if (area <= 3) return { min: 1, max: 2 };
+  return { min: 2, max: 2 };
+}
+
+/** Returns an error message when the number of days does not match the area, or "" when it does. */
+export function validateHectareDays(hectares, startKey, endKey) {
+  const days = inclusiveDays(String(startKey || "").slice(0, 10), String(endKey || "").slice(0, 10));
+  if (!days) return "";
+  const { min, max } = hectareDayLimits(hectares);
+  if (days >= min && days <= max) return "";
+  if (max === 1) return "Bookings of up to 2 hectares are for 1 day only.";
+  if (min === 1) return "Bookings of more than 2 and up to 3 hectares can be 1 or 2 days.";
+  return "Bookings of more than 3 hectares must be exactly 2 days.";
+}
+
 /**
  * Returns a human-readable error for an invalid booking date range, or "" when valid.
  * Options: todayKey (YYYY-MM-DD, defaults to local today), allowPastStart.

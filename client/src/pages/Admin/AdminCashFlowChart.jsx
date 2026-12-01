@@ -138,7 +138,6 @@ export default function AdminCashFlowChart({ income, expenses, today, loading })
           </div>
         </>
       ) : <p className="admin-chart-empty">{loading ? "Loading financial data…" : "Financial data is unavailable."}</p>}
-      {expenses && <p className="admin-cash-flow-note">Expense records are stored in this browser.</p>}
     </section>
   );
 }

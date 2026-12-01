@@ -872,7 +872,7 @@ export default function Payments() {
 
     setIsSubmittingVoid(true);
     try {
-      const res = await api(`/applications/${encodeURIComponent(voidModalTarget.rawId)}/void-payment`, {
+      const res = await api(`/applications/${encodeURIComponent(voidModalTarget.rawId)}/payments/voids`, {
         method: "POST",
         body: {
           entryId: voidModalTarget.entry?._id || undefined,
@@ -914,7 +914,7 @@ export default function Payments() {
     if (reviewingEntryId) return;
     setReviewingEntryId(entryId);
     try {
-      const res = await api(`/applications/${encodeURIComponent(booking.rawId)}/review-flagged-payment`, {
+      const res = await api(`/applications/${encodeURIComponent(booking.rawId)}/payments/reviews`, {
         method: "POST",
         body: {
           entryId: entry?._id || undefined,
@@ -1778,7 +1778,7 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                     }
                     onScanClick={async () => {
                       const targetId = selectedBookingForPayment.rawId || selectedBookingForPayment.id;
-                      const res = await api(`/applications/${encodeURIComponent(targetId)}/scan-gcash`, {
+                      const res = await api(`/applications/${encodeURIComponent(targetId)}/payments/receipt-scans`, {
                         method: "POST",
                       });
                       if (res.ok && res.data?.gcashOcr) {
@@ -2055,7 +2055,7 @@ onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                       expectedAmount={viewingBooking.rentalCharge}
                       onScanClick={async () => {
                         const targetId = viewingBooking.rawId || viewingBooking.id;
-                        const res = await api(`/applications/${encodeURIComponent(targetId)}/scan-gcash`, {
+                        const res = await api(`/applications/${encodeURIComponent(targetId)}/payments/receipt-scans`, {
                           method: "POST",
                         });
                         if (res.ok && res.data?.gcashOcr) {

@@ -3507,11 +3507,17 @@
     color: hsla(163, 72%, 74%, 1)
 }
 [data-theme="dark"] .member-desktop-sidebar .wz-nav-item:hover {
-    background: rgba(23, 32, 51, 0.8) !important
+    background: #172033;
+    color: #f8fafc
 }
 [data-theme="dark"] .member-desktop-sidebar .wz-nav-item.active {
-    background: linear-gradient(135deg, hsla(141, 70%, 50%, 0.14) 0%, hsla(141, 70%, 50%, 0.1) 100%) !important;
-    color: hsla(144, 72%, 74%, 1) !important
+    background: #1e293b;
+    color: #f8fafc;
+    font-weight: 700
+}
+[data-theme="dark"] .member-desktop-sidebar .wz-nav-item.active svg {
+    color: #69d6bd;
+    stroke: currentColor
 }
 [data-theme="dark"] .member-modal.mb-book-modal {
     background: var(--member-surface, var(--surface, #1e293b));

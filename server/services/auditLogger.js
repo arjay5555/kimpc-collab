@@ -266,8 +266,41 @@ async function logAudit({
   }
 }
 
+// Repeated denials from one client for one route are written once per minute so a probe cannot flood the log.
+const recentDenials = new Map();
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, at] of recentDenials) if (now - at > 60_000) recentDenials.delete(key);
+}, 60_000).unref();
+
+/** Records a 401/403 on a protected route (security event "unauthorized access"). Never throws and never blocks the response. */
+function logAccessDenied(req, { status, reason = "", actor = null } = {}) {
+  try {
+    const path = String(req?.originalUrl || req?.url || "").split("?")[0].slice(0, 200);
+    const ip = extractIp(req);
+    const key = `${ip}|${req?.method}|${path}|${status}`;
+    const now = Date.now();
+    if (now - (recentDenials.get(key) || 0) < 60_000) return;
+    recentDenials.set(key, now);
+    logAudit({
+      action: "UNAUTHORIZED_ACCESS",
+      module: "Security",
+      actorEmail: actor?.email || "anonymous",
+      actorName: actor?.fullName || "",
+      actorRole: actor?.role || "guest",
+      affectedRecord: `${req?.method || ""} ${path}`.trim(),
+      details: { statusCode: status, reason: String(reason).slice(0, 200), method: req?.method || "", path },
+      status: "Denied",
+      req: { ip: req?.ip, socket: req?.socket, headers: req?.headers },
+    }).catch(() => {});
+  } catch {
+    // logging must never break request handling
+  }
+}
+
 module.exports = {
   logAudit,
+  logAccessDenied,
   logSystemEvent: logAudit,
   deriveModule,
   deriveAffectedRecord,

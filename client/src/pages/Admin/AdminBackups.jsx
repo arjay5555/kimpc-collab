@@ -32,7 +32,7 @@ export default function AdminBackups() {
     setSnapshotLoading(true);
     setFeedback({ message: "Creating manual database backup snapshot...", isError: false });
 
-    const res = await api("/admin/backups/snapshot", { method: "POST" });
+    const res = await api("/admin/backups", { method: "POST" });
     setSnapshotLoading(false);
 
     if (!res.ok) {
@@ -49,7 +49,7 @@ export default function AdminBackups() {
     setRestoreLoading(true);
     setFeedback({ message: "Executing dry-run restore validation in sandbox test environment...", isError: false });
 
-    const res = await api("/admin/backups/verify-restore", { method: "POST" });
+    const res = await api("/admin/backups/restore-verifications", { method: "POST" });
     setRestoreLoading(false);
 
     if (!res.ok) {

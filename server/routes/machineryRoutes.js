@@ -1,6 +1,7 @@
 const express = require("express");
 const mongoose = require("mongoose");
 const { withTransaction } = require("../utils/transaction");
+const { withDriverAssignment, findDriverUnits } = require("../services/unitDriverAssignment");
 const path = require("path");
 const fs = require("fs");
 const jwt = require("jsonwebtoken");
@@ -479,7 +480,7 @@ function normalizeUnit(unit) {
  * POST /api/machinery-units/upload-photo
  * Handles image upload to Cloudinary (with automatic local fallback)
  */
-router.post("/machinery-units/upload-photo", authManager, async (req, res) => {
+router.post("/machinery-units/photos", authManager, async (req, res) => {
   try {
     const { image, filename } = req.body;
     if (!image || typeof image !== "string") {
@@ -500,7 +501,8 @@ router.post("/machinery-units/upload-photo", authManager, async (req, res) => {
     });
   } catch (err) {
     console.error("Error uploading machinery photo:", err);
-    return res.status(500).json({ ok: false, error: err.message || "Failed to upload machinery photo." });
+    const isValidation = /allowed|too large|Invalid image|Unsupported/i.test(err.message || "");
+    return res.status(isValidation ? 400 : 500).json({ ok: false, error: isValidation ? err.message : "Failed to upload machinery photo." });
   }
 });
 
@@ -681,6 +683,15 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
     } = req.query;
 
     const filter = { isArchived: { $ne: true } };
+    const isManagerOrAdmin = req.user && (req.user.role === "manager" || req.user.role === "admin");
+
+    if (!isManagerOrAdmin) {
+      filter.$and = filter.$and || [];
+      filter.$and.push({
+        operatingCondition: { $ne: "Retired" },
+        status: { $nin: ["Dispose", "Unavailable", "Retired"] },
+      });
+    }
 
     // Search by asset code (unitId), name, brand, model, or serial number
     if (search && String(search).trim()) {
@@ -766,7 +777,6 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
     let units = rawUnits.map(normalizeUnit);
 
     // Role-based redaction: only manager or admin can see acquisition costs and private staff notes
-    const isManagerOrAdmin = req.user && (req.user.role === "manager" || req.user.role === "admin");
     if (!isManagerOrAdmin) {
       units = units.map((u) => {
         delete u.acquisitionCost;
@@ -917,6 +927,9 @@ router.get("/machinery-units/:id", optionalAuth, async (req, res) => {
 router.post("/machinery-units", authManager, async (req, res) => {
   try {
     const body = req.body || {};
+    if (body.assignedDriver != null && typeof body.assignedDriver !== "string") {
+      return res.status(400).json({ ok: false, error: "Select only one driver per machinery unit." });
+    }
     const unitId = clean(body.unitId);
     const name = clean(body.name);
     const category = clean(body.category) || "Tractor";
@@ -1135,7 +1148,8 @@ router.post("/machinery-units", authManager, async (req, res) => {
 
     // Unit + type-prefix map commit together in one snapshot transaction. The prefix map is
     // re-read inside the transaction so a concurrent create cannot overwrite another prefix.
-    const newUnit = await withTransaction(async () => {
+    const newUnit = await withDriverAssignment(async () => {
+      if ((await findDriverUnits(newUnitData.assignedDriver)).length) return null;
       const [created] = await MachineryUnit.create([newUnitData]);
       if (effectivePrefix) {
         const saved = await SystemSetting.getSystemSetting(TYPE_PREFIXES_SETTING_KEY, {});
@@ -1157,6 +1171,7 @@ router.post("/machinery-units", authManager, async (req, res) => {
       }
       return created;
     });
+    if (!newUnit) return res.status(409).json({ ok: false, error: "That driver already has a unit. Use Assign Driver to swap units." });
 
     const modelLabel = [name, [brand, model].filter(Boolean).join(" ")].filter(Boolean).join(" - ");
     await logAudit({
@@ -1177,7 +1192,8 @@ router.post("/machinery-units", authManager, async (req, res) => {
   } catch (err) {
     rethrowConcurrency(err);
     console.error("Error creating machinery unit:", err);
-    res.status(500).json({ ok: false, error: err.message || "Failed to create machinery unit." });
+    if (err.name === "ValidationError") return res.status(400).json({ ok: false, error: err.message });
+    res.status(500).json({ ok: false, error: "Failed to create machinery unit." });
   }
 });
 
@@ -1200,6 +1216,9 @@ router.put("/machinery-units/:id", authManager, async (req, res) => {
     assertVersion(unit, req.body?.version);
 
     const body = req.body || {};
+    if (body.assignedDriver != null && typeof body.assignedDriver !== "string") {
+      return res.status(400).json({ ok: false, error: "Select only one driver per machinery unit." });
+    }
     const oldCondition = unit.operatingCondition || (unit.status === "Available" ? "Operational" : "Under Maintenance");
     const newCondition = clean(body.operatingCondition) || oldCondition;
 
@@ -1355,7 +1374,12 @@ router.put("/machinery-units/:id", authManager, async (req, res) => {
     if (body.assignedDriver !== undefined) unit.assignedDriver = clean(body.assignedDriver) || "Unassigned";
     if (body.driverPhone !== undefined) unit.driverPhone = clean(body.driverPhone) || "";
 
-    await saveVersioned(unit);
+    const saved = await withDriverAssignment(async () => {
+      if (unit.isModified("assignedDriver") && (await findDriverUnits(unit.assignedDriver, unit._id)).length) return false;
+      await saveVersioned(unit);
+      return true;
+    });
+    if (!saved) return res.status(409).json({ ok: false, error: "That driver already has a unit. Use Assign Driver to swap units." });
 
     const managerEmail = req.user?.email || "manager";
     await logAudit({
@@ -1472,14 +1496,38 @@ router.patch("/machinery-units/:id/driver", authManager, async (req, res) => {
     assertVersion(unit, req.body?.version);
 
     const body = req.body || {};
+    if (body.assignedDriver != null && typeof body.assignedDriver !== "string") {
+      return res.status(400).json({ ok: false, error: "Select only one driver per machinery unit." });
+    }
     const oldDriver = unit.assignedDriver || "Unassigned";
     const newDriver = clean(body.assignedDriver) || "Unassigned";
     const newPhone = clean(body.driverPhone) || "";
 
-    unit.assignedDriver = newDriver;
-    unit.driverPhone = newPhone;
-
-    await saveVersioned(unit);
+    const result = await withDriverAssignment(async () => {
+      const target = await MachineryUnit.findById(unit._id);
+      if (!target) return { status: 404, error: "Machinery unit not found." };
+      assertVersion(target, unit.version);
+      const [source, duplicate] = await findDriverUnits(newDriver, target._id);
+      if (duplicate) return { status: 409, error: "This driver has multiple existing assignments. Unassign the extras before swapping." };
+      if (source && (String(source._id) !== body.swapUnitId || source.version !== body.swapVersion)) {
+        return { status: 409, error: `This driver is assigned to ${source.unitId}. Confirm the swap first.`,
+          swapUnit: { id: String(source._id), unitId: source.unitId, version: source.version } };
+      }
+      if (!source && body.swapUnitId) return { status: 409, error: "The driver assignment changed. Refresh and try again." };
+      if (source) {
+        const otherUnits = await findDriverUnits(oldDriver, target._id);
+        if (otherUnits.some((other) => !other._id.equals(source._id))) return { status: 409, error: "The current driver already has another assignment. Resolve it before swapping." };
+        source.assignedDriver = oldDriver;
+        source.driverPhone = oldDriver === "Unassigned" ? "" : target.driverPhone;
+        await saveVersioned(source);
+      }
+      target.assignedDriver = newDriver;
+      target.driverPhone = newDriver === "Unassigned" ? "" : newPhone;
+      await saveVersioned(target);
+      return { target, source };
+    });
+    if (result.error) return res.status(result.status).json({ ok: false, error: result.error, swapUnit: result.swapUnit });
+    unit = result.target;
 
     const managerEmail = req.user?.email || "manager";
     await logAudit({
@@ -1487,13 +1535,15 @@ router.patch("/machinery-units/:id/driver", authManager, async (req, res) => {
       actorEmail: managerEmail,
       actorRole: req.user?.role || "manager",
       actorId: req.user?._id,
-      details: `Updated driver for ${unit.unitId} (${unit.name}): ${oldDriver} -> ${newDriver}.`,
+      details: `Updated driver for ${unit.unitId} (${unit.name}): ${oldDriver} -> ${newDriver}.` +
+        (result.source ? ` ${result.source.unitId} now has ${result.source.assignedDriver}.` : ""),
       req,
     });
 
     res.json({
       ok: true,
       data: normalizeUnit(unit),
+      swappedUnit: result.source ? normalizeUnit(result.source) : null,
       message: `Assigned driver for ${unit.unitId} updated to "${newDriver}".`,
     });
   } catch (err) {
@@ -1504,10 +1554,10 @@ router.patch("/machinery-units/:id/driver", authManager, async (req, res) => {
 });
 
 /**
- * PATCH /api/machinery-units/:id/retire
+ * PATCH /api/machinery-units/:id/retirement
  * Dedicated retire endpoint that checks active bookings before retiring.
  */
-router.patch("/machinery-units/:id/retire", authManager, async (req, res) => {
+router.patch("/machinery-units/:id/retirement", authManager, async (req, res) => {
   try {
     const id = req.params.id;
     let unit = null;

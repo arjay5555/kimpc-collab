@@ -34,6 +34,7 @@ const {
 } = require("../controllers/managerMachineryController");
 
 const router = express.Router();
+router.use(require("./expenseRoutes"));
 
 router.get("/calendar/events", getCalendarEvents);
 router.get("/bookings", listBookings);
@@ -66,10 +67,10 @@ router.get("/members", async (req, res) => {
     res.status(500).json({ error: "Failed to fetch member accounts." });
   }
 });
-router.patch("/bookings/:id/approve", approveBooking);
-router.patch("/bookings/:id/reject", rejectBooking);
-router.patch("/bookings/:id/resolve", resolveBookingConflict);
-router.patch("/bookings/:id/extend", extendBooking);
+router.patch("/bookings/:id/approval", approveBooking);
+router.patch("/bookings/:id/rejection", rejectBooking);
+router.patch("/bookings/:id/resolution", resolveBookingConflict);
+router.patch("/bookings/:id/extension", extendBooking);
 
 router.get("/dashboard/metrics", getDashboardMetrics);
 router.get("/utilization", getMachineryUtilization);
@@ -78,7 +79,7 @@ router.get("/reports/revenue/:period", getRevenueReport);
 
 router.post("/machinery", createMachinery);
 router.patch("/machinery/:id/pricing", updateMachineryPricing);
-router.patch("/machinery/:id/archive", archiveMachinery);
+router.patch("/machinery/:id/archival", archiveMachinery);
 router.get("/machinery/:id/maintenance-logs", listMaintenanceLogs);
 router.post("/machinery/:id/maintenance-logs", createMaintenanceLog);
 router.get("/machinery/:id/usage-logs", listUsageLogs);
@@ -212,7 +213,7 @@ router.route("/reports/preview").get(previewReport).post(previewReport);
 
 async function previewReport(req, res) {
   try {
-    const reportData = await reportService.getReportData(req.query, req.body?.browserExpenses);
+    const reportData = await reportService.getReportData(req.query);
     res.json({ ok: true, report: reportData });
   } catch (err) {
     console.error("Report preview error:", err);
@@ -225,7 +226,7 @@ router.route("/reports/pdf").get(pdfReport).post(pdfReport);
 
 async function pdfReport(req, res) {
   try {
-    const reportData = await reportService.getReportData(req.query, req.body?.browserExpenses);
+    const reportData = await reportService.getReportData(req.query);
     const cleanTitle = (reportData.reportTitle || "Report").replace(/[^a-zA-Z0-9]/g, "-");
     const filename = `KIMPC-${cleanTitle}-${reportData.period.startDate}-to-${reportData.period.endDate}.pdf`;
 

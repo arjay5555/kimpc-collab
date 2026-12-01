@@ -170,7 +170,8 @@ async function watchManagerCalendar(manager, callbackBaseUrl) {
       requestBody: {
         id: channelId,
         type: "web_hook",
-        address: webhookAddress
+        address: webhookAddress,
+        token: channelToken(channelId)
       }
     });
 
@@ -457,12 +458,29 @@ async function syncMaintenanceToGoogleCalendar(maintenance, preferredManager) {
  * @param {object} headers - HTTP request headers
  * @returns {Promise<object>} Processing summary
  */
+/** Secret per-channel token Google echoes back in X-Goog-Channel-Token, so forged webhook calls are ignored. */
+function channelToken(channelId) {
+  const crypto = require("crypto");
+  return crypto.createHmac("sha256", require("../config/jwtSecret")).update("calendar-channel:" + String(channelId)).digest("hex");
+}
+
+function verifyChannelToken(channelId, provided) {
+  const crypto = require("crypto");
+  const expected = Buffer.from(channelToken(channelId));
+  const given = Buffer.from(String(provided || ""));
+  return expected.length === given.length && crypto.timingSafeEqual(expected, given);
+}
+
 async function handleCalendarWebhook(headers) {
   const channelId = headers["x-goog-channel-id"];
   const resourceState = headers["x-goog-resource-state"];
 
   if (!channelId) {
     return { ok: false, message: "Missing x-goog-channel-id header" };
+  }
+  if (!verifyChannelToken(channelId, headers["x-goog-channel-token"])) {
+    console.warn(`[GoogleCalendar] Webhook rejected: invalid channel token for ${String(channelId).slice(0, 40)}`);
+    return { ok: false, message: "Invalid channel token" };
   }
 
   // Google sends a 'sync' handshake when the watch channel is established

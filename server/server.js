@@ -17,6 +17,9 @@ const { startBookingReminderWorker } = require("./workers/bookingReminderNotific
 const port = process.env.PORT || 3000;
 
 async function startServer() {
+  if (process.env.NODE_ENV === "production") {
+    require("./services/secretBox").validateKeys();
+  }
   // 1. Connect to MongoDB
   await connectDB();
 

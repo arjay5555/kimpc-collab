@@ -23,8 +23,8 @@ function sanitizeKey(str) {
  */
 function fetchJson(url) {
   return new Promise((resolve, reject) => {
-    https
-      .get(url, (res) => {
+    const request = https
+      .get(url, { timeout: 8000 }, (res) => {
         let raw = "";
         res.on("data", (chunk) => {
           raw += chunk;
@@ -42,6 +42,9 @@ function fetchJson(url) {
             reject(new Error("Invalid JSON response from weather service."));
           }
         });
+      })
+      .on("timeout", () => {
+        request.destroy(new Error("Weather service timed out."));
       })
       .on("error", (err) => {
         reject(new Error(sanitizeKey(err.message)));

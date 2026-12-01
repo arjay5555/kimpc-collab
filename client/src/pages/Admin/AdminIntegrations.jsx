@@ -135,10 +135,9 @@ export default function AdminIntegrations() {
     useRef(null),
   ];
 
-  // Reset page-level authorization whenever this component unmounts (admin navigates to another page)
+  // Stop any pending developer-authorization poll when leaving the page.
   useEffect(() => {
     return () => {
-      setIsPinAuthorized(false);
       if (devPollTimerRef.current) {
         clearInterval(devPollTimerRef.current);
       }
@@ -434,7 +433,7 @@ export default function AdminIntegrations() {
 
     try {
       const adminEmail = user?.email || JSON.parse(localStorage.getItem("kimpc_user") || "{}")?.email || "admin@kimpc.test";
-      const res = await api("/admin/verify-pin", {
+      const res = await api("/admin/pin-verifications", {
         method: "POST",
         body: {
           adminEmail,
@@ -483,7 +482,7 @@ export default function AdminIntegrations() {
 
     try {
       const adminEmail = user?.email || JSON.parse(localStorage.getItem("kimpc_user") || "{}")?.email || "admin@kimpc.test";
-      const res = await api("/admin/set-initial-pin", {
+      const res = await api("/admin/pins", {
         method: "POST",
         body: {
           email: adminEmail,
@@ -499,7 +498,7 @@ export default function AdminIntegrations() {
       }
 
       setAdminHasPin(true);
-      const proof = await api("/admin/verify-pin", { method: "POST", body: { pin: newPin } });
+      const proof = await api("/admin/pin-verifications", { method: "POST", body: { pin: newPin } });
       if (!proof.ok) {
         setPinError(proof.data?.error || "PIN verification failed. Try again.");
         setPinModal((modal) => ({ ...modal, isFirstPin: false }));

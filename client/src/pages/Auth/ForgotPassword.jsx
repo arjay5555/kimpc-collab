@@ -35,7 +35,7 @@ export default function ForgotPassword() {
     setFeedback({ message: "", isError: false, isSuccess: false });
 
     try {
-      const res = await api("/auth/forgot-password", {
+      const res = await api("/password-resets", {
         method: "POST",
         body: { identifier: cleanId, requestAdminPassword },
       });

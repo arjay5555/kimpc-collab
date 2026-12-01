@@ -1,5 +1,6 @@
 const express = require("express");
 const PDFDocument = require("pdfkit");
+const Expense = require("../models/Expense");
 const { requireAdmin, fail } = require("./routeHelpers");
 const { Account, Application, MachineryUnit, MachineryMaintenance, MachineryUsage } = require("../models");
 const { listCashMovements } = require("../utils/paymentSummary");
@@ -9,7 +10,7 @@ const { readUploadedLogo } = require("../services/publicPortalSettings");
 const router = express.Router();
 const manilaDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", dateStyle: "short" });
 
-router.post("/admin/reports/export-pdf", requireAdmin, async (req, res) => {
+router.post("/admin/reports/pdf-exports", requireAdmin, async (req, res) => {
   const { title, scope, headers, rows, totals = [], currencyFrom, paperSize } = req.body || {};
   const text = (value, limit) => typeof value === "string" && value.length <= limit;
   const cell = (value) => value == null || text(value, 1000) || Number.isFinite(value);
@@ -95,7 +96,7 @@ router.get("/admin/reports/operations", requireAdmin, async (req, res) => {
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
   if (!validDate(start) || !validDate(end) || start > end) return fail(res, 400, "Choose a valid date range.");
   const inPeriod = (date) => date >= start && date <= end;
-  const [units, bookings, maintenance, usage] = await Promise.all([
+  const [units, bookings, maintenance, usage, manualExpenses] = await Promise.all([
     MachineryUnit.find().select("unitId name").sort({ unitId: 1 }).lean(),
     Application.find({ createdAt: { $lte: new Date(end + "T23:59:59.999+08:00") } })
       .select("equipment machineryUnitId createdAt paymentHistory refunds paymentStatus receivedBy paymentDateTime paymentAmount financials totalAmount isWalkIn paymentTerms").lean(),
@@ -103,6 +104,8 @@ router.get("/admin/reports/operations", requireAdmin, async (req, res) => {
       .select("equipmentUnitId equipmentName maintenanceCost maintenanceType endDate").lean(),
     MachineryUsage.find({ startAt: { $gte: new Date(start + "T00:00:00+08:00"), $lte: new Date(end + "T23:59:59.999+08:00") } })
       .select("unitId equipmentName operator startAt runtimeHours").lean(),
+    Expense.find({ voidedAt: null, date: { $gte: start, $lte: end } })
+      .select("date category amount unitId title").lean(),
   ]);
   const unitIdOf = (id, name) => {
     if (id) return id;
@@ -122,6 +125,9 @@ router.get("/admin/reports/operations", requireAdmin, async (req, res) => {
     date: row.endDate, category: "Repair & maintenance", amount: row.maintenanceCost,
     unitId: row.equipmentUnitId, description: row.maintenanceType, source: "Maintenance log",
   }));
+  for (const { date, category, amount, unitId, title } of manualExpenses) {
+    expenses.push({ date, category, amount, unitId, description: title, source: "Recorded expense" });
+  }
   res.json({ units: units.map(({ unitId, name }) => ({ unitId, name })), payments, expenses,
     usage: usage.map(({ unitId, operator, startAt, runtimeHours }) => ({ unitId, operator, date: reportDate(startAt), runtimeHours })) });
 });

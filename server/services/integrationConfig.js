@@ -218,7 +218,7 @@ function syncProcessEnv(id, state) {
  * Set INTEGRATION_ENV_MIRROR=off to disable (the test suite does this).
  */
 function mirrorToEnv(id, values) {
-  if (process.env.INTEGRATION_ENV_MIRROR === "off") return;
+  if (process.env.NODE_ENV === "production" || process.env.INTEGRATION_ENV_MIRROR === "off") return;
   const { updateEnvFile } = require("./apiKeyManager"); // lazy: apiKeyManager depends on this module
   for (const f of registry.getProvider(id).fields) {
     if (!f.legacyEnv) continue;

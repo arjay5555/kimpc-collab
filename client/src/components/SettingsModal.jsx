@@ -102,7 +102,7 @@ export default function SettingsModal({
     setPinFeedback({ message: "", isError: false });
 
     try {
-      const res = await api("/admin/change-pin", {
+      const res = await api("/admin/pin-changes", {
         method: "POST",
         body: {
           email: user?.email,
@@ -241,7 +241,7 @@ export default function SettingsModal({
     setPasswordLoading(true);
     setPasswordFeedback({ message: "", isError: false });
 
-    const res = await api("/auth/change-password", {
+    const res = await api("/me/password-changes", {
       method: "POST",
       body: {
         currentPassword: passwordData.currentPassword,

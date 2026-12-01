@@ -38,6 +38,58 @@ beforeEach(async () => {
 
 const auth = (token) => ({ Authorization: `Bearer ${token}` });
 
+test("assigning an occupied driver requires confirmation and swaps both units", async () => {
+  const MachineryUnit = require("../models/MachineryUnit");
+  const [source, target] = await MachineryUnit.create([
+    { unitId: "SWAP-1", name: "Tractor One", category: "Tractor", assignedDriver: "Driver One", driverPhone: "111" },
+    { unitId: "SWAP-2", name: "Tractor Two", category: "Tractor", assignedDriver: "Driver Two", driverPhone: "222" },
+  ]);
+  const assign = (swap = {}) => request(app).patch(`/api/machinery-units/${target._id}/driver`)
+    .set(auth(managerToken)).send({ assignedDriver: "Driver One", driverPhone: "111", version: target.version, ...swap });
+  const conflict = await assign().expect(409);
+  assert.equal(conflict.body.swapUnit.id, String(source._id));
+  assert.equal((await MachineryUnit.findById(target._id)).assignedDriver, "Driver Two");
+  await assign({ swapUnitId: conflict.body.swapUnit.id, swapVersion: conflict.body.swapUnit.version }).expect(200);
+  assert.equal((await MachineryUnit.findById(target._id)).assignedDriver, "Driver One");
+  const moved = await MachineryUnit.findById(source._id);
+  assert.equal(moved.assignedDriver, "Driver Two");
+  assert.equal(moved.driverPhone, "222");
+});
+
+test("expense receipts store restricted asset references and require staff access", async (t) => {
+  const media = require("../services/cloudinaryService");
+  const upload = t.mock.method(media, "uploadRestrictedImage", async () => "restricted:png:kimpc/expense-receipts/example");
+  t.mock.method(media, "restrictedImageUrl", async () => "https://example.test/signed");
+  const path = "/api/manager/expenses/EXP-receipt";
+  const expense = { title: "Fuel", category: "Fuel", amount: 500, date: "2099-01-01", image: "data:image/png;base64,AAAA" };
+  const created = await request(app).put(path).set(auth(managerToken)).send(expense).expect(201);
+  assert.match(created.body.image, /^restricted:png:/);
+  assert.equal(upload.mock.callCount(), 1);
+  await request(app).get(path + "/receipt").set(auth(memberToken)).expect(403);
+  await request(app).get(path + "/receipt").set(auth(managerToken)).expect(200, { ok: true, url: "https://example.test/signed" });
+  upload.mock.mockImplementation(async () => { throw new Error("Unavailable"); });
+  await request(app).put(path + "-failed").set(auth(managerToken)).send(expense).expect(503);
+  assert.equal(await mongoose.model("Expense").countDocuments({ id: "EXP-receipt-failed" }), 0);
+});
+
+test("expense ledger persists edits, imports once, and keeps voided history", async () => {
+  const path = "/api/manager/expenses/EXP-test";
+  const expense = { title: "Fuel", category: "Fuel", amount: 500, date: "2099-01-01" };
+  await request(app).put(path).set(auth(memberToken)).send(expense).expect(403);
+  const created = await request(app).put(path).set(auth(managerToken)).send(expense).expect(201);
+  assert.equal(created.body.id, "EXP-test");
+  const updated = await request(app).put(path).set(auth(managerToken))
+    .send({ ...expense, amount: 600, revision: created.body.updatedAt }).expect(200);
+  const duplicate = await request(app).put(path).set(auth(managerToken))
+    .send({ ...expense, importing: true }).expect(200);
+  assert.equal(duplicate.body.amount, updated.body.amount);
+  await request(app).post(path + "/voids").set(auth(managerToken)).send({ reason: "Wrong entry" }).expect(200);
+  const active = await request(app).get("/api/manager/expenses").set(auth(managerToken)).expect(200);
+  assert.deepEqual(active.body, []);
+  const history = await request(app).get("/api/manager/expenses?details=true").set(auth(managerToken)).expect(200);
+  assert.equal(history.body[0].voidReason, "Wrong entry");
+});
+
 test("admin reports filter accounts and count dated payments without voided entries", async () => {
   const admin = await Account.create({ fullName: "Report Admin", email: "report-admin@test.local", passwordHash: "x", role: "admin", emailVerified: true, verificationStatus: "verified" });
   const adminToken = require("../routes/routeHelpers").generateUserToken(admin);
@@ -55,7 +107,7 @@ test("admin reports filter accounts and count dated payments without voided entr
   assert.deepEqual(report.body.payments.map(({ unitId, date, amount }) => ({ unitId, date, amount })), [
     { unitId: "TR-1", date: "2099-01-01", amount: 300 },
   ]);
-  const pdfPath = "/api/admin/reports/export-pdf";
+  const pdfPath = "/api/admin/reports/pdf-exports";
   const document = { title: "Income report", scope: ["All machinery"], headers: ["Date", "Amount (PHP)"],
     rows: Array.from({ length: 100 }, () => ["2099-01-01", 300]), totals: [["Income", 30000]], currencyFrom: 1 };
   await request(app).post(pdfPath).set(auth(managerToken)).send(document).expect(403);
@@ -63,6 +115,7 @@ test("admin reports filter accounts and count dated payments without voided entr
   const exported = await request(app).post(pdfPath).set(auth(adminToken)).send(document).expect("Content-Type", /pdf/).expect(200);
   assert.ok(exported.body.subarray(0, 5).equals(Buffer.from("%PDF-")));
   assert.ok((exported.body.toString("latin1").match(/\/Type \/Page\b/g) || []).length > 1);
+  await request(app).post("/api/admin/reports/pdf-exports").set(auth(adminToken)).send(document).expect("Content-Type", /pdf/).expect(200);
 });
 
 test("concurrent driver updates with the same version: exactly one 200, one 409, winner persisted", async () => {
@@ -158,7 +211,7 @@ test("stale version on approve returns 409 VERSION_CONFLICT and leaves the booki
   await Application.updateOne({ _id: booking._id }, { $set: { managerRemarks: "x" }, $inc: { version: 1 } });
 
   const res = await request(app)
-    .patch(`/api/manager/bookings/${booking._id}/approve`)
+    .patch(`/api/manager/bookings/${booking._id}/approval`)
     .set(auth(managerToken))
     .send({ version: 0 })
     .expect(409);
@@ -182,7 +235,7 @@ test("transaction: POS booking leaves no booking behind when the ledger write fa
   };
   try {
     await request(app)
-      .post("/api/manager/pos-booking")
+      .post("/api/manager/pos-bookings")
       .set(auth(managerToken))
       .send({ farmerName: "Walk In", machineryUnitId: unit.unitId, startDate: date, endDate: date, isPaid: true })
       .expect(500);
@@ -198,7 +251,7 @@ test("concurrent approvals reserve the same machinery unit only once", async () 
     machineryUnitId: "TR-RACE", startDate: "2099-01-01", endDate: "2099-01-02", status: "Pending" };
   const bookings = await Application.create([fields, fields]);
   const results = await Promise.all(bookings.map((booking) => request(app)
-    .patch(`/api/manager/bookings/${booking.id}/approve`).set(auth(managerToken)).send({ version: booking.version })));
+    .patch(`/api/manager/bookings/${booking.id}/approval`).set(auth(managerToken)).send({ version: booking.version })));
   assert.deepEqual(results.map(({ status }) => status).sort(), [200, 409]);
   assert.equal(await Application.countDocuments({ status: "Approved" }), 1);
 });
@@ -210,7 +263,7 @@ test("settlement applies once using the saved rental and rejects deductions with
     memberEmail: "mem@test.local", memberName: "Mem", equipment: "Tractor", startDate: date, endDate: date,
     status: "Checked-Out", totalAmount: 1000,
   });
-  const settle = (body) => request(app).post("/api/manager/pos-settlement").set(auth(managerToken))
+  const settle = (body) => request(app).post("/api/manager/pos-settlements").set(auth(managerToken))
     .send({ rentalId: booking.id, ...body });
   await settle({ repairCost: 50 }).expect(400);
   await settle({}).expect(200);

@@ -333,7 +333,7 @@ export default function Settings() {
     setFeedback("");
 
     try {
-      const response = await api("/member/change-password", {
+      const response = await api("/member/password-changes", {
         method: "POST",
         body: {
           currentPassword: passwords.currentPassword,

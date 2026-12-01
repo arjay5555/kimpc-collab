@@ -13,6 +13,7 @@ const Account = require("./Account");
 const Application = require("./Application");
 const AuditLog = require("./AuditLog");
 const Driver = require("./Driver");
+const Expense = require("./Expense");
 const MachineryUnit = require("./MachineryUnit");
 const MachineryMaintenance = require("./MachineryMaintenance");
 const MachineryUsage = require("./MachineryUsage");
@@ -26,6 +27,7 @@ module.exports = {
   Application,
   AuditLog,
   Driver,
+  Expense,
   MachineryUnit,
   MachineryMaintenance,
   MachineryUsage,

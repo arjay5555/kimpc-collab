@@ -143,7 +143,7 @@ test("developer email link requires confirmation and a verified PIN", async () =
   const endpoint = "/admin/settings/weather";
   const payload = { endpoint, change: { enabled: false } };
   await auth(request(app).post("/api/admin/integrations/dev-auth/request")).send(payload).expect(403);
-  const verified = await auth(request(app).post("/api/admin/verify-pin")).send({ pin }).expect(200);
+  const verified = await auth(request(app).post("/api/admin/pin-verifications")).send({ pin }).expect(200);
   const created = await auth(request(app).post("/api/admin/integrations/dev-auth/request"))
     .send({ ...payload, pinProof: verified.body.deleteToken }).expect(200);
   const link = new URL(developerMail.authorizeUrl);
@@ -157,11 +157,11 @@ test("developer email link requires confirmation and a verified PIN", async () =
 test("PIN lockout survives across verification and change requests", async () => {
   const pin = "523918";
   await Account.updateOne({ email: "adm@test.local" }, { adminPinHash: await bcrypt.hash(pin, 4) });
-  const verify = (attempt) => auth(request(app).post("/api/admin/verify-pin")).send({ pin: attempt });
+  const verify = (attempt) => auth(request(app).post("/api/admin/pin-verifications")).send({ pin: attempt });
   for (let i = 0; i < 4; i++) await verify("827314").expect(400);
   await verify("827314").expect(429);
   await verify(pin).expect(429);
-  await auth(request(app).post("/api/admin/change-pin"))
+  await auth(request(app).post("/api/admin/pin-changes"))
     .send({ currentPin: pin, newPin: "758321", confirmPin: "758321" }).expect(429);
 });
 
@@ -172,7 +172,7 @@ test("archive approval belongs to the issuing admin and records are preserved", 
   const booking = await require("../models/Application").create({
     memberName: "Member", memberEmail: "mem@test.local", equipment: "Tractor", startDate: "2099-01-01", endDate: "2099-01-02",
   });
-  const proof = await auth(request(app).post("/api/admin/verify-pin")).send({ pin, targetEmail: "mem@test.local" }).expect(200);
+  const proof = await auth(request(app).post("/api/admin/pin-verifications")).send({ pin, targetEmail: "mem@test.local" }).expect(200);
   const archive = (token) => auth(request(app).delete("/api/accounts/mem%40test.local"), token).send({ deleteToken: proof.body.deleteToken });
   await archive(generateUserToken(other)).expect(403);
   await archive(adminToken).expect(200);

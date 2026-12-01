@@ -258,7 +258,7 @@ export default function ManagerCalendar() {
 
   async function fetchGoogleCalendarStatus() {
     try {
-      const res = await api("/calendar/status", { skipCache: true });
+      const res = await api("/calendar/connection", { skipCache: true });
       if (res.ok && res.data) {
         setGoogleCalendarStatus(res.data);
         return res.data;
@@ -272,7 +272,7 @@ export default function ManagerCalendar() {
   const handleDisconnectCalendar = async () => {
     if (!window.confirm("Disconnect your Google Calendar from KIMPC? Automatic sync will stop.")) return;
     try {
-      const res = await api("/calendar/disconnect", { method: "POST" });
+      const res = await api("/calendar/disconnections", { method: "POST" });
       if (res.ok) {
         setGoogleCalendarStatus({ connected: false });
         fetchGoogleCalendarStatus();
@@ -288,7 +288,7 @@ export default function ManagerCalendar() {
   const handleSyncNow = async () => {
     setSyncingCalendar(true);
     setCalendarNotice("");
-    const res = await api("/calendar/sync-now", { method: "POST" });
+    const res = await api("/calendar/syncs", { method: "POST" });
     setSyncingCalendar(false);
     if (res.ok) {
       setCalendarNotice(`Sync complete: ${res.data?.syncedBookings || 0} bookings and ${res.data?.syncedMaintenance || 0} records synced.`);

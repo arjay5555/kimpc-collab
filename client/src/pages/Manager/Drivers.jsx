@@ -655,7 +655,7 @@ export default function Drivers() {
       const base64Data = event.target.result;
       setUploadingAvatar(true);
       try {
-        const res = await api("/machinery-units/upload-photo", {
+        const res = await api("/machinery-units/photos", {
           method: "POST",
           body: { image: base64Data, filename: `driver-${Date.now()}` },
         });

@@ -23,6 +23,7 @@ const {
   clean,
   cleanEmail,
   fail,
+  passwordPolicyError,
   generateUserToken,
   requireAdmin,
   nextCooperativeId,
@@ -55,9 +56,8 @@ const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
 const { validatePhone } = require("../utils/phone");
 
-// Temporary in-memory stores for multi-factor admin deletion flow
-const deleteOtpStore = new Map(); // adminEmail -> { code, targetEmail, expiresAt, attempts }
-const authorizedDeletions = new Map(); // token -> { adminEmail, targetEmail, expiresAt }
+// Multi-factor admin deletion flow: OTPs and single-use tokens live in MongoDB (services/pendingAuth.js), not in server memory.
+const pendingAuth = require("../services/pendingAuth");
 
 // ---------- Sequential Cooperative ID ----------
 router.get("/cooperative-id/next", async (req, res) => {
@@ -104,7 +104,8 @@ router.post("/accounts", ...adminOnly, async (req, res) => {
     if (!fullName || !email) return fail(res, 400, "Full name and email are required.");
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(res, 400, "Enter a valid email address.");
     if (!ROLES.includes(role)) return fail(res, 400, "Please select a valid role (Member, Staff/Manager, or Admin).");
-    if (password.length < 6) return fail(res, 400, "Password must be at least 6 characters.");
+    const passwordError = passwordPolicyError(password);
+    if (passwordError) return fail(res, 400, passwordError);
     if (await Account.exists({ email })) return fail(res, 409, "An account already exists for this email address.");
 
     let cooperativeId = clean(req.body.cooperativeId);
@@ -131,7 +132,7 @@ router.post("/accounts", ...adminOnly, async (req, res) => {
       let pinInput = req.body.adminPin ? String(req.body.adminPin).trim() : "";
       if (!pinInput) {
         // Automatically generate a 6-digit one-time PIN if left blank
-        pinInput = String(Math.floor(100000 + Math.random() * 900000));
+        pinInput = String(crypto.randomInt(100000, 1000000));
       }
       if (!/^\d{6}$/.test(pinInput)) {
         return fail(res, 400, "One-time admin PIN must be exactly 6 digits.");
@@ -180,7 +181,7 @@ router.post("/accounts", ...adminOnly, async (req, res) => {
     res.status(201).json(responseJson);
   } catch (error) {
     console.error("Error creating account:", error);
-    res.status(500).json({ error: error.message || "Failed to create account." });
+    res.status(500).json({ error: "Failed to create account." });
   }
 });
 
@@ -360,7 +361,7 @@ router.patch("/accounts/:email", ...adminOnly, async (req, res) => {
 });
 
 // Admin suspends / unsuspends an account
-router.patch("/accounts/:email/suspend", ...adminOnly, async (req, res) => {
+router.patch("/accounts/:email/suspension", ...adminOnly, async (req, res) => {
   try {
     const targetEmail = cleanEmail(req.params.email);
     const adminActor = cleanEmail(req.body.actorEmail || req.headers["x-actor-email"] || "admin");
@@ -403,7 +404,7 @@ router.patch("/accounts/:email/suspend", ...adminOnly, async (req, res) => {
 });
 
 // Admin archives / unarchives (restores) an account
-router.patch("/accounts/:email/archive", ...adminOnly, async (req, res) => {
+router.patch("/accounts/:email/archival", ...adminOnly, async (req, res) => {
   try {
     const targetEmail = cleanEmail(req.params.email);
     const adminActor = cleanEmail(req.body.actorEmail || req.headers["x-actor-email"] || "admin");
@@ -466,7 +467,7 @@ router.get("/admin/pin-status", ...adminOnly, async (req, res) => {
 });
 
 // 2. Set initial 6-digit PIN (for 1st admin or Google admins without a PIN)
-router.post("/admin/set-initial-pin", ...adminOnly, async (req, res) => {
+router.post("/admin/pins", ...adminOnly, async (req, res) => {
   try {
     const email = cleanEmail(req.user.email);
     const newPin = String(req.body.newPin ?? "").trim();
@@ -509,7 +510,7 @@ router.post("/admin/set-initial-pin", ...adminOnly, async (req, res) => {
 });
 
 // 3. Change One-Time Temporary PIN or update PIN
-router.post("/admin/change-pin", ...adminOnly, async (req, res) => {
+router.post("/admin/pin-changes", ...adminOnly, async (req, res) => {
   try {
     const email = cleanEmail(req.user.email);
     const currentPin = String(req.body.currentPin ?? "").trim();
@@ -592,7 +593,7 @@ async function checkAdminPin(admin, pin) {
 const PIN_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
 
 // 4. Verify 6-digit PIN for destructive actions
-router.post("/admin/verify-pin", ...adminOnly, async (req, res) => {
+router.post("/admin/pin-verifications", ...adminOnly, async (req, res) => {
   try {
     const adminEmail = cleanEmail(req.body.adminEmail);
     const pin = String(req.body.pin ?? "").trim();
@@ -628,7 +629,7 @@ router.post("/admin/verify-pin", ...adminOnly, async (req, res) => {
 
     // Generate single-use authorization token
     const deleteToken = crypto.randomUUID();
-    authorizedDeletions.set(deleteToken, {
+    await pendingAuth.saveToken(deleteToken, {
       adminEmail,
       targetEmail,
       purpose: targetEmail ? "account-archive" : "integration-pin",
@@ -757,12 +758,12 @@ router.post("/admin/integrations/dev-auth/request", ...adminOnly, async (req, re
 
     const action = fingerprint(req.body.endpoint, req.body.change);
     if (!action) return fail(res, 400, "Choose an integration change to approve.");
-    const proof = authorizedDeletions.get(req.body.pinProof);
+    const proof = await pendingAuth.readToken(req.body.pinProof);
     if (!proof || proof.purpose !== "integration-pin" || proof.adminEmail !== adminEmail ||
-        proof.tokenVersion !== (req.user.tokenVersion || 0) || proof.expiresAt <= Date.now()) {
+        proof.tokenVersion !== (req.user.tokenVersion || 0) || proof.expiresAt <= Date.now() ||
+        !(await pendingAuth.consumeToken(req.body.pinProof))) {
       return fail(res, 403, "Verify your PIN before requesting developer approval.");
     }
-    authorizedDeletions.delete(req.body.pinProof);
 
     const devEmail = cleanEmail(process.env.SYSTEM_DEVELOPER_EMAIL);
     if (!devEmail) return fail(res, 503, "Developer approval email is not configured.");
@@ -1024,7 +1025,7 @@ router.post("/admin/integrations/dev-auth/deny", async (req, res) => {
 // ---------- MULTI-FACTOR ACCOUNT DELETION VERIFICATION FLOW ----------
 
 // Step 2 Verification: Re-authenticate Admin (Accepts either 6-digit PIN or password)
-router.post("/admin/verify-password", ...adminOnly, async (req, res) => {
+router.post("/admin/password-verifications", ...adminOnly, async (req, res) => {
   try {
     const adminEmail = cleanEmail(req.body.adminEmail);
     const passwordOrPin = String(req.body.pin || req.body.password || "").trim();
@@ -1068,7 +1069,7 @@ router.post("/admin/verify-password", ...adminOnly, async (req, res) => {
     const targetAccount = targetEmail ? await Account.findOne({ email: targetEmail }) : null;
 
     const deleteToken = crypto.randomUUID();
-    authorizedDeletions.set(deleteToken, {
+    await pendingAuth.saveToken(deleteToken, {
       adminEmail,
       targetEmail,
       expiresAt: Date.now() + 5 * 60 * 1000,
@@ -1100,7 +1101,7 @@ router.post("/admin/verify-password", ...adminOnly, async (req, res) => {
 });
 
 // Step 3 Verification: Generate and send OTP to Admin Email
-router.post("/admin/request-delete-otp", ...adminOnly, async (req, res) => {
+router.post("/admin/deletion-otps", ...adminOnly, async (req, res) => {
   try {
     const adminEmail = cleanEmail(req.body.adminEmail);
     const targetEmail = cleanEmail(req.body.targetEmail);
@@ -1114,15 +1115,10 @@ router.post("/admin/request-delete-otp", ...adminOnly, async (req, res) => {
     const target = await Account.findOne({ email: targetEmail });
     if (!target) return fail(res, 404, "Target account does not exist.");
 
-    const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+    const otpCode = String(crypto.randomInt(100000, 1000000));
     const expiresAt = Date.now() + 5 * 60 * 1000; // 5 minutes validity
 
-    deleteOtpStore.set(adminEmail, {
-      code: otpCode,
-      targetEmail,
-      expiresAt,
-      attempts: 0,
-    });
+    await pendingAuth.saveOtp(adminEmail, { code: otpCode, targetEmail, expiresAt });
 
     const emailResult = await sendDeleteOtpEmail({
       toEmail: adminEmail,
@@ -1158,7 +1154,7 @@ router.post("/admin/request-delete-otp", ...adminOnly, async (req, res) => {
 });
 
 // Step 3 Verification (part b): Verify OTP sent to Admin Email
-router.post("/admin/verify-delete-otp", ...adminOnly, async (req, res) => {
+router.post("/admin/deletion-otp-verifications", ...adminOnly, async (req, res) => {
   try {
     const adminEmail = cleanEmail(req.body.adminEmail);
     const targetEmail = cleanEmail(req.body.targetEmail);
@@ -1168,13 +1164,12 @@ router.post("/admin/verify-delete-otp", ...adminOnly, async (req, res) => {
       return fail(res, 400, "Admin email, target email, and 6-digit OTP code are required.");
     }
 
-    const session = deleteOtpStore.get(adminEmail);
+    const session = await pendingAuth.readOtp(adminEmail);
     if (!session) {
       return fail(res, 400, "No active OTP request found. Please request a new verification code.");
     }
 
-    if (Date.now() > session.expiresAt) {
-      deleteOtpStore.delete(adminEmail);
+    if (session.expired) {
       return fail(res, 400, "The verification code has expired. Please request a new one.");
     }
 
@@ -1182,13 +1177,13 @@ router.post("/admin/verify-delete-otp", ...adminOnly, async (req, res) => {
       return fail(res, 400, "Target mismatch for this OTP verification session.");
     }
 
-    session.attempts = (session.attempts || 0) + 1;
-    if (session.attempts > 5) {
-      deleteOtpStore.delete(adminEmail);
+    const attempts = await pendingAuth.countOtpAttempt(adminEmail);
+    if (attempts > 5) {
+      await pendingAuth.clearOtp(adminEmail);
       return fail(res, 400, "Too many failed attempts. Security session terminated.");
     }
 
-    if (session.code !== enteredOtp) {
+    if (!pendingAuth.otpMatches(session, adminEmail, targetEmail, enteredOtp)) {
       await logAudit({
         action: "DELETE_OTP_FAILED",
         actorEmail: adminEmail,
@@ -1201,10 +1196,10 @@ router.post("/admin/verify-delete-otp", ...adminOnly, async (req, res) => {
       return fail(res, 400, "Invalid 6-digit OTP code. Please check your email and try again.");
     }
 
-    deleteOtpStore.delete(adminEmail);
+    await pendingAuth.clearOtp(adminEmail);
 
     const deleteToken = crypto.randomUUID();
-    authorizedDeletions.set(deleteToken, {
+    await pendingAuth.saveToken(deleteToken, {
       adminEmail,
       targetEmail,
       expiresAt: Date.now() + 5 * 60 * 1000,
@@ -1247,11 +1242,11 @@ router.delete("/accounts/:email", ...adminOnly, async (req, res) => {
     const deleteToken = req.body?.deleteToken || req.headers["x-delete-token"];
     const adminActor = cleanEmail(req.body?.adminEmail || req.headers["x-admin-email"] || "admin");
 
-    if (!deleteToken || !authorizedDeletions.has(deleteToken)) {
+    const authData = await pendingAuth.readToken(deleteToken);
+    if (!authData) {
       return fail(res, 403, "Deletion authorization token missing or invalid. Complete admin verification first.");
     }
 
-    const authData = authorizedDeletions.get(deleteToken);
     if (authData.adminEmail !== req.user.email) return fail(res, 403, "This approval belongs to another administrator.");
 
     if (authData.targetEmail !== targetEmail) {
@@ -1269,7 +1264,9 @@ router.delete("/accounts/:email", ...adminOnly, async (req, res) => {
     const role = account.role;
 
     if (account.role === "admin") return fail(res, 403, "Administrator accounts cannot be archived here.");
-    authorizedDeletions.delete(deleteToken);
+    if (!(await pendingAuth.consumeToken(deleteToken))) {
+      return fail(res, 403, "Deletion authorization token missing or invalid. Complete admin verification first.");
+    }
     account.isArchived = true;
     account.archivedAt = new Date();
     account.tokenVersion = (account.tokenVersion || 0) + 1;
@@ -1300,7 +1297,7 @@ router.delete("/accounts/:email", ...adminOnly, async (req, res) => {
 });
 
 // Step 1 of a profile edit: store the changes as "pending".
-router.post("/accounts/:email/profile-update", authenticate, selfOrRoles("admin"), async (req, res) => {
+router.post("/accounts/:email/profile-updates", authenticate, selfOrRoles("admin"), async (req, res) => {
   try {
     const ownerEmail = cleanEmail(req.params.email);
     const account = await Account.findOne({ email: ownerEmail });
@@ -1338,7 +1335,7 @@ router.post("/accounts/:email/profile-update", authenticate, selfOrRoles("admin"
 });
 
 // Step 2: the member confirms, so the pending changes are applied.
-router.post("/accounts/:email/profile-confirm", authenticate, selfOrRoles("admin"), async (req, res) => {
+router.post("/accounts/:email/profile-updates/confirmations", authenticate, selfOrRoles("admin"), async (req, res) => {
   try {
     const ownerEmail = cleanEmail(req.params.email);
     const account = await Account.findOne({ email: ownerEmail });
@@ -1500,7 +1497,7 @@ router.delete("/audit-logs", ...adminOnly, async (req, res) => {
 // ---------- USER IMPERSONATION SYSTEM (ADMIN ONLY) ----------
 
 // POST /api/admin/impersonate/end - Record the end of an administrator impersonation session.
-router.post("/admin/impersonate/end", authenticate, async (req, res) => {
+router.post("/admin/impersonation-endings", authenticate, async (req, res) => {
   try {
     const adminEmail = cleanEmail(req.auth?.impersonatedBy || req.user?.email || "admin");
     const targetEmail = cleanEmail(req.body?.targetEmail);
@@ -1528,7 +1525,7 @@ router.post("/admin/impersonate/end", authenticate, async (req, res) => {
   }
 });
 
-router.post("/admin/impersonate/:userId", requireAdmin, async (req, res) => {
+router.post("/admin/users/:userId/impersonations", requireAdmin, async (req, res) => {
   try {
     const { userId } = req.params;
     const admin = req.admin;

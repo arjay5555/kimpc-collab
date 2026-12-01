@@ -3,6 +3,13 @@ const mongoose = require("mongoose");
 const Account = require("../models/Account");
 
 const JWT_SECRET = require("../config/jwtSecret");
+const { logAccessDenied } = require("../services/auditLogger");
+
+// Every 401/403 from authentication is a security event.
+function deny(req, res, status, body, actor) {
+  logAccessDenied(req, { status, reason: body.error, actor });
+  return res.status(status).json(body);
+}
 const { resolveCoverAccess } = require("../config/managerCoverAccess");
 
 /**
@@ -17,13 +24,13 @@ async function authenticate(req, res, next) {
   }
 
   if (!token) {
-    return res.status(401).json({ error: "Authentication required. Missing Bearer token." });
+    return deny(req, res, 401, { error: "Authentication required. Missing Bearer token." });
   }
 
   try {
     const payload = jwt.verify(token, JWT_SECRET);
     if (!payload.id && !payload.email) {
-      return res.status(401).json({ error: "Invalid or expired authentication token." });
+      return deny(req, res, 401, { error: "Invalid or expired authentication token." });
     }
 
     let account = null;
@@ -39,37 +46,37 @@ async function authenticate(req, res, next) {
     }
 
     if (!account) {
-      return res.status(401).json({ error: "Account not found. Please sign in again." });
+      return deny(req, res, 401, { error: "Account not found. Please sign in again." });
     }
 
     if (account.isSuspended) {
-      return res.status(403).json({ error: "Your account has been suspended.", reason: account.suspensionReason });
+      return deny(req, res, 403, { error: "Your account has been suspended.", reason: account.suspensionReason });
     }
 
     if (account.isArchived) {
-      return res.status(403).json({ error: "Your account is archived. Contact administrator." });
+      return deny(req, res, 403, { error: "Your account is archived. Contact administrator." });
     }
 
     if ((Number(payload.tokenVersion) || 0) !== (Number(account.tokenVersion) || 0)) {
-      return res.status(401).json({ error: "Your session has expired due to a security update. Please sign in again." });
+      return deny(req, res, 401, { error: "Your session has expired due to a security update. Please sign in again." });
     }
 
     const passwordChangeOnly = payload.passwordChangeOnly === true;
     if ((passwordChangeOnly || account.mustChangePassword) &&
-        (!passwordChangeOnly || req.method !== "POST" || !/^\/api\/auth\/change-password\/?$/.test(req.originalUrl.split("?")[0]))) {
-      return res.status(403).json({ error: "Change your temporary password before opening the portal." });
+        (!passwordChangeOnly || req.method !== "POST" || !/^\/api\/me\/password-changes\/?$/.test(req.originalUrl.split("?")[0]))) {
+      return deny(req, res, 403, { error: "Change your temporary password before opening the portal." });
     }
 
     // Manager cover granted, changed, revoked or expired since sign-in: force a fresh login so the portal matches.
     const covering = Account.hasActiveManagerCover(account);
     const coverAt = covering ? new Date(account.managerCover.assignedAt).getTime() || 0 : undefined;
     if ((payload.role && payload.role !== Account.effectiveRole(account)) || (covering && Number(payload.coverAt) !== coverAt)) {
-      return res.status(401).json({ error: "Your access level has changed. Please sign in again." });
+      return deny(req, res, 401, { error: "Your access level has changed. Please sign in again." });
     }
     if (covering) {
       const path = req.originalUrl.split("?")[0].replace(/^\/api(?=\/)/, "");
       const access = resolveCoverAccess(account.managerCover.permissions, req.method, path);
-      if (access.deny) return res.status(403).json({ error: access.deny });
+      if (access.deny) return deny(req, res, 403, { error: access.deny });
       if (access.role) {
         account.role = access.role;
         account.unmarkModified("role"); // in-memory only; a later req.user.save() must not persist it
@@ -86,7 +93,7 @@ async function authenticate(req, res, next) {
     return next();
   } catch (error) {
     if (error.name === "JsonWebTokenError" || error.name === "TokenExpiredError") {
-      return res.status(401).json({ error: "Invalid or expired authentication token. Please sign in again." });
+      return deny(req, res, 401, { error: "Invalid or expired authentication token. Please sign in again." });
     }
     return next(error);
   }

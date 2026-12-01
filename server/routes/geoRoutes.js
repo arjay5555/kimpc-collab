@@ -67,7 +67,8 @@ router.put("/depot", requireAdmin, async (req, res) => {
       message: "KIMPC Office / Motor Pool Depot location updated successfully.",
     });
   } catch (err) {
-    res.status(500).json({ ok: false, error: err.message || "Failed to update depot location." });
+    console.error("[geo] depot update failed:", err.message);
+    res.status(500).json({ ok: false, error: "Failed to update depot location." });
   }
 });
 
@@ -98,7 +99,8 @@ router.post("/depot/reset", requireAdmin, async (req, res) => {
       message: "KIMPC Office / Motor Pool Depot reset to system default.",
     });
   } catch (err) {
-    res.status(500).json({ ok: false, error: err.message || "Failed to reset depot location." });
+    console.error("[geo] depot reset failed:", err.message);
+    res.status(500).json({ ok: false, error: "Failed to reset depot location." });
   }
 });
 
@@ -110,7 +112,8 @@ router.get("/psgc/municipalities", async (req, res) => {
     const municipalities = await geoService.getMunicipalities(req.query.provinceCode);
     res.json({ ok: true, municipalities });
   } catch (err) {
-    res.status(502).json({ ok: false, error: err.message || "Failed to load municipalities." });
+    console.error("[geo] PSGC municipalities failed:", err.message);
+    res.status(502).json({ ok: false, error: "Failed to load municipalities." });
   }
 });
 
@@ -122,14 +125,15 @@ router.get("/psgc/barangays", async (req, res) => {
     const barangays = await geoService.getBarangays(req.query.municipalityCode);
     res.json({ ok: true, barangays });
   } catch (err) {
-    res.status(502).json({ ok: false, error: err.message || "Failed to load barangays." });
+    console.error("[geo] PSGC barangays failed:", err.message);
+    res.status(502).json({ ok: false, error: "Failed to load barangays." });
   }
 });
 
 /**
  * GET /api/geo/geocode?q=Ninoy+Aquino,+Kalilangan,+Bukidnon
  */
-router.get("/geocode", async (req, res) => {
+router.get("/locations", async (req, res) => {
   try {
     const q = String(req.query.q || "").trim();
     if (q.length < 2) {
@@ -138,14 +142,15 @@ router.get("/geocode", async (req, res) => {
     const results = await geoService.geocodeAddress(q);
     res.json({ ok: true, results });
   } catch (err) {
-    res.status(502).json({ ok: false, error: err.message || "Failed to search address." });
+    console.error("[geo] address search failed:", err.message);
+    res.status(502).json({ ok: false, error: "Failed to search address." });
   }
 });
 
 /**
  * GET /api/geo/reverse?lat=7.82&lng=124.73
  */
-router.get("/reverse", async (req, res) => {
+router.get("/addresses", async (req, res) => {
   try {
     const result = await geoService.reverseGeocode(req.query.lat, req.query.lng);
     res.json({ ok: true, result });
@@ -158,7 +163,7 @@ router.get("/reverse", async (req, res) => {
  * POST /api/geo/route
  * Body: { lat, lng }
  */
-router.post("/route", async (req, res) => {
+router.post("/routes", async (req, res) => {
   try {
     const { lat, lng } = req.body || {};
     const route = await geoService.calculateDeliveryRoute(lat, lng);

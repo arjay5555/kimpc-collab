@@ -148,7 +148,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   const login = async (identifier, password, recaptchaToken = "", rememberMe = false) => {
-    const res = await api("/login", {
+    const res = await api("/sessions", {
       method: "POST",
       body: { identifier, password, recaptchaToken, rememberMe: Boolean(rememberMe) },
     });
@@ -156,7 +156,7 @@ export function AuthProvider({ children }) {
   };
 
   const register = async (payload) => {
-    const res = await api("/register", {
+    const res = await api("/registrations", {
       method: "POST",
       body: payload,
     });
@@ -172,7 +172,7 @@ export function AuthProvider({ children }) {
   };
 
   const forgotPassword = async (identifier) => {
-    const res = await api("/auth/forgot-password-request", {
+    const res = await api("/password-resets", {
       method: "POST",
       body: { identifier },
     });

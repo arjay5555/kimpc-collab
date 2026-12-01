@@ -6,7 +6,6 @@ import { accessFor, getCoverPermissions } from "../../services/coverAccess";
 import { useAuth } from "../../context/AuthContext";
 import { api, getCachedApiData } from "../../services/api";
 import { listCashMovements, toValidDate } from "../../utils/paymentSummary";
-import { readStoredExpenses } from "../../utils/expenseStorage";
 import BookingSchedule from "../../components/BookingSchedule";
 import MachineryPodium from "../../components/MachineryPodium";
 import ManagerSidebar from "../../components/ManagerSidebar";
@@ -111,7 +110,12 @@ export default function ManagerDashboard() {
   const [loadError, setLoadError] = useState("");
 
   // Chart period selectors
-  const [expenses] = useState(() => readStoredExpenses() ?? []);
+  const [expenses, setExpenses] = useState([]);
+  useEffect(() => {
+    api("/manager/expenses", { storeCache: false }).then(({ ok, data, isOffline }) => {
+      if (ok && !isOffline && Array.isArray(data)) setExpenses(data);
+    });
+  }, []);
   const [rentStatusPeriod, setRentStatusPeriod] = useState("year");
   const [bookingsYearMode, setBookingsYearMode] = useState("year");
 

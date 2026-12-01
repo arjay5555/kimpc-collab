@@ -1,6 +1,7 @@
 import React from "react";
 import { Link, NavLink, matchPath, useLocation } from "react-router-dom";
 import PremiumIcon from "./PremiumIcon";
+import "../styles/manager-portal.css";
 import { systemSettingsBase, systemSettingsPages } from "../pages/Admin/systemSettingsPages";
 import { useAuth } from "../context/AuthContext";
 import { useAdminNotificationPreferences } from "../utils/adminNotificationPreferences";
@@ -55,7 +56,7 @@ export default function AdminSidebar() {
     <SidebarDrawerBackdrop open={drawerOpen} />
     <aside
       id={SIDEBAR_DRAWER_ID}
-      className={`wz-sidebar ${drawerOpen ? "is-open" : ""} ${preferences.compactSidebar ? "wz-sidebar--compact" : ""}`}
+      className={`wz-sidebar wz-admin-sidebar ${drawerOpen ? "is-open" : ""} ${preferences.compactSidebar ? "wz-sidebar--compact" : ""}`}
       aria-label="Main navigation"
       onClick={(e) => { if (e.target.closest("a")) setSidebarDrawerOpen(false); }}
     >

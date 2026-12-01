@@ -1367,7 +1367,7 @@ export default function BookingApprovals() {
     }
     setFeedback({ message: "Granting cancellation request...", isError: false });
     try {
-      const res = await api(`/applications/${rawId}/grant-cancellation`, { method: "POST", body: { version: versionOf(rawId) } });
+      const res = await api(`/applications/${rawId}/cancellation-requests/approvals`, { method: "POST", body: { version: versionOf(rawId) } });
       if (res.ok) {
         setFeedback({ message: "Cancellation request granted. Booking marked as Cancelled.", isError: false });
         setViewingBooking(null);
@@ -1387,7 +1387,7 @@ export default function BookingApprovals() {
     }
     setFeedback({ message: "Declining cancellation request...", isError: false });
     try {
-      const res = await api(`/applications/${rawId}/decline-cancellation`, { method: "POST", body: { version: versionOf(rawId) } });
+      const res = await api(`/applications/${rawId}/cancellation-requests/rejections`, { method: "POST", body: { version: versionOf(rawId) } });
       if (res.ok) {
         setFeedback({ message: "Cancellation request declined. Booking reverted to Approved.", isError: false });
         setViewingBooking(null);
@@ -1625,7 +1625,7 @@ export default function BookingApprovals() {
     if (!targetId) return;
     setViewingOcrScanning(true);
     setViewingOcrError("");
-    const res = await api(`/applications/${encodeURIComponent(targetId)}/scan-gcash`, {
+    const res = await api(`/applications/${encodeURIComponent(targetId)}/payments/receipt-scans`, {
       method: "POST",
     });
     setViewingOcrScanning(false);
