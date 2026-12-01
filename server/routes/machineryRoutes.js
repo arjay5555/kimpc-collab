@@ -22,6 +22,7 @@ const { clean, fail, isSameMachineryMatch } = require("./routeHelpers");
 const { assertVersion, saveVersioned, rethrowConcurrency } = require("../utils/concurrency");
 
 const JWT_SECRET = require("../config/jwtSecret");
+const { verifyToken } = require("../config/jwt");
 
 /**
  * Optional authentication helper: identifies user role if Bearer token present.
@@ -673,7 +674,6 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
     // Auto-seeding disabled so cooperative manager can manage authentic KIMPC machinery units cleanly.
 
     const {
-      search,
       type,
       category,
       condition,
@@ -681,6 +681,9 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
       page = 1,
       limit = 0, // 0 returns all
     } = req.query;
+    // M9: coerce arrays to first value; escape regex special chars; cap length.
+    const rawSearch = Array.isArray(req.query.search) ? req.query.search[0] : req.query.search;
+    const search = String(rawSearch || "").slice(0, 100);
 
     const filter = { isArchived: { $ne: true } };
     const isManagerOrAdmin = req.user && (req.user.role === "manager" || req.user.role === "admin");
@@ -781,6 +784,7 @@ router.get("/machinery-units", optionalAuth, async (req, res) => {
       units = units.map((u) => {
         delete u.acquisitionCost;
         delete u.notes;
+        delete u.driverPhone; // staff contact data; a member's own booking carries its driver's phone
         return u;
       });
     }
@@ -889,6 +893,7 @@ router.get("/machinery-units/:id", optionalAuth, async (req, res) => {
     if (!isManagerOrAdmin) {
       delete normalized.acquisitionCost;
       delete normalized.notes;
+      delete normalized.driverPhone;
     }
 
     // Attach maintenance records from MachineryMaintenance collection

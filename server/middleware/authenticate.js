@@ -11,6 +11,7 @@ function deny(req, res, status, body, actor) {
   return res.status(status).json(body);
 }
 const { resolveCoverAccess } = require("../config/managerCoverAccess");
+const { verifyToken } = require("../config/jwt");
 
 /**
  * Middleware to authenticate requests via Bearer JWT token.
@@ -28,7 +29,7 @@ async function authenticate(req, res, next) {
   }
 
   try {
-    const payload = jwt.verify(token, JWT_SECRET);
+    const payload = verifyToken(token);
     if (!payload.id && !payload.email) {
       return deny(req, res, 401, { error: "Invalid or expired authentication token." });
     }

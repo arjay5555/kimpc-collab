@@ -66,6 +66,8 @@ const apiLimiter = rateLimit({
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: { error: "Too many requests. Please slow down and try again shortly." },
+  // Same opt-in switch as middleware/rateLimit.js (used only by the isolated QA harness).
+  skip: () => process.env.RATE_LIMIT_DISABLED === "true",
 });
 const credentialLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -73,6 +75,8 @@ const credentialLimiter = rateLimit({
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: { error: "Too many attempts. Please wait 15 minutes and try again." },
+  // Same opt-in switch as middleware/rateLimit.js (used only by the isolated QA harness).
+  skip: () => process.env.RATE_LIMIT_DISABLED === "true",
 });
 const CREDENTIAL_PATHS = [
   // Credential, OTP and PIN endpoints share one strict limiter.

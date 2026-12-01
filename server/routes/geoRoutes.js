@@ -8,10 +8,7 @@ const geoService = require("../services/geoService");
 const { getSystemSetting } = require("../models/SystemSetting");
 const { requireAdmin, setSystemSetting } = require("./routeHelpers");
 
-/**
- * GET /api/geo/depot
- * Returns KIMPC Motor Pool coordinates and ORS routing availability.
- */
+// Public: used by registration and settings forms before login.
 router.get("/depot", async (req, res) => {
   try {
     const depot = await geoService.getEffectiveDepot();
@@ -117,9 +114,6 @@ router.get("/psgc/municipalities", async (req, res) => {
   }
 });
 
-/**
- * GET /api/geo/psgc/barangays?municipalityCode=101307000
- */
 router.get("/psgc/barangays", async (req, res) => {
   try {
     const barangays = await geoService.getBarangays(req.query.municipalityCode);

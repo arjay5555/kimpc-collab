@@ -117,5 +117,5 @@ test("noun-style credential aliases share the credential rate limit", async () =
   }
   assert.ok(limited, "expected 429 after 30 requests to /api/password-resets");
   assert.equal(limited.body.ok, false);
-  assert.match(limited.body.error, /Too many attempts/);
+  assert.match(limited.body.error, /Too many password reset requests/);
 });

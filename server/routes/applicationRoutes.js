@@ -31,6 +31,16 @@ const {
   isSameMachineryMatch,
 } = require("./routeHelpers");
 const {
+  findBookingConflict,
+  findUnitBlocker,
+  parseHectares,
+  checkMinimumHectares,
+  unitRatePerHectare,
+  unitLockKey,
+  withUnitLock,
+  UnitLockBusyError,
+} = require("../utils/bookingGuards");
+const {
   round2,
   computePaymentSummary,
   syncApplicationFinancials,
@@ -182,7 +192,9 @@ router.post("/applications", authenticate, async (req, res) => {
     const machineryUnitId = clean(req.body.machineryUnitId);
     const startDate = clean(req.body.startDate);
     const endDate = clean(req.body.endDate);
-    const hectares = Math.max(0.1, Number(req.body.hectares) || 1);
+    const parsedHectares = parseHectares(req.body.hectares);
+    if (parsedHectares.error) return fail(res, 400, parsedHectares.error);
+    const hectares = parsedHectares.value;
     const bookingType = clean(req.body.bookingType).toLowerCase() || "hectare";
     const farmLocation = clean(req.body.farmLocation || req.body.location);
     const farmFormattedAddress = clean(req.body.farmFormattedAddress || farmLocation);
@@ -240,36 +252,30 @@ router.post("/applications", authenticate, async (req, res) => {
             `Cannot book machinery unit "${targetUnit.unitId || equipment}": Unit is currently ${cond}.`
           );
         }
+        const minError = checkMinimumHectares(targetUnit, hectares);
+        if (minError) return fail(res, 400, minError);
       }
     }
 
     // Automatic Maintenance Overlap Protection:
-    const overlappingMaints = await MachineryMaintenance.find({
-      status: { $in: ["Out of Service", "In Repair", "Scheduled Maintenance"] },
+    const maintenanceBlocker = await findUnitBlocker({
+      unitId: machineryUnitId || targetUnit?.unitId,
+      equipment,
+      startDate,
+      endDate,
     });
-    const maintenanceConflict = overlappingMaints.find((m) =>
-      isSameMachineryMatch(m.equipmentUnitId, m.equipmentName, machineryUnitId, equipment) &&
-      m.startDate <= endDate &&
-      m.endDate >= startDate
-    );
-
-    if (maintenanceConflict) {
-      return fail(
-        res,
-        409,
-        `Cannot book "${equipment}": Unit is scheduled for ${maintenanceConflict.maintenanceType} from ${maintenanceConflict.startDate} to ${maintenanceConflict.endDate}.`
-      );
+    if (maintenanceBlocker) {
+      return fail(res, maintenanceBlocker.status, `Cannot book: ${maintenanceBlocker.error}`);
     }
 
-    // Quantity: 1 Enforcement — Cannot book an already APPROVED or CHECKED-OUT machinery unit
-    const overlappingBookings = await Application.find({
-      status: { $in: ["Approved", "Checked-Out"] },
-      startDate: { $lte: endDate },
-      endDate: { $gte: startDate },
+    // Quantity: 1 per unit. Only bookings that hold the slot (Approved / Checked-Out /
+    // Cancellation Requested) block a new request; Pending requests do not (rule R1).
+    const bookingConflict = await findBookingConflict({
+      unitId: machineryUnitId || targetUnit?.unitId,
+      equipment,
+      startDate,
+      endDate,
     });
-    const bookingConflict = overlappingBookings.find((b) =>
-      isSameMachineryMatch(b.machineryUnitId, b.equipment, machineryUnitId, equipment)
-    );
 
     if (bookingConflict) {
       return fail(
@@ -391,54 +397,82 @@ router.post("/applications", authenticate, async (req, res) => {
       },
     ];
 
-    const application = await Application.create({
-      memberEmail: memberEmail || "walkin@kimpc.test",
-      memberName: memberName || "Cooperative Member",
-      equipment,
-      machineryUnitId: machineryUnitId || targetUnit?.unitId || "",
-      machineryModel,
-      imageUrl: targetUnit?.imageUrl || (Array.isArray(targetUnit?.photos) && targetUnit?.photos[0]) || "",
-      clientAvatar: memberAccount?.avatar || "",
-      assignedDriver,
-      driverPhone,
-      startDate,
-      endDate,
-      bookingType: "hectare",
-      hectares,
-      ratePerHectare,
-      totalAmount,
-      paymentTerms: paymentConfig.bookingPaymentTerms(paymentSettings, startDate),
-      farmLocation,
-      farmCoordinates,
-      farmFormattedAddress,
-      deliveryDistanceKm,
-      estimatedTravelMinutes,
-      status: "Pending",
-      paymentStatus: "Pending",
-      paymentAmount: 0,
-      paymentMethod,
-      cashPaymentOption,
-      gcashProof,
-      ...(gcashOcr ? { gcashOcr } : {}),
-      ...(verifiedGcashReference ? { verifiedGcashReference } : {}),
-      receiptNo,
-      paymentHistory: [],
-      refunds: [],
-      isWalkIn: Boolean(req.body.isWalkIn),
-      farmerPhone: memberPhone,
-      memberPhone,
-      clientPhone: memberPhone,
-      timeline: initialTimeline,
-      financials: {
-        dailyRate: ratePerHectare,
-        ratePerHectare,
+    // Bug #4: the duplicate check and the insert run under one per-member, per-machine lock, so a
+    // double-submitted (or re-clicked) request cannot create a second active booking.
+    const bookingUnitId = machineryUnitId || targetUnit?.unitId || "";
+    const duplicateKey = memberEmail
+      ? `member:${memberEmail}:${unitLockKey({ machineryUnitId: bookingUnitId, equipment })}`
+      : "";
+    const created = await withUnitLock(duplicateKey, async () => {
+      if (memberEmail) {
+        const mine = await Application.find({
+          memberEmail,
+          status: { $in: ["Pending", "Approved", "Checked-Out", "Cancellation Requested"] },
+          startDate: { $lte: endDate },
+          endDate: { $gte: startDate },
+        }).select("machineryUnitId equipment startDate endDate status").lean();
+        const duplicate = mine.find((b) => isSameMachineryMatch(b.machineryUnitId, b.equipment, bookingUnitId, equipment));
+        if (duplicate) return { duplicate };
+      }
+      const doc = await Application.create({
+        memberEmail: memberEmail || "walkin@kimpc.test",
+        memberName: memberName || "Cooperative Member",
+        equipment,
+        machineryUnitId: machineryUnitId || targetUnit?.unitId || "",
+        machineryModel,
+        imageUrl: targetUnit?.imageUrl || (Array.isArray(targetUnit?.photos) && targetUnit?.photos[0]) || "",
+        clientAvatar: memberAccount?.avatar || "",
+        assignedDriver,
+        driverPhone,
+        startDate,
+        endDate,
+        bookingType: "hectare",
         hectares,
-        totalPaid: 0,
-        refundAmount: 0,
+        ratePerHectare,
+        totalAmount,
+        paymentTerms: paymentConfig.bookingPaymentTerms(paymentSettings, startDate),
+        farmLocation,
+        farmCoordinates,
+        farmFormattedAddress,
+        deliveryDistanceKm,
+        estimatedTravelMinutes,
+        status: "Pending",
+        paymentStatus: "Pending",
+        paymentAmount: 0,
         paymentMethod,
-        isSettled: false,
-      },
+        cashPaymentOption,
+        gcashProof,
+        ...(gcashOcr ? { gcashOcr } : {}),
+        ...(verifiedGcashReference ? { verifiedGcashReference } : {}),
+        receiptNo,
+        paymentHistory: [],
+        refunds: [],
+        isWalkIn: isStaff ? Boolean(req.body.isWalkIn) : false,
+        farmerPhone: memberPhone,
+        memberPhone,
+        clientPhone: memberPhone,
+        timeline: initialTimeline,
+        financials: {
+          dailyRate: ratePerHectare,
+          ratePerHectare,
+          hectares,
+          totalPaid: 0,
+          refundAmount: 0,
+          paymentMethod,
+          isSettled: false,
+        },
+      });
+      return { application: doc };
     });
+    if (created.duplicate) {
+      const d = created.duplicate;
+      return fail(
+        res,
+        409,
+        `You already have a ${String(d.status).toLowerCase()} booking for "${equipment}" from ${d.startDate} to ${d.endDate}.`
+      );
+    }
+    const { application } = created;
 
     await logAudit({
       action: "BOOKING_REQUESTED",
@@ -484,6 +518,7 @@ router.post("/applications", authenticate, async (req, res) => {
 
     res.status(201).json(application);
   } catch (error) {
+    if (error instanceof UnitLockBusyError) return fail(res, 409, error.message);
     if (error.code === 11000 && error.keyPattern?.verifiedGcashReference) {
       return fail(res, 409, "This GCash receipt reference has already been used.");
     }
@@ -859,7 +894,7 @@ const handleApplicationUpdate = async (req, res) => {
         );
       }
 
-      const newEquipment = clean(req.body.equipment || existing.equipment);
+      let newEquipment = clean(req.body.equipment || existing.equipment);
       const newStartDate = clean(req.body.startDate || existing.startDate);
       const newEndDate = clean(req.body.endDate || existing.endDate);
 
@@ -886,57 +921,70 @@ const handleApplicationUpdate = async (req, res) => {
         if (hectareDayError) return fail(res, 400, hectareDayError);
       }
 
-      // Automatic Maintenance Overlap Protection
-      const maintenanceConflict = await MachineryMaintenance.findOne({
-        equipmentName: { $regex: new RegExp(newEquipment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") },
-        status: { $in: ["Out of Service", "In Repair", "Scheduled Maintenance"] },
-        startDate: { $lte: newEndDate },
-        endDate: { $gte: newStartDate },
-      });
-
-      if (maintenanceConflict) {
-        return fail(
-          res,
-          409,
-          `Equipment "${newEquipment}" is currently Out of Service for ${maintenanceConflict.maintenanceType} (${maintenanceConflict.startDate} to ${maintenanceConflict.endDate}). Bookings are temporarily blocked for these dates.`
-        );
+      // QA BUG-09: switching equipment resolves the new unit, so the unit id, price and
+      // conflict checks all follow the machine the member actually picked.
+      const requestedUnitId = clean(req.body.machineryUnitId);
+      const isEquipmentChanged =
+        newEquipment.toLowerCase() !== String(existing.equipment || "").trim().toLowerCase() ||
+        Boolean(requestedUnitId && requestedUnitId !== clean(existing.machineryUnitId));
+      let newUnit = null;
+      if (isEquipmentChanged) {
+        newUnit = await MachineryUnit.findOne(requestedUnitId ? { unitId: requestedUnitId } : { name: newEquipment });
+        if (!newUnit) return fail(res, 404, "Selected machinery unit was not found.");
+        newEquipment = clean(newUnit.name) || newEquipment;
       }
+      const newUnitId = isEquipmentChanged ? clean(newUnit.unitId) : clean(existing.machineryUnitId);
+
+      // QA BUG-15 / BUG-19: reject invalid hectares and enforce the unit's minimum.
+      let newHectares = Number(existing.hectares) || 1;
+      if (req.body.hectares !== undefined) {
+        const parsed = parseHectares(req.body.hectares);
+        if (parsed.error) return fail(res, 400, parsed.error);
+        newHectares = parsed.value;
+      }
+      if (isEquipmentChanged || req.body.hectares !== undefined) {
+        const unitForMin =
+          newUnit ||
+          (await MachineryUnit.findOne(newUnitId ? { unitId: newUnitId } : { name: newEquipment }).lean());
+        const minError = checkMinimumHectares(unitForMin, newHectares);
+        if (minError) return fail(res, 400, minError);
+      }
+
+      // Unit condition (only for a newly chosen unit) + maintenance windows
+      const editBlocker = await findUnitBlocker({
+        unit: isEquipmentChanged ? newUnit : null,
+        unitId: newUnitId,
+        equipment: newEquipment,
+        startDate: newStartDate,
+        endDate: newEndDate,
+      });
+      if (editBlocker) return fail(res, editBlocker.status, `Cannot update booking: ${editBlocker.error}`);
 
       const previousEquipment = existing.equipment;
       const previousDates = `${existing.startDate} – ${existing.endDate}`;
       const previousLocation = existing.farmLocation;
 
-      const isEquipmentChanged = newEquipment.toLowerCase() !== String(existing.equipment || "").trim().toLowerCase();
-      let newUnit = null;
-      if (isEquipmentChanged) {
-        newUnit = await MachineryUnit.findOne({ name: newEquipment });
-        if (!newUnit) return fail(res, 404, `Machinery "${newEquipment}" was not found.`);
-        const newUnitCond = newUnit.operatingCondition || newUnit.status;
-        if (["Under Maintenance", "Maintenance", "Repair", "Retired", "Dispose"].includes(newUnitCond)) {
-          return fail(res, 400, `Cannot book "${newEquipment}": unit is currently ${newUnitCond}.`);
-        }
-      }
-
       const isDatesChanged = newStartDate !== existing.startDate || newEndDate !== existing.endDate;
       if (isDatesChanged || isEquipmentChanged) {
-        // Enforce conflict checking when rescheduling or switching machinery
-        const overlappingBookings = await Application.find({
-          _id: { $ne: existing._id },
-          status: { $in: ["Pending", "Approved", "Checked-Out"] },
-          startDate: { $lte: newEndDate },
-          endDate: { $gte: newStartDate },
+        // QA BUG-16 / rule R1: only bookings that hold the slot block a reschedule; other
+        // members' Pending requests do not.
+        const conflict = await findBookingConflict({
+          unitId: newUnitId,
+          equipment: newEquipment,
+          startDate: newStartDate,
+          endDate: newEndDate,
+          excludeId: existing._id,
         });
-        const conflict = overlappingBookings.find((b) =>
-          isSameMachineryMatch(b.machineryUnitId, b.equipment, newUnit ? newUnit.unitId : existing.machineryUnitId, newEquipment)
-        );
         if (conflict) {
           return fail(
             res,
             409,
-            `Cannot reschedule to these dates: Machinery "${newEquipment}" is already booked by another reservation from ${conflict.startDate} to ${conflict.endDate}. Please choose different dates.`
+            `Cannot update booking: Machinery "${newEquipment}" is already reserved from ${conflict.startDate} to ${conflict.endDate}. Please choose different dates or another machine.`
           );
         }
+      }
 
+      if (isDatesChanged) {
         existing.rescheduledAt = new Date();
         if (!existing.rescheduleHistory) existing.rescheduleHistory = [];
         existing.rescheduleHistory.push({
@@ -959,11 +1007,14 @@ const handleApplicationUpdate = async (req, res) => {
       }
 
       existing.equipment = newEquipment;
-      if (newUnit) {
-        existing.machineryUnitId = newUnit.unitId;
-        const newRate = Number(newUnit.memberRate) || Number(newUnit.ratePerHectare) || 2500;
+      existing.machineryUnitId = newUnitId;
+      if (isEquipmentChanged) {
+        const unitBrandModel = [newUnit.brand, newUnit.model].map((s) => clean(s)).filter(Boolean).join(" ");
+        existing.machineryModel = clean(unitBrandModel || newUnit.name);
+        existing.imageUrl = newUnit.imageUrl || (Array.isArray(newUnit.photos) && newUnit.photos[0]) || "";
+        const newRate = unitRatePerHectare(newUnit) || 2500;
         existing.ratePerHectare = newRate;
-        existing.totalAmount = Math.round(newRate * (existing.hectares || 1));
+        existing.totalAmount = Math.round(newRate * newHectares);
         if (!existing.financials) existing.financials = {};
         existing.financials.ratePerHectare = newRate;
         syncApplicationFinancials(existing);
@@ -1000,8 +1051,8 @@ const handleApplicationUpdate = async (req, res) => {
       if (req.body.bookingType) {
         existing.bookingType = clean(req.body.bookingType);
       }
-      if (req.body.hectares !== undefined) {
-        existing.hectares = Math.max(0.1, Number(req.body.hectares) || 1);
+      if (req.body.hectares !== undefined || isEquipmentChanged) {
+        existing.hectares = newHectares;
         const rate = existing.ratePerHectare || existing.financials?.ratePerHectare || existing.financials?.dailyRate || 2500;
         existing.totalAmount = Math.round(rate * existing.hectares);
         if (!existing.financials) existing.financials = {};
@@ -1067,16 +1118,33 @@ const handleApplicationUpdate = async (req, res) => {
     }
 
     // If approving, enforce that no other booking is already approved on overlapping dates (Quantity: 1)
-    if (newStatus === "Approved") {
-      const overlappingBookings = await Application.find({
-        _id: { $ne: existing._id },
-        status: { $in: ["Approved", "Checked-Out"] },
-        startDate: { $lte: existing.endDate },
-        endDate: { $gte: existing.startDate },
+    // reserveMachinery re-checks this inside a transaction at save time, so concurrent approvals for the
+    // same unit are serialised (QA BUG-06).
+    if (newStatus === "Approved" && existing.status !== "Approved") {
+      // QA BUG-11: the unit may have broken down or been scheduled for maintenance after the
+      // member submitted the request.
+      const approvalUnit = await MachineryUnit.findOne(
+        existing.machineryUnitId ? { unitId: existing.machineryUnitId } : { name: existing.equipment }
+      ).lean();
+      const approvalBlocker = await findUnitBlocker({
+        unit: approvalUnit,
+        unitId: existing.machineryUnitId,
+        equipment: existing.equipment,
+        startDate: existing.startDate,
+        endDate: existing.endDate,
       });
-      const existingConflict = overlappingBookings.find((b) =>
-        isSameMachineryMatch(b.machineryUnitId, b.equipment, existing.machineryUnitId, existing.equipment)
-      );
+      if (approvalBlocker) {
+        return fail(res, approvalBlocker.status, `Cannot approve: ${approvalBlocker.error}`);
+      }
+    }
+    if (newStatus === "Approved") {
+      const existingConflict = await findBookingConflict({
+        unitId: existing.machineryUnitId,
+        equipment: existing.equipment,
+        startDate: existing.startDate,
+        endDate: existing.endDate,
+        excludeId: existing._id,
+      });
       if (existingConflict) {
         return fail(
           res,
@@ -1295,6 +1363,8 @@ const handleApplicationUpdate = async (req, res) => {
   }
 };
 
+// Approvals are serialised by reserveMachinery (services/reservationGuard), which re-checks
+// availability inside a transaction before saving (QA BUG-06).
 router.patch("/applications/:id", authenticate, handleApplicationUpdate);
 router.put("/applications/:id", authenticate, handleApplicationUpdate);
 
@@ -1621,6 +1691,14 @@ router.post("/applications/:id/cancellation-requests/rejections", authManager, a
     const existing = await Application.findById(req.params.id);
     if (!existing) return fail(res, 404, "Application not found.");
     assertVersion(existing, req.body?.version);
+    // QA BUG-07: only a booking whose member asked to cancel can be "declined" back to Approved.
+    if (existing.status !== "Cancellation Requested") {
+      return fail(
+        res,
+        400,
+        `Only bookings with a pending cancellation request can be declined (current status: ${existing.status}).`
+      );
+    }
 
     const reason = clean(req.body.reason) || "Booking schedule must proceed as confirmed.";
     existing.status = "Approved";

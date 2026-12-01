@@ -149,13 +149,20 @@ async function uploadImage(imageInput, options = {}) {
       // Remote URLs can't be stored locally; keep the original reference.
       return { ok: true, url: imageInput, provider: "remote" };
     }
+    const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
     const buffer = Buffer.isBuffer(imageInput)
       ? imageInput
       : Buffer.from(String(imageInput).replace(/^data:image\/[a-z]+;base64,/i, ""), "base64");
+    if (!buffer || buffer.length === 0) throw Object.assign(new Error("Empty image data."), { status: 400 });
+    if (buffer.length > MAX_BYTES) throw Object.assign(new Error("Image exceeds the 5 MB size limit."), { status: 400 });
+    // The extension comes from the file's magic bytes, never from the client.
     const ext = detectImageType(buffer);
-    if (!ext) throw new Error("Unsupported image format.");
+    if (!ext) throw Object.assign(new Error("Unsupported image format. Use JPEG, PNG, WebP or GIF."), { status: 400 });
 
-    const safeFilename = `${folder.replace(/[^a-zA-Z0-9]/g, "-")}-${Date.now()}-${Math.floor(Math.random() * 10000)}.${ext}`;
+    // Sanitize folder name to a known allowlist
+    const ALLOWED_FOLDERS = ["kimpc", "avatars", "gcash", "machinery", "uploads", "receipts", "photos"];
+    const safeFolder = ALLOWED_FOLDERS.includes(String(folder).toLowerCase()) ? String(folder).toLowerCase() : "uploads";
+    const safeFilename = `${safeFolder}-${Date.now()}-${Math.floor(Math.random() * 10000)}.${ext}`;
     const targetPath = path.join(uploadsDir, safeFilename);
     fs.writeFileSync(targetPath, buffer);
 
@@ -166,6 +173,7 @@ async function uploadImage(imageInput, options = {}) {
     };
   } catch (localErr) {
     console.error("Local upload fallback failed:", localErr);
+    if (localErr.status) throw localErr; // propagate 400s
     throw new Error("Failed to save image to both Cloudinary and local storage.");
   }
 }

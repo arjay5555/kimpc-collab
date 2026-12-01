@@ -228,7 +228,10 @@ router.post("/manager/pos-settlements", authManager, async (req, res) => {
     }
     const unit = await MachineryUnit.findOne({ unitId: booking.machineryUnitId });
     const lateDays = Math.max(0, inclusiveDays(booking.endDate, manilaTodayKey()) - 1);
-    const lateFeePerDay = Number(unit?.lateFeePerDay || 0);
+    // Rule R3 / QA BUG-20: late fee only for self-operated rentals; co-op-operated units carry none.
+    const isSelfOperated =
+      clean(booking.assignedDriver || "Self-Operated") === "Self-Operated" && !unit?.operatorIncluded && !unit?.operatorRequired;
+    const lateFeePerDay = isSelfOperated ? Math.max(0, Number(unit?.lateFeePerDay || 0)) : 0;
     const repairCost = Number(req.body.repairCost ?? 0);
     const fuelCharge = Number(req.body.fuelCharge ?? 0);
     const deductionNotes = clean(req.body.deductionNotes);
@@ -236,6 +239,10 @@ router.post("/manager/pos-settlements", authManager, async (req, res) => {
     if (![repairCost, fuelCharge].every((value) => Number.isFinite(value) && value >= 0 && value <= 10000000) ||
         ((repairCost || fuelCharge) && !deductionNotes)) {
       return fail(res, 400, "Enter valid deductions and a reason for repair or fuel charges.");
+    }
+    // Rule R3 / QA BUG-22: no fuel charge when fuel is included in the rate.
+    if (fuelCharge > 0 && unit?.fuelIncluded) {
+      return fail(res, 400, `Fuel is included in the rate for "${unit.name || booking.equipment}", so no fuel charge can be added.`);
     }
 
     const totalLateFee = lateDays * lateFeePerDay;

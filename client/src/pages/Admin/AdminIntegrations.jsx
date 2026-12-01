@@ -135,7 +135,8 @@ export default function AdminIntegrations() {
     useRef(null),
   ];
 
-  // Stop any pending developer-authorization poll when leaving the page.
+  // Stop the developer-authorization status polling when the admin leaves this page.
+  // (PIN approval is now requested per change, so there is no page-level authorization to reset.)
   useEffect(() => {
     return () => {
       if (devPollTimerRef.current) {

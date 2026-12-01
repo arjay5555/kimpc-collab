@@ -59,6 +59,12 @@ const { validatePhone } = require("../utils/phone");
 // Multi-factor admin deletion flow: OTPs and single-use tokens live in MongoDB (services/pendingAuth.js), not in server memory.
 const pendingAuth = require("../services/pendingAuth");
 
+// ---------- Account & admin directory: authentication required (C1) ----------
+// /accounts and /admin routes carry their own guards (adminOnly / selfOrRoles / requireAdmin);
+// a prefix-level guard can't see :email and would also block the emailed dev-auth links.
+router.use("/cooperative-id", authenticate, requireAdmin);
+router.use("/audit-logs", authenticate, requireAdmin);
+
 // ---------- Sequential Cooperative ID ----------
 router.get("/cooperative-id/next", async (req, res) => {
   try {
@@ -99,7 +105,7 @@ router.post("/accounts", ...adminOnly, async (req, res) => {
     const email = cleanEmail(req.body.email);
     const password = String(req.body.password ?? "");
     const role = clean(req.body.role);
-    const adminActor = cleanEmail(req.body.actorEmail || req.headers["x-actor-email"] || req.user?.email || "admin");
+    const adminActor = cleanEmail(req.user?.email);
 
     if (!fullName || !email) return fail(res, 400, "Full name and email are required.");
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(res, 400, "Enter a valid email address.");
@@ -364,7 +370,7 @@ router.patch("/accounts/:email", ...adminOnly, async (req, res) => {
 router.patch("/accounts/:email/suspension", ...adminOnly, async (req, res) => {
   try {
     const targetEmail = cleanEmail(req.params.email);
-    const adminActor = cleanEmail(req.body.actorEmail || req.headers["x-actor-email"] || "admin");
+    const adminActor = cleanEmail(req.user?.email);
     const isSuspended = req.body.isSuspended === true;
     const reason = clean(req.body.reason || "");
 
@@ -407,7 +413,7 @@ router.patch("/accounts/:email/suspension", ...adminOnly, async (req, res) => {
 router.patch("/accounts/:email/archival", ...adminOnly, async (req, res) => {
   try {
     const targetEmail = cleanEmail(req.params.email);
-    const adminActor = cleanEmail(req.body.actorEmail || req.headers["x-actor-email"] || "admin");
+    const adminActor = cleanEmail(req.user?.email);
     const isArchived = req.body.isArchived === true;
 
     if (targetEmail === adminActor) {
@@ -1240,7 +1246,7 @@ router.delete("/accounts/:email", ...adminOnly, async (req, res) => {
   try {
     const targetEmail = cleanEmail(req.params.email);
     const deleteToken = req.body?.deleteToken || req.headers["x-delete-token"];
-    const adminActor = cleanEmail(req.body?.adminEmail || req.headers["x-admin-email"] || "admin");
+    const adminActor = cleanEmail(req.user?.email);
 
     const authData = await pendingAuth.readToken(deleteToken);
     if (!authData) {
@@ -1300,6 +1306,9 @@ router.delete("/accounts/:email", ...adminOnly, async (req, res) => {
 router.post("/accounts/:email/profile-updates", authenticate, selfOrRoles("admin"), async (req, res) => {
   try {
     const ownerEmail = cleanEmail(req.params.email);
+    if (req.user.role !== "admin" && cleanEmail(req.user.email) !== ownerEmail) {
+      return fail(res, 403, "You can only update your own profile.");
+    }
     const account = await Account.findOne({ email: ownerEmail });
     if (!account) return fail(res, 404, "Account not found.");
 
@@ -1338,6 +1347,9 @@ router.post("/accounts/:email/profile-updates", authenticate, selfOrRoles("admin
 router.post("/accounts/:email/profile-updates/confirmations", authenticate, selfOrRoles("admin"), async (req, res) => {
   try {
     const ownerEmail = cleanEmail(req.params.email);
+    if (req.user.role !== "admin" && cleanEmail(req.user.email) !== ownerEmail) {
+      return fail(res, 403, "You can only confirm your own profile update.");
+    }
     const account = await Account.findOne({ email: ownerEmail });
     if (!account) return fail(res, 404, "Account not found.");
     const pending = account.pendingUpdate;

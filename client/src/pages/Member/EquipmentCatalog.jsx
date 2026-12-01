@@ -555,7 +555,8 @@ export default function EquipmentCatalog() {
   const gallery = unit ? [...new Set([unit.imageUrl, ...(unit.photos || [])].filter(Boolean))] : [];
 
   // Per-hectare rate calculation
-  const unitRatePerHectare = Number(unit?.ratePerHectare || unit?.memberRate || 2500);
+  // H6: members pay the unit's member rate (ratePerHectare is only a schema default).
+  const unitRatePerHectare = Number(unit?.memberRate) > 0 ? Number(unit.memberRate) : Number(unit?.ratePerHectare || 2500);
   const requestedHectares = Math.max(0.1, Number(booking.hectares) || 1);
   const estimatedCost = Math.round(unitRatePerHectare * requestedHectares);
 
@@ -947,11 +948,17 @@ export default function EquipmentCatalog() {
                           required
                           placeholder="1.0"
                           value={booking.hectares}
+                          max="1000"
                           onChange={(e) => {
+                            // M11: keep the raw text so "0.5" can be typed; validate on blur.
+                            const raw = e.target.value;
+                            setBooking((prev) => ({ ...prev, hectares: raw }));
+                          }}
+                          onBlur={(e) => {
                             const val = parseFloat(e.target.value);
                             setBooking((prev) => ({
                               ...prev,
-                              hectares: isNaN(val) ? "" : Math.max(0.1, val),
+                              hectares: isNaN(val) ? "" : Math.min(1000, Math.max(0.1, val)),
                             }));
                           }}
                         />
@@ -1531,7 +1538,7 @@ export default function EquipmentCatalog() {
         <div className="member-product-grid">
           {filteredUnits.map((item) => {
             const availability = getAvailability(item);
-            const rate = Number(item.ratePerHectare || item.memberRate || item.ratePerDay || 2500);
+            const rate = Number(item.memberRate) > 0 ? Number(item.memberRate) : Number(item.ratePerHectare || item.ratePerDay || 2500);
 
             return (
               <Link

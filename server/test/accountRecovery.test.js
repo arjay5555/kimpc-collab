@@ -1,5 +1,6 @@
 process.env.JWT_SECRET = "password-recovery-test-secret".padEnd(48, "x");
 process.env.RECAPTCHA_ENABLED = "false";
+process.env.RATE_LIMIT_MAX_FORGOT = "100";
 process.env.APP_BASE_URL = "http://localhost:3000";
 
 const { test, before, after } = require("node:test");

@@ -5,6 +5,7 @@ const bcrypt = require("bcryptjs");
 const Account = require("../models/Account");
 const SystemSetting = require("../models/SystemSetting");
 const authenticate = require("../middleware/authenticate");
+const { loginLimiter, registerLimiter, forgotPasswordLimiter, socialAuthLimiter } = require("../middleware/rateLimit");
 const { logAudit } = require("../services/auditLogger");
 const { sendAccountActivation, activateAccountEmail } = require("../services/accountActivation");
 const { withTransaction } = require("../utils/transaction");
@@ -140,7 +141,10 @@ async function nextCooperativeId(skip = 0) {
 
 // ---------- Registration & Verification ----------
 
-router.post("/registrations", async (req, res) => {
+router.post("/registrations", registerLimiter, async (req, res) => {
+  const captcha = await verifyLoginRecaptcha(req.body?.recaptchaToken, "creating your account");
+  if (!captcha.ok) return fail(res, 400, captcha.error);
+
   let fullName = clean(req.body.fullName);
   let firstName = clean(req.body.firstName);
   let middleName = clean(req.body.middleName || "");
@@ -663,13 +667,13 @@ router.post("/admin/settings/google-calendar", requireAdmin, requireIntegrationA
 // ("test"/"bypass") are only honoured when explicitly opted in via RECAPTCHA_ALLOW_TEST_TOKENS=true,
 // so a browser cannot skip verification simply by sending a magic string.
 const RECAPTCHA_TEST_TOKENS = new Set(["test", "bypass"]);
-async function verifyLoginRecaptcha(rawToken) {
+async function verifyLoginRecaptcha(rawToken, action = "signing in") {
   const token = typeof rawToken === "string" ? rawToken.trim() : "";
   if (process.env.RECAPTCHA_ENABLED === "false") return { ok: true };
   const enabled = await getSystemSetting("recaptchaEnabled", true);
   if (enabled === false) return { ok: true };
   if (!token) {
-    return { ok: false, error: "Please complete the 'I'm not a robot' reCAPTCHA verification before signing in." };
+    return { ok: false, error: `Please complete the 'I'm not a robot' reCAPTCHA verification before ${action}.` };
   }
   if (RECAPTCHA_TEST_TOKENS.has(token)) {
     const allowTest = process.env.NODE_ENV !== "production" && process.env.RECAPTCHA_ALLOW_TEST_TOKENS === "true";
@@ -684,7 +688,7 @@ async function verifyLoginRecaptcha(rawToken) {
     : { ok: false, error: "reCAPTCHA verification failed or expired. Please check the 'I'm not a robot' box again." };
 }
 
-router.post("/sessions", async (req, res) => {
+router.post("/sessions", loginLimiter, async (req, res) => {
   const captcha = await verifyLoginRecaptcha(req.body.recaptchaToken);
   if (!captcha.ok) return fail(res, 400, captcha.error);
 
@@ -720,7 +724,7 @@ router.post("/sessions", async (req, res) => {
     return fail(
       res,
       429,
-      `Too many failed login attempts. Your account has been temporarily locked for ${remainingMinutes} more minute${remainingMinutes > 1 ? "s" : ""} for security. A security alert was sent to ${email}.`
+      `Too many failed login attempts. Your account has been temporarily locked for ${remainingMinutes} more minute${remainingMinutes > 1 ? "s" : ""} for security. A security alert was sent to the account's registered email address.`
     );
   }
 
@@ -783,13 +787,28 @@ router.post("/sessions", async (req, res) => {
   if (!passwordValid) {
     const MAX_LOGIN_ATTEMPTS = 5;
     const LOCKOUT_MINUTES = 15;
-    const nextAttempts = (account.failedLoginAttempts || 0) + 1;
-    account.failedLoginAttempts = nextAttempts;
+    // Bug #6: count the failure atomically so parallel wrong passwords are all recorded.
+    const counted = await Account.findOneAndUpdate(
+      { _id: account._id },
+      { $inc: { failedLoginAttempts: 1 } },
+      { returnDocument: "after", projection: { failedLoginAttempts: 1 } }
+    ).lean();
+    const nextAttempts = counted?.failedLoginAttempts || 1;
 
     if (nextAttempts >= MAX_LOGIN_ATTEMPTS) {
-      account.lockoutUntil = new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000);
-      account.failedLoginAttempts = 0; // reset counter once locked
-      await account.save();
+      // Lock atomically; only the request that actually locks resets the counter and sends the alert.
+      const lockedNow = await Account.findOneAndUpdate(
+        { _id: account._id, failedLoginAttempts: { $gte: MAX_LOGIN_ATTEMPTS } },
+        { $set: { lockoutUntil: new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000), failedLoginAttempts: 0 } },
+        { returnDocument: "after", projection: { _id: 1 } }
+      ).lean();
+      if (!lockedNow) {
+        return fail(
+          res,
+          429,
+          `Too many failed login attempts. Your account has been temporarily locked for ${LOCKOUT_MINUTES} minutes for security. A security alert email has been sent to your registered email address.`
+        );
+      }
 
       const ipAddress = req.ip || req.headers["x-forwarded-for"] || req.connection?.remoteAddress || "";
       const userAgent = req.headers["user-agent"] || "";
@@ -830,7 +849,6 @@ router.post("/sessions", async (req, res) => {
       );
     }
 
-    await account.save();
     const attemptsLeft = MAX_LOGIN_ATTEMPTS - nextAttempts;
 
     await logAudit({
@@ -962,6 +980,7 @@ async function emailRecoveryLink(account, { requestAdminPassword, req }) {
  */
 router.post(
   "/password-resets",
+  forgotPasswordLimiter,
   async (req, res) => {
   const startTime = Date.now();
   const MIN_DELAY_MS = 380; // Mitigate timing-based email enumeration
@@ -1206,7 +1225,7 @@ async function verifyGoogleIdentity({ credential, accessToken }) {
   return null;
 }
 
-router.post("/sessions/google", async (req, res) => {
+router.post("/sessions/google", socialAuthLimiter, async (req, res) => {
   try {
     // Never trust a client-supplied email: identity must come from a token Google signed for us.
     const verified = await verifyGoogleIdentity({ credential: req.body.credential, accessToken: req.body.accessToken });
@@ -1215,6 +1234,8 @@ router.post("/sessions/google", async (req, res) => {
     }
     const email = verified.email;
     const fullName = verified.fullName;
+
+    if (!email) return fail(res, 400, "Could not retrieve email from Google account.");
 
     const googleLoginEnabled = await getSystemSetting("googleLoginEnabled", true);
     if (!googleLoginEnabled) {
@@ -1336,12 +1357,25 @@ router.post("/sessions/google", async (req, res) => {
 // Get current authenticated user's profile information
 router.get("/auth/me", authenticate, async (req, res) => {
   try {
-    const account = await Account.findById(req.user._id);
+    // Exclude internal security fields (L1 / M1); toJSON strips the remaining secrets.
+    const account = await Account.findById(req.user._id)
+      .select("-passwordHash -adminPinHash -resetPasswordToken -resetPasswordExpires -failedLoginAttempts -tokenVersion -lockoutUntil -lockedUntil -pendingUpdate -oneTimePasswordSetAt");
     if (!account) return fail(res, 404, "Account not found.");
     res.json(account.toJSON());
   } catch (error) {
     console.error("Fetch current profile error:", error);
     res.status(500).json({ error: "Failed to fetch profile information." });
+  }
+});
+
+// POST /api/auth/logout — revoke the server-side session (M1)
+router.post("/auth/logout", authenticate, async (req, res) => {
+  try {
+    await Account.updateOne({ _id: req.user._id }, { $inc: { tokenVersion: 1 } });
+    res.json({ ok: true, message: "Logged out successfully." });
+  } catch (error) {
+    console.error("Logout error:", error);
+    res.status(500).json({ error: "Logout failed." });
   }
 });
 
@@ -1390,6 +1424,8 @@ router.post("/me/password-changes", authenticate, async (req, res) => {
     account.resetPasswordToken = null;
     account.resetPasswordExpires = null;
     account.mustChangePassword = false;
+    // M1: Bump tokenVersion so all other sessions are revoked.
+    account.tokenVersion = (typeof account.tokenVersion === "number" ? account.tokenVersion : 0) + 1;
     await account.save();
 
     await logAudit({
@@ -1402,7 +1438,8 @@ router.post("/me/password-changes", authenticate, async (req, res) => {
       req,
     });
 
-    return res.json({ ok: true, message: "Password updated successfully." });
+    // Return a fresh token so the current session continues uninterrupted.
+    return res.json({ ok: true, message: "Password updated successfully.", token: generateUserToken(account) });
   } catch (error) {
     console.error("Change password error:", error);
     return res.status(500).json({ error: "Failed to update password." });

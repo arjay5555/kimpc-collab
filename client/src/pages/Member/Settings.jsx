@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
-import { api } from "../../services/api";
+import { api, replaceAuthToken } from "../../services/api";
 import { applyTheme } from "../../services/theme";
 import MemberTopbar from "../../components/MemberTopbar";
 import FarmLocationPicker from "../../components/FarmLocationPicker";
@@ -345,6 +345,7 @@ export default function Settings() {
         setIsSavingPassword(false);
         return;
       }
+      if (response.data?.token) replaceAuthToken(response.data.token);
       setPasswords({ currentPassword: "", newPassword: "", confirmPassword: "" });
       setFeedback("Password updated successfully.");
     } catch {
